@@ -10,34 +10,13 @@
 
 use std::sync::Arc;
 
+use super::invite_fixtures::{credential_for, seed_invite};
 use crate::auth::{
     mint_secret, rfc3339_from_now, AccessRequestRow, AccessRequestState, AuthService, AuthStore,
-    AuthTokenRow, InviteMode, InviteRow, RedeemOutcome, Role, StoreGrantRow, TokenKind, UserRow,
+    InviteMode, RedeemOutcome, Role, StoreGrantRow, UserRow,
 };
 use crate::ids::new_ulid;
 use crate::Error;
-
-fn seed_invite(
-    mode: InviteMode,
-    max_uses: u32,
-    uses: u32,
-    mutate: impl FnOnce(&mut InviteRow),
-) -> InviteRow {
-    let mut row = InviteRow {
-        id: new_ulid(),
-        token_hash: mint_secret().hash,
-        mode,
-        store_grants: Vec::new(),
-        max_uses,
-        uses,
-        expires_at: None,
-        revoked_at: None,
-        created_by: "admin-1".to_string(),
-        created_at: rfc3339_from_now(-10),
-    };
-    mutate(&mut row);
-    row
-}
 
 fn seed_request(invite_id: &str, name: &str, created_at: &str) -> AccessRequestRow {
     AccessRequestRow {
@@ -50,25 +29,6 @@ fn seed_request(invite_id: &str, name: &str, created_at: &str) -> AccessRequestR
         created_at: created_at.to_string(),
         decided_at: None,
         collected_at: None,
-    }
-}
-
-/// A freshly minted API-key row for `user_id`, the shape
-/// `AuthService::poll_request` would build for an access request's
-/// resulting user.
-fn credential_for(user_id: &str) -> AuthTokenRow {
-    AuthTokenRow {
-        id: new_ulid(),
-        user_id: user_id.to_string(),
-        kind: TokenKind::ApiKey,
-        secret_hash: mint_secret().hash,
-        expires_at: None,
-        last_used_at: None,
-        revoked_at: None,
-        created_at: rfc3339_from_now(0),
-        family_id: None,
-        rotated_from: None,
-        minted_by_family: None,
     }
 }
 

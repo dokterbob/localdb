@@ -12,33 +12,9 @@
 
 use std::sync::Arc;
 
-use crate::auth::{
-    mint_secret, rfc3339_from_now, AuthStore, AuthTokenRow, InviteMode, InviteRow, Role, TokenKind,
-    UserRow,
-};
+use super::invite_fixtures::{credential_for, seed_invite};
+use crate::auth::{rfc3339_from_now, AuthStore, AuthTokenRow, InviteMode, Role, UserRow};
 use crate::ids::new_ulid;
-
-fn seed_invite(
-    mode: InviteMode,
-    max_uses: u32,
-    uses: u32,
-    mutate: impl FnOnce(&mut InviteRow),
-) -> InviteRow {
-    let mut row = InviteRow {
-        id: new_ulid(),
-        token_hash: mint_secret().hash,
-        mode,
-        store_grants: Vec::new(),
-        max_uses,
-        uses,
-        expires_at: None,
-        revoked_at: None,
-        created_by: "admin-1".to_string(),
-        created_at: rfc3339_from_now(-10),
-    };
-    mutate(&mut row);
-    row
-}
 
 fn redemption_args(name: &str) -> (UserRow, AuthTokenRow) {
     let user = UserRow {
@@ -47,19 +23,7 @@ fn redemption_args(name: &str) -> (UserRow, AuthTokenRow) {
         role: Role::Member,
         created_at: rfc3339_from_now(0),
     };
-    let credential = AuthTokenRow {
-        id: new_ulid(),
-        user_id: user.id.clone(),
-        kind: TokenKind::ApiKey,
-        secret_hash: mint_secret().hash,
-        expires_at: None,
-        last_used_at: None,
-        revoked_at: None,
-        created_at: rfc3339_from_now(0),
-        family_id: None,
-        rotated_from: None,
-        minted_by_family: None,
-    };
+    let credential = credential_for(&user.id);
     (user, credential)
 }
 

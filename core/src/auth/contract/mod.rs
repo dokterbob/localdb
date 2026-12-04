@@ -49,6 +49,7 @@ pub mod clients;
 pub mod compromise;
 pub mod grants;
 pub mod grants_store;
+mod invite_fixtures;
 pub mod invites_closed;
 pub mod invites_closed_store;
 pub mod invites_open;
