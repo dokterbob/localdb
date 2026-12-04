@@ -468,12 +468,14 @@ browser's redirect can still complete it. Any other failure of the exchange (the
 a server error) ends the login, because the daemon may already have used the code.
 
 `--no-browser` only skips opening the browser; the URL is printed either way, and it is the fallback
-whenever no browser opens. `login` opens only a browser that cannot take over its terminal, and
-never lets a browser write to stdout. On macOS and Windows it always tries the system browser. On
-Linux and the BSDs it tries only in a graphical session (`DISPLAY` or `WAYLAND_DISPLAY` set) and
-only when `$BROWSER` is unset or none of its `:`-separated entries names a text-mode browser
-(`lynx`, `links`, `links2`, `elinks`, `w3m`, `eww`, `netrik`, `retawq`, `curl`); otherwise it opens
-nothing and you open the printed URL yourself. Opening the browser never holds up the login.
+whenever no browser opens. A browser `login` opens can never take over its terminal or write to
+stdout. On macOS and Windows it always tries the system browser. On Linux and the BSDs it tries only
+in a graphical session (`DISPLAY` or `WAYLAND_DISPLAY` set), by running `xdg-open` with its input
+and output discarded and in a process group of its own, so even a text-mode browser that `xdg-open`
+picks (from `$BROWSER` or the desktop's default) cannot read from or take over the terminal; without
+a graphical session it opens nothing and you open the printed URL yourself. If `xdg-open` is missing
+or fails, `login` says so and you open the URL yourself. Opening the browser never holds up the
+login.
 
 The prompt reads only from a terminal, and only while `login` is the terminal's foreground job: with
 stdin piped or redirected, or with `login` running in the background (`localdb login &`), it
@@ -482,11 +484,12 @@ example suspended and resumed with `bg`) is not stopped by the terminal either: 
 fails instead, the prompt stops, and the listener keeps waiting.
 
 The listener answers anything other than a well-formed `GET /callback?…` request for its own
-`127.0.0.1:<port>` with `400` and keeps waiting. It keeps answering while a pasted code is being
-exchanged, so a browser that arrives meanwhile is never left hanging; if `/token` then rejects the
-pasted code, the browser's code is used. The wait is bounded to 5 minutes from the start: no
-exchange starts for a result that arrives later, but an exchange already under way finishes.
-`--json` guarantees stdout carries nothing but the final JSON result.
+`127.0.0.1:<port>` with `400` and keeps waiting; a header value carrying a control byte (NUL, CR,
+any other ASCII control character but tab, or DEL) makes a request malformed. It keeps answering
+while a pasted code is being exchanged, so a browser that arrives meanwhile is never left hanging;
+if `/token` then rejects the pasted code, the browser's code is used. The wait is bounded to 5
+minutes from the start: no exchange starts for a result that arrives later, but an exchange already
+under way finishes. `--json` guarantees stdout carries nothing but the final JSON result.
 
 A one-time setup code exists only on a daemon that enforces authentication (`server.auth: required`,
 or `auto` on a non-loopback bind) and has no admin yet, or whose first-admin setup is still

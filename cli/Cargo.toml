@@ -60,6 +60,8 @@ localdb-embed = { path = "../embed", version = "0.2.1", features = ["local-corem
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# `test-util`: the login flow's deadline tests run on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 # Real-server test harnesses for `job_attach.rs`'s daemon-routed paths
 # (submit/attach/SSE/poll-fallback error branches): both a real
 # `server::daemon::build_router` instance and a small hand-rolled mock router

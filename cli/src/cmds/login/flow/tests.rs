@@ -138,6 +138,21 @@ async fn finish(handle: WaitHandle) -> Result<String, Error> {
         .expect("task must not panic")
 }
 
+/// Whether connecting to `addr` is refused within a few seconds. Not at
+/// once: a subprocess another test spawns can inherit a copy of a socket
+/// created at that moment — on macOS close-on-exec is set by a second call
+/// after `socket()` — and the port stays open until that child exits.
+async fn listener_closed(addr: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if TcpStream::connect(addr).await.is_err() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
 /// A code with the exact syntax of one this server issues.
 fn code() -> String {
     localdb_core::auth::mint_secret().secret
@@ -157,7 +172,7 @@ async fn a_valid_paste_wins_and_closes_the_listener() {
     // The losing source is gone: nothing listens on the port any more, so
     // a late browser redirect cannot keep the process alive.
     assert!(
-        TcpStream::connect(&addr).await.is_err(),
+        listener_closed(&addr).await,
         "the listener must be closed once a paste wins"
     );
 }
@@ -309,7 +324,7 @@ async fn a_server_error_on_a_pasted_code_is_terminal() {
     let error = finish(handle).await.expect_err("a 5xx must end the login");
     assert!(matches!(error, Error::Internal { .. }), "{error:?}");
     assert!(
-        TcpStream::connect(&addr).await.is_err(),
+        listener_closed(&addr).await,
         "the listener is gone once the login has failed"
     );
 }
@@ -388,13 +403,14 @@ async fn the_deadline_bounds_the_wait_even_with_an_idle_paste_source() {
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
 }
 
-/// A redeem whose first call stays pending until the test sends its
-/// result on the returned sender; later calls redeem the code to itself.
-/// Every code it was given is recorded, in order.
+/// A redeem whose first call signals `started` and then stays pending
+/// until the test sends its result on the returned sender; later calls
+/// redeem the code to itself. Every code it was given is recorded, in order.
 #[allow(clippy::type_complexity)]
 fn held_first_redeem(
     redeemed: Arc<Mutex<Vec<String>>>,
 ) -> (
+    tokio::sync::oneshot::Receiver<()>,
     tokio::sync::oneshot::Sender<Result<String, ExchangeError>>,
     impl FnMut(
             String,
@@ -403,10 +419,15 @@ fn held_first_redeem(
         + Send
         + 'static,
 ) {
+    let (started_tx, started) = tokio::sync::oneshot::channel();
+    let mut started_tx = Some(started_tx);
     let (release, held) = tokio::sync::oneshot::channel();
     let mut held = Some(held);
     let redeem = move |code: String| {
         redeemed.lock().unwrap().push(code.clone());
+        if let Some(started_tx) = started_tx.take() {
+            let _ = started_tx.send(());
+        }
         let held = held.take();
         Box::pin(async move {
             match held {
@@ -415,33 +436,27 @@ fn held_first_redeem(
             }
         }) as std::pin::Pin<Box<dyn Future<Output = _> + Send>>
     };
-    (release, redeem)
+    (started, release, redeem)
 }
 
 /// The listener keeps serving while a pasted code is being redeemed: the
 /// browser that arrives meanwhile is answered at once, and when the pasted
-/// code then fails with `invalid_grant` — after the deadline — the callback
-/// received before the deadline still completes the login.
+/// code then fails with `invalid_grant`, the callback completes the login.
 #[tokio::test]
-async fn a_callback_during_a_pasted_exchange_is_kept_past_the_deadline() {
+async fn a_callback_during_a_pasted_exchange_is_answered_and_wins() {
     let attempt = attempt().await;
     let addr = attempt.addr.clone();
     let redeemed = Arc::new(Mutex::new(Vec::new()));
-    let (release, redeem) = held_first_redeem(redeemed.clone());
+    let (started, release, redeem) = held_first_redeem(redeemed.clone());
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let deadline = Duration::from_millis(500);
-    let (handle, _) = spawn_wait_with(attempt, Some(rx), deadline, redeem);
+    let (handle, _) = spawn_wait_with(attempt, Some(rx), Duration::from_secs(30), redeem);
 
     let wrong = code();
     tx.send(format!("{wrong}\n")).unwrap();
-    // The pasted exchange is now in flight (the redeem recorded it).
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while redeemed.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the pasted code must reach redeem");
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .expect("the pasted code must reach redeem")
+        .unwrap();
 
     // The browser is answered while the exchange is still pending.
     let mut browser = TcpStream::connect(&addr).await.unwrap();
@@ -461,11 +476,9 @@ async fn a_callback_during_a_pasted_exchange_is_kept_past_the_deadline() {
         .unwrap();
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
 
-    tokio::time::sleep(deadline + Duration::from_millis(100)).await;
     release
         .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
         .unwrap();
-
     assert_eq!(finish(handle).await.unwrap(), "from-browser");
     assert_eq!(
         *redeemed.lock().unwrap(),
@@ -473,29 +486,128 @@ async fn a_callback_during_a_pasted_exchange_is_kept_past_the_deadline() {
     );
 }
 
-/// No exchange starts after the deadline: a paste queued while an
-/// exchange was in flight is not redeemed once that exchange ends past the
-/// deadline, and the login times out.
-#[tokio::test]
-async fn no_exchange_starts_after_the_deadline() {
-    let attempt = attempt().await;
-    let redeemed = Arc::new(Mutex::new(Vec::new()));
-    let (release, redeem) = held_first_redeem(redeemed.clone());
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let deadline = Duration::from_millis(300);
-    let (handle, _) = spawn_wait_with(attempt, Some(rx), deadline, redeem);
+/// The deadline tests below drive [`decide`] directly on a paused clock:
+/// callbacks are published by hand, stamped with an explicit arrival time,
+/// and the clock moves only when the test advances it.
+struct Decision {
+    handle: WaitHandle,
+    callbacks: tokio::sync::mpsc::Sender<callback::Received>,
+    paste: tokio::sync::mpsc::UnboundedSender<String>,
+    deadline_at: tokio::time::Instant,
+}
 
-    let first = code();
-    tx.send(format!("{first}\n")).unwrap();
-    tokio::time::sleep(deadline + Duration::from_millis(100)).await;
-    tx.send(format!("{}\n", code())).unwrap();
+const PAUSED_DEADLINE: Duration = Duration::from_secs(60);
+
+fn spawn_decide<Fut>(redeem: impl FnMut(String) -> Fut + Send + 'static) -> Decision
+where
+    Fut: Future<Output = Result<String, ExchangeError>> + Send + 'static,
+{
+    let (callbacks_tx, callbacks) = tokio::sync::mpsc::channel(1);
+    let (paste_tx, paste) = tokio::sync::mpsc::unbounded_channel();
+    let deadline_at = tokio::time::Instant::now() + PAUSED_DEADLINE;
+    let handle = tokio::spawn(async move {
+        decide(
+            Sources {
+                callbacks,
+                paste: Some(paste),
+                browser: None,
+                redirect_uri: "http://127.0.0.1:1/callback",
+                expected_state: STATE,
+                deadline_at,
+            },
+            |_| {},
+            redeem,
+        )
+        .await
+    });
+    Decision {
+        handle,
+        callbacks: callbacks_tx,
+        paste: paste_tx,
+        deadline_at,
+    }
+}
+
+/// Publish a code from the listener, received `at`, already answered.
+fn publish(callbacks: &tokio::sync::mpsc::Sender<callback::Received>, at: tokio::time::Instant) {
+    let (answered_tx, answered) = tokio::sync::oneshot::channel();
+    answered_tx.send(()).unwrap();
+    callbacks
+        .try_send(callback::Received {
+            at,
+            auth: PastedAuth::Code("from-browser".to_string()),
+            answered,
+        })
+        .unwrap();
+}
+
+/// A callback received before the deadline, while a pasted code's exchange
+/// is in flight, is redeemed once that exchange fails with `invalid_grant`
+/// — even though the deadline has passed by then.
+#[tokio::test(start_paused = true)]
+async fn a_callback_during_a_pasted_exchange_is_kept_past_the_deadline() {
+    let redeemed = Arc::new(Mutex::new(Vec::new()));
+    let (started, release, redeem) = held_first_redeem(redeemed.clone());
+    let decision = spawn_decide(redeem);
+
+    let wrong = code();
+    decision.paste.send(format!("{wrong}\n")).unwrap();
+    started.await.expect("the pasted code must reach redeem");
+    publish(&decision.callbacks, tokio::time::Instant::now());
+    tokio::time::advance(2 * PAUSED_DEADLINE).await;
+    assert!(tokio::time::Instant::now() > decision.deadline_at);
     release
         .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
         .unwrap();
 
-    let error = finish(handle).await.expect_err("the deadline has passed");
+    assert_eq!(decision.handle.await.unwrap().unwrap(), "from-browser");
+    assert_eq!(
+        *redeemed.lock().unwrap(),
+        vec![wrong, "from-browser".to_string()]
+    );
+}
+
+/// No exchange starts after the deadline: a paste read once an exchange
+/// has ended past the deadline is not redeemed, and the login times out.
+#[tokio::test(start_paused = true)]
+async fn no_exchange_starts_after_the_deadline() {
+    let redeemed = Arc::new(Mutex::new(Vec::new()));
+    let (started, release, redeem) = held_first_redeem(redeemed.clone());
+    let decision = spawn_decide(redeem);
+
+    let first = code();
+    decision.paste.send(format!("{first}\n")).unwrap();
+    started.await.expect("the pasted code must reach redeem");
+    tokio::time::advance(2 * PAUSED_DEADLINE).await;
+    decision.paste.send(format!("{}\n", code())).unwrap();
+    release
+        .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
+        .unwrap();
+
+    let error = decision
+        .handle
+        .await
+        .unwrap()
+        .expect_err("the deadline has passed");
     assert!(error.to_string().contains("timed out"), "{error}");
     assert_eq!(*redeemed.lock().unwrap(), vec![first], "no second exchange");
+}
+
+/// A callback the listener received at or after the deadline starts no
+/// exchange, even when it is taken before the deadline branch fires.
+#[tokio::test(start_paused = true)]
+async fn a_callback_received_after_the_deadline_starts_nothing() {
+    let redeemed = Arc::new(Mutex::new(Vec::new()));
+    let decision = spawn_decide(fake_redeem(vec![], None, redeemed.clone()));
+
+    publish(&decision.callbacks, decision.deadline_at);
+    let error = decision
+        .handle
+        .await
+        .unwrap()
+        .expect_err("received too late");
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(redeemed.lock().unwrap().is_empty(), "no exchange");
 }
 
 /// A read error ends the paste source like EOF: with `SIGTTIN` blocked, a
@@ -535,29 +647,70 @@ fn lines_are_forwarded_only_in_the_foreground() {
     assert!(rx.try_recv().is_err());
 }
 
-/// On non-macOS Unix the opener could run a text-mode browser in this
-/// terminal; it is used only in a graphical session and when `$BROWSER`
-/// names no text-mode browser.
+/// On non-macOS Unix a browser is opened by itself only in a graphical
+/// session.
 #[test]
-fn the_browser_opens_by_itself_only_where_it_cannot_take_the_terminal() {
+fn the_browser_opens_by_itself_only_in_a_graphical_session() {
     use std::ffi::OsStr;
-    let allowed = |graphical, browser: Option<&str>| {
-        opener_leaves_terminal_alone(graphical, browser.map(OsStr::new))
+    let graphical = |display: Option<&str>, wayland: Option<&str>| {
+        graphical_session(display.map(OsStr::new), wayland.map(OsStr::new))
     };
-    assert!(allowed(true, None), "graphical session, no $BROWSER");
-    assert!(allowed(true, Some("")), "empty $BROWSER");
-    assert!(allowed(true, Some("firefox")));
-    assert!(allowed(true, Some("/usr/bin/firefox %s:chromium")));
-    assert!(!allowed(false, None), "no graphical session");
-    assert!(!allowed(false, Some("firefox")), "no graphical session");
-    assert!(!allowed(true, Some("lynx")));
-    assert!(!allowed(true, Some("/usr/bin/w3m %s")));
-    assert!(!allowed(true, Some("firefox:links2")), "any text entry");
-    assert!(!allowed(true, Some("curl -s")));
-    assert!(
-        allowed(true, Some("/opt/lynx-gui/firefox")),
-        "only the command's name counts"
+    assert!(graphical(Some(":0"), None), "X11");
+    assert!(graphical(None, Some("wayland-0")), "Wayland");
+    assert!(graphical(Some(":0"), Some("wayland-0")));
+    assert!(graphical(Some(""), Some("wayland-0")), "one is enough");
+    assert!(!graphical(None, None), "headless");
+    assert!(!graphical(Some(""), Some("")), "empty means unset");
+}
+
+/// The opener runs `xdg-open <url>`, the URL as its only argument.
+#[cfg(unix)]
+#[test]
+fn the_opener_runs_xdg_open_with_the_url() {
+    let url = "http://127.0.0.1:7700/authorize?a=1&b=2";
+    let command = xdg_open_command(url);
+    assert_eq!(command.get_program(), "xdg-open");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        vec![std::ffi::OsStr::new(url)]
     );
+}
+
+/// The opener's process has no terminal on any of its streams and leads a
+/// process group of its own, so nothing it starts can claim this terminal.
+#[cfg(unix)]
+#[test]
+fn the_opener_runs_off_the_terminal_in_its_own_process_group() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args([
+        "-c",
+        r#"
+        [ -t 0 ] || [ -t 1 ] || [ -t 2 ] && exit 1
+        read -r line && exit 2
+        [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] || exit 3
+        "#,
+    ]);
+    detach_from_terminal(&mut command);
+    assert!(
+        run_opener(command),
+        "stdin must be at EOF and the group its own"
+    );
+}
+
+/// A failed opener — one that cannot be started, or exits non-zero — is
+/// reported as a failure, which the flow turns into the "open the URL
+/// yourself" message.
+#[cfg(unix)]
+#[test]
+fn a_failed_opener_is_reported() {
+    let ok = |program: &str| {
+        let mut command = std::process::Command::new(program);
+        detach_from_terminal(&mut command);
+        run_opener(command)
+    };
+    assert!(ok("true"));
+    assert!(!ok("false"), "a non-zero exit");
+    assert!(!ok("/nonexistent/xdg-open"), "cannot be started");
 }
 
 /// Pastes are read only from a terminal in the foreground: never from a

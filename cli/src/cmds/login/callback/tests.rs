@@ -26,10 +26,10 @@ async fn wait_for_callback(
     expected_state: &str,
     deadline_at: tokio::time::Instant,
 ) -> Result<String, Error> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     tokio::select! {
         failed = serve_callbacks(listener, redirect_uri, expected_state, tx) => Err(failed),
-        Some((_, auth)) = rx.recv() => match auth {
+        Some(received) = rx.recv() => match received.auth {
             PastedAuth::Code(code) => Ok(code),
             denied => Err(Error::Unauthorized { message: denied.to_string() }),
         },
@@ -433,6 +433,34 @@ async fn malformed_requests_get_400_and_the_listener_keeps_going() {
             "request line cut off by EOF",
             format!("GET /callback?{q} HTTP/1.1"),
         ),
+        (
+            "NUL in a header value",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nX-A: a\0b\r\n\r\n"),
+        ),
+        (
+            "CR inside a header value",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nX-A: a\rb\r\n\r\n"),
+        ),
+        (
+            "other C0 byte in a header value",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nX-A: a\x01b\r\n\r\n"),
+        ),
+        (
+            "DEL in a header value",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nX-A: a\x7fb\r\n\r\n"),
+        ),
+        (
+            "form feed around Host",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost:\x0c{addr}\r\n\r\n"),
+        ),
+        (
+            "vertical tab around Host",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\x0b\r\n\r\n"),
+        ),
+        (
+            "CR before the line's CRLF",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\r\n\r\n"),
+        ),
     ];
     for (name, raw) in &cases {
         let reply = exchange(&addr, raw.as_bytes()).await;
@@ -490,7 +518,7 @@ async fn an_http_1_0_request_without_host_is_accepted() {
 
 /// Header values other than `Host` are never decoded: a byte that is not
 /// UTF-8 in an unrelated header (legal `obs-text`) does not spoil a valid
-/// callback.
+/// callback, and neither do spaces and tabs around `Host` or inside a value.
 #[tokio::test]
 async fn a_non_utf8_byte_in_an_unrelated_header_is_accepted() {
     let (listener, addr) = bound_listener().await;
@@ -506,11 +534,11 @@ async fn a_non_utf8_byte_in_an_unrelated_header_is_accepted() {
     });
 
     let mut raw = format!(
-        "GET /callback?code=latin1&state=expected-state HTTP/1.1\r\nHost: {addr}\r\n\
+        "GET /callback?code=latin1&state=expected-state HTTP/1.1\r\nHost:\t {addr} \t\r\n\
          X-Name: caf"
     )
     .into_bytes();
-    raw.extend_from_slice(b"\xe9\r\nAccept:\t*/*\r\n\r\n");
+    raw.extend_from_slice(b"\xe9 \xff\r\nAccept:\t*/*;\tq=1\r\n\r\n");
     let reply = exchange(&addr, &raw).await;
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
@@ -520,41 +548,85 @@ async fn a_non_utf8_byte_in_an_unrelated_header_is_accepted() {
     assert_eq!(result.unwrap(), "latin1");
 }
 
-/// The listener keeps serving after a valid callback: each further valid
-/// one is answered `200` and queued too, with the time it arrived, for the
-/// flow to take or drop.
+/// The listener keeps serving after a valid callback: a later valid one is
+/// answered `200` too, but only the first is published — stamped with when
+/// it was validated — and the rest are discarded.
 #[tokio::test]
-async fn valid_callbacks_are_answered_and_queued_with_their_arrival_time() {
+async fn only_the_first_valid_callback_is_published() {
     let (listener, addr) = bound_listener().await;
     let redirect_uri = redirect_for(&addr);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let serve = tokio::spawn(async move {
         serve_callbacks(listener, &redirect_uri, "expected-state", tx).await
     });
 
-    let before = tokio::time::Instant::now();
-    for code in ["first", "second"] {
-        let reply = exchange(
-            &addr,
-            &request(
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let before = tokio::time::Instant::now();
+        let mut answered_at = None;
+        for code in ["first", "second"] {
+            let reply = exchange(
                 &addr,
-                &format!("/callback?code={code}&state=expected-state"),
-            ),
-        )
-        .await;
-        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-    }
-    for expected in ["first", "second"] {
-        let (received_at, auth) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-                .await
-                .expect("a valid callback must be queued")
-                .expect("the listener is still running");
-        assert!(received_at >= before);
+                &request(
+                    &addr,
+                    &format!("/callback?code={code}&state=expected-state"),
+                ),
+            )
+            .await;
+            assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+            answered_at.get_or_insert_with(tokio::time::Instant::now);
+        }
+        // Each result is offered before its answer is written, so both
+        // offers have been made by now.
+        let received = rx.try_recv().expect("the first callback is published");
+        assert!(received.at >= before && received.at <= answered_at.unwrap());
         assert!(
-            matches!(auth, PastedAuth::Code(ref c) if c == expected),
-            "{auth:?}"
+            matches!(received.auth, PastedAuth::Code(ref c) if c == "first"),
+            "{:?}",
+            received.auth
         );
-    }
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "a later callback must be discarded"
+        );
+    })
+    .await
+    .expect("the callbacks must be answered promptly");
     serve.abort();
+}
+
+/// A published callback's answer is complete once `answered` resolves:
+/// dropping the listener after that does not cut the browser off.
+#[tokio::test]
+async fn the_answer_is_written_before_answered_resolves() {
+    let (listener, addr) = bound_listener().await;
+    let redirect_uri = redirect_for(&addr);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let serve = tokio::spawn(async move {
+        serve_callbacks(listener, &redirect_uri, "expected-state", tx).await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut browser = TcpStream::connect(&addr).await.unwrap();
+        browser
+            .write_all(&request(&addr, "/callback?code=c&state=expected-state"))
+            .await
+            .unwrap();
+        let received = rx.recv().await.expect("the callback is published");
+        let _ = received.answered.await;
+        serve.abort();
+        let _ = serve.await;
+
+        let mut reply = String::new();
+        browser.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(
+            reply.ends_with("</html>"),
+            "the whole answer arrives: {reply}"
+        );
+    })
+    .await
+    .expect("the callback must be answered promptly");
 }

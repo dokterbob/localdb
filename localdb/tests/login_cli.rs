@@ -315,9 +315,10 @@ fn login_with_piped_stdin_completes_through_the_callback_alone() {
     let mut stdin = login.stdin.take().unwrap();
     let stderr = line_feed(login.stderr.take().unwrap());
     let mut collected = String::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
     let authorize_url = loop {
         let line = stderr
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|_| panic!("no authorize URL was printed: {collected}"));
         collected.push_str(&line);
         collected.push('\n');

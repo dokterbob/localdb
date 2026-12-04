@@ -16,17 +16,20 @@
 //! complete header block ending in a blank line, header names that are
 //! HTTP tokens, and a `Host` header equal to the listener's own
 //! `127.0.0.1:<port>` (required for HTTP/1.1, checked when present for
-//! HTTP/1.0). Header values other than `Host` are not decoded, so any byte
-//! they may legally carry is accepted. The target's path must be the
-//! redirect URI's path exactly, as received; its query is then validated
-//! like a pasted redirect URL
+//! HTTP/1.0). No header value may carry a control byte (NUL, CR, any other
+//! C0 byte but HTAB, or DEL); header values other than `Host` are not
+//! decoded otherwise, so the high bytes they may legally carry (`obs-text`)
+//! are accepted. The target's path must be the redirect URI's path exactly,
+//! as received; its query is then validated like a pasted redirect URL
 //! (`localdb_core::auth::parse_authorization_response`: the expected
 //! `state`, exactly one `code` or an `error`). A request that fails any of
 //! this is answered `400`; a connection that times out on its own deadline
-//! is dropped. Each valid result is sent to the flow with the time it was
-//! received. Each read is bounded in size (not just time), and the number
-//! of connections handled at once is bounded too, so a flood of local
-//! connections can't grow the task set without limit.
+//! is dropped. The first valid result is handed to the flow the moment it
+//! is validated, stamped with that time; later ones are answered and
+//! discarded, since the flow ends on the first. Each read is bounded in
+//! size (not just time), and the number of connections handled at once is
+//! bounded too, so a flood of local connections can't grow the task set
+//! without limit.
 
 use localdb_core::{
     auth::{parse_authorization_response, PasteError, PastedAuth},
@@ -49,12 +52,13 @@ const MAX_HEADER_TOTAL_BYTES: usize = 32 * 1024;
 /// total byte count (guards against many short lines).
 const MAX_HEADER_LINES: usize = 200;
 
-/// Per-connection deadline for reading one request, independent of how much
-/// of the overall deadline is left. A real browser redirect completes in
-/// well under a second; this is generous headroom for a loaded machine, not
-/// an attempt to accommodate a slow client — a connection that cannot
-/// finish sending its request in this window is not worth holding onto.
-const PER_CONNECTION_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Per-connection deadline for reading one request, and again for writing
+/// its answer, independent of how much of the overall deadline is left. A
+/// real browser redirect completes in well under a second; this is generous
+/// headroom for a loaded machine, not an attempt to accommodate a slow
+/// client — a connection that cannot finish sending its request (or taking
+/// its answer) in this window is not worth holding onto.
+const PER_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Maximum number of connections read concurrently. Bounds the task set a
 /// burst of local connections can create; once the limit is reached,
@@ -62,20 +66,31 @@ const PER_CONNECTION_READ_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// mismatches, or times out).
 const MAX_IN_FLIGHT_CONNECTIONS: usize = 16;
 
-/// A valid authorization response from the listener and when it arrived.
-pub(super) type Received = (tokio::time::Instant, PastedAuth);
+/// A valid authorization response from the listener.
+#[derive(Debug)]
+pub(super) struct Received {
+    /// When the listener validated it.
+    pub(super) at: tokio::time::Instant,
+    pub(super) auth: PastedAuth,
+    /// Resolves once the browser's answer has been written (or given up
+    /// on): the flow waits for it before it drops the listener, which would
+    /// cut the answer off.
+    pub(super) answered: tokio::sync::oneshot::Receiver<()>,
+}
 
 /// Accept connections on `listener` until dropped, handling each
 /// concurrently with a short deadline of its own. Every request that is a
 /// valid authorization response for `redirect_uri`/`expected_state` is
-/// answered `200` and sent on `results` with the time it was received; any
-/// other request is answered `400` and discarded. Returns only if
-/// `redirect_uri` has no host and port.
+/// answered `200`, any other request `400`. A valid response is offered to
+/// `results` with [`try_send`](tokio::sync::mpsc::Sender::try_send) as soon
+/// as it is validated, before its answer is written: when `results` is
+/// full (a capacity of one holds the first) or closed, the result is
+/// discarded. Returns only if `redirect_uri` has no host and port.
 pub(super) async fn serve_callbacks(
     listener: tokio::net::TcpListener,
     redirect_uri: &str,
     expected_state: &str,
-    results: tokio::sync::mpsc::UnboundedSender<Received>,
+    results: tokio::sync::mpsc::Sender<Received>,
 ) -> Error {
     let Some(expected_host) = url::Url::parse(redirect_uri)
         .ok()
@@ -87,7 +102,7 @@ pub(super) async fn serve_callbacks(
         };
     };
 
-    let mut in_flight: tokio::task::JoinSet<Option<PastedAuth>> = tokio::task::JoinSet::new();
+    let mut in_flight: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
     loop {
         tokio::select! {
@@ -97,33 +112,48 @@ pub(super) async fn serve_callbacks(
                 let redirect_uri = redirect_uri.to_string();
                 let expected_state = expected_state.to_string();
                 let expected_host = expected_host.clone();
+                let results = results.clone();
                 in_flight.spawn(async move {
-                    let head = tokio::time::timeout(
-                        PER_CONNECTION_READ_TIMEOUT,
+                    let Ok(head) = tokio::time::timeout(
+                        PER_CONNECTION_TIMEOUT,
                         read_request_target(&mut stream, &expected_host),
                     )
                     .await
-                    .ok()?;
+                    else {
+                        return;
+                    };
                     let outcome = match head {
                         Ok(target) => {
                             validate_target(&target, &redirect_uri, &expected_state).ok()
                         }
                         Err(HeadError::Malformed) => None,
-                        Err(HeadError::Io) => return None,
+                        Err(HeadError::Io) => return,
                     };
-                    write_response(&mut stream, outcome.as_ref()).await;
-                    outcome
+                    let response = response_for(outcome.as_ref());
+                    // Published at validation time, so the flow's deadline
+                    // judges when the browser arrived, not when its answer
+                    // finished. Malformed, invalid, or surplus results are
+                    // discarded; the flow ends on the first one it takes.
+                    let answered = outcome.and_then(|auth| {
+                        let (answered_tx, answered) = tokio::sync::oneshot::channel();
+                        let at = tokio::time::Instant::now();
+                        results
+                            .try_send(Received { at, auth, answered })
+                            .ok()
+                            .map(|()| answered_tx)
+                    });
+                    let _ = tokio::time::timeout(
+                        PER_CONNECTION_TIMEOUT,
+                        write_response(&mut stream, &response),
+                    )
+                    .await;
+                    if let Some(answered) = answered {
+                        let _ = answered.send(());
+                    }
                 });
             }
-            Some(joined) = in_flight.join_next() => {
-                // Malformed, oversized, too-slow, invalid, or panicked
-                // connections are not the real callback: discard them.
-                if let Ok(Some(auth)) = joined {
-                    // The flow has stopped listening once the receiver is
-                    // gone, and it drops this future right after.
-                    let _ = results.send((tokio::time::Instant::now(), auth));
-                }
-            }
+            // Reap finished (or panicked) connection tasks.
+            Some(_) = in_flight.join_next() => {}
         }
     }
 }
@@ -212,11 +242,14 @@ async fn read_request_target(
         if name.is_empty() || !name.iter().copied().all(is_token_char) {
             return Err(HeadError::Malformed);
         }
+        if value.iter().copied().any(is_forbidden_in_value) {
+            return Err(HeadError::Malformed);
+        }
         if name.eq_ignore_ascii_case(b"host") {
             if host.is_some() {
                 return Err(HeadError::Malformed);
             }
-            host = Some(value.trim_ascii().to_vec());
+            host = Some(trim_whitespace(value).to_vec());
         }
     }
 
@@ -233,12 +266,26 @@ fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-/// Answer the browser with a minimal page matching the validation outcome
-/// (`None`: not the callback, a `400`). Best-effort: the outcome is decided
-/// by validation, not by whether this write succeeds.
-async fn write_response(stream: &mut tokio::net::TcpStream, outcome: Option<&PastedAuth>) {
-    use tokio::io::AsyncWriteExt;
+/// Whether `b` may not appear in a header field value: a control byte —
+/// NUL, CR, any other C0 byte but HTAB, or DEL (RFC 9110 §5.5). High bytes
+/// (`obs-text`, 0x80-0xFF) are legal.
+fn is_forbidden_in_value(b: u8) -> bool {
+    // `is_ascii_control` covers 0x00-0x1F and DEL.
+    b.is_ascii_control() && b != b'\t'
+}
 
+/// `value` without the optional whitespace (SP and HTAB only) around a
+/// field value (RFC 9110 §5.5).
+fn trim_whitespace(value: &[u8]) -> &[u8] {
+    let ows = |b: &u8| *b == b' ' || *b == b'\t';
+    let start = value.iter().position(|b| !ows(b)).unwrap_or(value.len());
+    let end = value.iter().rposition(|b| !ows(b)).map_or(start, |i| i + 1);
+    &value[start..end]
+}
+
+/// The minimal page answering the browser, matching the validation outcome
+/// (`None`: not the callback, a `400`).
+fn response_for(outcome: Option<&PastedAuth>) -> String {
     let (status, message) = match outcome {
         Some(PastedAuth::Code(_)) => (
             "200 OK",
@@ -254,10 +301,17 @@ async fn write_response(stream: &mut tokio::net::TcpStream, outcome: Option<&Pas
         ),
     };
     let body = format!("<html><body>{message}</body></html>");
-    let response = format!(
+    format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
-    );
+    )
+}
+
+/// Write `response` and close the connection. Best-effort: the outcome is
+/// decided by validation, not by whether this write succeeds.
+async fn write_response(stream: &mut tokio::net::TcpStream, response: &str) {
+    use tokio::io::AsyncWriteExt;
+
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
 }
