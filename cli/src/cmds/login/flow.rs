@@ -640,8 +640,8 @@ const TOKEN_RETRY_FLOOR: Duration = Duration::from_secs(1);
 /// before the `/token` handler runs, so the code is still unredeemed: the
 /// same exchange is sent again after [`rate_limit_wait`] (its `Retry-After`,
 /// at least [`TOKEN_RETRY_FLOOR`]), for as long as that wait ends before
-/// `deadline_at`. A wait that would end past it gives up with
-/// `Error::RateLimited` instead.
+/// `deadline_at`. A wait that would end past it, or a sleep that wakes at or
+/// past it, gives up with `Error::RateLimited` instead, without resending.
 pub(super) async fn exchange_code_for_tokens(
     base_url: &str,
     code: &str,
@@ -670,13 +670,14 @@ pub(super) async fn exchange_code_for_tokens(
         // not hold up the retry.
         let wait = rate_limit_wait(retry_after_duration(resp.headers()), TOKEN_RETRY_FLOOR);
         if tokio::time::Instant::now() + wait > deadline_at {
-            return Err(ExchangeError::Failed(Error::RateLimited {
-                message: "the daemon is rate-limiting sign-in requests from this address; \
-                          retry login later"
-                    .to_string(),
-            }));
+            return Err(token_rate_limited());
         }
         tokio::time::sleep(wait).await;
+        // The sleep can overrun (a suspended machine, a stalled runtime): a
+        // wake-up at or past the deadline gives up rather than resend.
+        if tokio::time::Instant::now() >= deadline_at {
+            return Err(token_rate_limited());
+        }
     };
 
     let status = resp.status();
@@ -715,6 +716,16 @@ pub(super) async fn exchange_code_for_tokens(
         .unwrap_or(3600);
 
     Ok((access_token, refresh_token, expires_in))
+}
+
+/// The `/token` exchange gave up on the daemon's rate limiter within the
+/// login deadline.
+fn token_rate_limited() -> ExchangeError {
+    ExchangeError::Failed(Error::RateLimited {
+        message: "the daemon is rate-limiting sign-in requests from this address; \
+                  retry login later"
+            .to_string(),
+    })
 }
 
 /// Classify an unsuccessful `/token` response by HTTP status, rather than

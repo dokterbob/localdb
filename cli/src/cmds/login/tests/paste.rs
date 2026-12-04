@@ -89,7 +89,10 @@ async fn assert_paste_login_succeeds(bare_code: bool, junk: Vec<String>) {
     let credentials_file = crate::credentials::credentials_path(&dir.path().join("config.yaml"));
     let entry = crate::credentials::lookup_entry(&credentials_file, &base_url)
         .expect("credentials.json must have an entry after a pasted login");
-    assert_eq!(entry.access_token.as_deref(), Some(bearer.as_str()));
+    assert!(
+        entry.access_token.as_deref() == Some(bearer.as_str()),
+        "the persisted access token is the login's bearer"
+    );
 }
 
 #[tokio::test]

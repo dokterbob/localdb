@@ -31,6 +31,10 @@ struct FakeAuthStoreInner {
     /// looking up the row — simulates a transient store failure behind
     /// `AuthService::is_known_client`/`validate_client_redirect_uri`.
     poison_next_find_oauth_client: bool,
+    /// Test-only hook (see `FakeAuthStore::evict_oauth_client_after_finds`):
+    /// a client id and how many more `find_oauth_client` lookups of it still
+    /// see its row before it is removed.
+    evict_oauth_client_after_finds: Option<(String, usize)>,
     /// Every family ever recorded as compromised by `revoke_compromised_family`
     /// (mirrors the real store's `auth_compromised_families` table): a token
     /// insert naming one of these as `minted_by_family` is refused, even
@@ -102,6 +106,17 @@ impl FakeAuthStore {
     /// error rather than "not found".
     pub async fn poison_next_find_oauth_client(&self) {
         self.inner.write().await.poison_next_find_oauth_client = true;
+    }
+
+    /// Deterministically simulate a concurrent registration evicting client
+    /// `id` partway through a request: the next `finds` lookups of `id`
+    /// (`find_oauth_client`) still see its row, which is removed right
+    /// after the last of them. `finds = 1` evicts it between
+    /// `AuthService::is_known_client` and `validate_client_redirect_uri`;
+    /// `finds = 2` evicts it after both, before an authorization-code
+    /// insert, which then fails as the real foreign key does.
+    pub async fn evict_oauth_client_after_finds(&self, id: &str, finds: usize) {
+        self.inner.write().await.evict_oauth_client_after_finds = Some((id.to_string(), finds));
     }
 
     pub fn new() -> Self {
@@ -524,7 +539,19 @@ impl AuthStore for FakeAuthStore {
     }
 
     async fn create_auth_code(&self, code: &AuthCodeRow) -> Result<(), Error> {
-        self.inner.write().await.auth_codes.push(code.clone());
+        let mut inner = self.inner.write().await;
+        // Mirrors the real schema's `auth_codes.client_id` foreign key; the
+        // built-in client is never a row here (see
+        // `prune_and_create_oauth_client`'s exemption).
+        if code.client_id != crate::auth::client::LOCALDB_CLI_CLIENT_ID
+            && !inner.oauth_clients.iter().any(|c| c.id == code.client_id)
+        {
+            return Err(Error::Internal {
+                message: "FOREIGN KEY constraint failed".to_string(),
+                correlation_id: "fake_auth_store_create_auth_code".to_string(),
+            });
+        }
+        inner.auth_codes.push(code.clone());
         Ok(())
     }
 
@@ -564,7 +591,17 @@ impl AuthStore for FakeAuthStore {
                 correlation_id: "fake_auth_store_poison_find_oauth_client".to_string(),
             });
         }
-        Ok(inner.oauth_clients.iter().find(|c| c.id == id).cloned())
+        let found = inner.oauth_clients.iter().find(|c| c.id == id).cloned();
+        if let Some((evict_id, remaining)) = &mut inner.evict_oauth_client_after_finds {
+            if evict_id == id {
+                *remaining = remaining.saturating_sub(1);
+                if *remaining == 0 {
+                    inner.evict_oauth_client_after_finds = None;
+                    inner.oauth_clients.retain(|c| c.id != id);
+                }
+            }
+        }
+        Ok(found)
     }
 
     async fn prune_and_create_oauth_client(

@@ -482,6 +482,40 @@ async fn a_token_retry_that_would_end_past_the_deadline_gives_up_at_once() {
     assert_eq!(codes.lock().unwrap().len(), 1, "no retry is sent");
 }
 
+/// A backoff sleep that wakes at or past the deadline gives up without
+/// resending, even though the wait looked like it would end in time. The
+/// paused clock is jumped past the deadline while the exchange sleeps,
+/// standing in for a suspended machine or a stalled runtime.
+#[tokio::test(start_paused = true)]
+async fn a_token_retry_that_wakes_past_the_deadline_is_not_sent() {
+    let (base_url, codes) = rate_limited_token_endpoint(usize::MAX, "1").await;
+    let secs = std::time::Duration::from_secs_f64;
+    let deadline_at = tokio::time::Instant::now() + secs(1.5);
+    tokio::spawn(async move {
+        tokio::time::sleep(secs(0.5)).await;
+        tokio::time::advance(secs(2.0)).await;
+    });
+
+    let result = exchange_code_for_tokens(
+        &base_url,
+        "unused-code",
+        "http://127.0.0.1:1/callback",
+        "verifier",
+        deadline_at,
+    )
+    .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(ExchangeError::Failed(Error::RateLimited { .. }))
+        ),
+        "a retry whose sleep overran the deadline must end the login as rate_limited"
+    );
+    assert!(tokio::time::Instant::now() >= deadline_at);
+    assert_eq!(codes.lock().unwrap().len(), 1, "no retry is sent");
+}
+
 /// End to end: the browser's callback delivers a code, `/token` refuses the
 /// first exchange with a 429, and the retried exchange completes the login,
 /// persisting the credential it returned.

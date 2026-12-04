@@ -197,7 +197,10 @@ async fn a_pasted_bare_code_wins() {
     let (handle, _) = spawn_wait(attempt, Some(rx), Duration::from_secs(30));
     let code = code();
     tx.send(format!("  {code} \n")).unwrap();
-    assert_eq!(finish(handle).await.unwrap(), code);
+    assert!(
+        finish(handle).await.unwrap() == code,
+        "the pasted code is returned trimmed"
+    );
 }
 
 /// The callback completes the wait while the paste source stays open and
@@ -845,7 +848,7 @@ async fn an_unknown_code_is_an_invalid_grant() {
     .await;
     assert!(
         matches!(result, Err(ExchangeError::InvalidGrant(_))),
-        "{result:?}"
+        "an unknown code must be rejected as invalid_grant"
     );
 }
 
@@ -880,7 +883,10 @@ async fn perform_login_survives_a_rejected_pasted_code() {
     let credentials_file = crate::credentials::credentials_path(&dir.path().join("config.yaml"));
     let entry = crate::credentials::lookup_entry(&credentials_file, &base_url)
         .expect("credentials.json must have an entry");
-    assert_eq!(entry.access_token.as_deref(), Some(bearer.as_str()));
+    assert!(
+        entry.access_token.as_deref() == Some(bearer.as_str()),
+        "the persisted access token is the login's bearer"
+    );
 }
 
 #[test]

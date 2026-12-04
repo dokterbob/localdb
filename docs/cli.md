@@ -464,8 +464,12 @@ for the browser's redirect. Login completes from whichever valid result arrives 
 The resulting code is exchanged for an access + refresh token pair at `/token`, and both are cached
 in `credentials.json`. If `/token` rejects a pasted code with `invalid_grant` (a wrong, expired or
 already used code), login says why and prompts again, keeping the same listener and deadline; the
-browser's redirect can still complete it. Any other failure of the exchange (the daemon unreachable,
-a server error) ends the login, because the daemon may already have used the code.
+browser's redirect can still complete it. If the daemon's rate limiter answers `/token` with `429`,
+the code was never looked at, so login waits the `Retry-After` delay (clamped to between 1 and 60
+seconds) and sends the same exchange again, for as long as that wait ends before the login's
+deadline; once it would not, or the wait wakes past the deadline, login exits 5 with `rate_limited`.
+Any other failure of the exchange (the daemon unreachable, a server error) ends the login, because
+the daemon may already have used the code.
 
 `--no-browser` only skips opening the browser; the URL is printed either way, and it is the fallback
 whenever no browser opens. The opener's output never reaches stdout. On macOS and Windows it always

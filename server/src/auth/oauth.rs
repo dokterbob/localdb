@@ -68,10 +68,11 @@ pub struct AuthorizeForm {
     pub requested_name: Option<String>,
     /// Set by the hidden form a closed-invite waiting page submits from its
     /// "Continue sign-in" button (`render_request_submitted_page`). It changes
-    /// nothing but how an unknown client is reported: the requester already
-    /// holds a saved API key, so `post_authorize` answers with
-    /// [`render_expired_client_page`] rather than a bare
-    /// `unauthorized_client`.
+    /// nothing but how a client that is gone is reported, whether it was
+    /// unknown from the start or evicted partway through the request: the
+    /// requester already holds a saved API key, so `post_authorize` answers
+    /// with [`render_expired_client_page`] rather than an OAuth error (see
+    /// `authorize_error_page`).
     pub invite_continue: Option<String>,
 }
 
@@ -388,6 +389,7 @@ pub async fn post_authorize(
     State(state): State<AppState>,
     Form(form): Form<AuthorizeForm>,
 ) -> Response {
+    let invite_continue = is_invite_continue(&form);
     let params = match validate_authorize_params(
         state.auth(),
         form.response_type.as_deref(),
@@ -400,10 +402,15 @@ pub async fn post_authorize(
     .await
     {
         Ok(p) => p,
-        Err(e) if e.code == "unauthorized_client" && is_invite_continue(&form) => {
-            return render_expired_client_page();
+        Err(e) => {
+            return authorize_error_page(
+                state.auth(),
+                form.client_id.as_deref(),
+                invite_continue,
+                e,
+            )
+            .await
         }
-        Err(e) => return oauth_error_page(e),
     };
 
     // An invite token takes an entirely different path — it identifies
@@ -426,7 +433,40 @@ pub async fn post_authorize(
         Err(message) => return render_consent_page(&params, None, Some(&message)).into_response(),
     };
 
-    issue_code_and_continue(&state, &params, &user_id, origin).await
+    match issue_code_and_continue(state.auth(), &params, &user_id, origin).await {
+        Ok(response) => response,
+        Err(e) => {
+            authorize_error_page(state.auth(), Some(&params.client_id), invite_continue, e).await
+        }
+    }
+}
+
+/// The page a failed `POST /authorize` answers with. A "Continue sign-in"
+/// submission (`invite_continue`) whose client is gone gets
+/// [`render_expired_client_page`] instead of `err`: the client was unknown
+/// at the first lookup (`unauthorized_client`), or a concurrent
+/// registration evicted it after that lookup, so redirect validation or the
+/// authorization-code insert failed — a second lookup tells those apart
+/// from a failure for a client that still exists, which keeps `err`, as
+/// does every unmarked submission. A lookup that itself fails keeps `err`.
+async fn authorize_error_page<S: localdb_core::auth::AuthStore>(
+    auth: &localdb_core::auth::AuthService<S>,
+    client_id: Option<&str>,
+    invite_continue: bool,
+    err: OAuthError,
+) -> Response {
+    if !invite_continue {
+        return oauth_error_page(err);
+    }
+    let gone = err.code == "unauthorized_client"
+        || match client_id.filter(|id| !id.is_empty()) {
+            Some(id) => matches!(auth.is_known_client(id).await, Ok(false)),
+            None => false,
+        };
+    if gone {
+        return render_expired_client_page();
+    }
+    oauth_error_page(err)
 }
 
 /// Whether `form` was submitted by a closed-invite waiting page's "Continue
@@ -494,22 +534,21 @@ async fn handle_invite_authorize(
     }
 }
 
-/// Shared tail of `post_authorize`'s credential and invite branches: mint a
-/// single-use authorization code for `user_id` and redirect to
-/// `redirect_uri` with it.
+/// Tail of `post_authorize`'s credential branch: mint a single-use
+/// authorization code for `user_id` and redirect to `redirect_uri` with it.
+/// A failed insert comes back as `Err` so `post_authorize` can report it
+/// through `authorize_error_page`.
 ///
 /// `minted_by_family` is the authorizing credential's own session ancestry
-/// (resolved by `resolve_credential`, or `None` for an invite redemption),
-/// carried onto the code so the session it ultimately mints
+/// (resolved by `resolve_credential`), carried onto the code so the session it ultimately mints
 /// (`issue_token_pair`) inherits it too.
-async fn issue_code_and_continue(
-    state: &AppState,
+async fn issue_code_and_continue<S: localdb_core::auth::AuthStore>(
+    auth: &localdb_core::auth::AuthService<S>,
     params: &ValidParams,
     user_id: &str,
     minted_by_family: Option<String>,
-) -> Response {
-    let issued = match state
-        .auth()
+) -> Result<Response, OAuthError> {
+    let issued = auth
         .issue_auth_code(
             &params.client_id,
             user_id,
@@ -518,13 +557,8 @@ async fn issue_code_and_continue(
             minted_by_family,
         )
         .await
-    {
-        Ok(issued) => issued,
-        Err(e) => {
-            return oauth_error_page(OAuthError::new("server_error", e.to_string()));
-        }
-    };
-    continue_with_code(params, issued)
+        .map_err(|e| OAuthError::new("server_error", e.to_string()))?;
+    Ok(continue_with_code(params, issued))
 }
 
 /// Shared tail of `issue_code_and_continue` and the invite branch
