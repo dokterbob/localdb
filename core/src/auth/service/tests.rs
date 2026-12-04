@@ -80,7 +80,9 @@ async fn issued_auth_code_debug_redacts_the_secret() {
     assert!(debugged.contains("<redacted>"));
 }
 
+mod auth_codes;
 mod bootstrap;
+mod clients;
 mod invites;
 mod tokens;
 mod users_and_grants;
