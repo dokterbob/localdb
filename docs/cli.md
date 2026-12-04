@@ -468,14 +468,14 @@ browser's redirect can still complete it. Any other failure of the exchange (the
 a server error) ends the login, because the daemon may already have used the code.
 
 `--no-browser` only skips opening the browser; the URL is printed either way, and it is the fallback
-whenever no browser opens. A browser `login` opens can never take over its terminal or write to
-stdout. On macOS and Windows it always tries the system browser. On Linux and the BSDs it tries only
-in a graphical session (`DISPLAY` or `WAYLAND_DISPLAY` set), by running `xdg-open` with its input
-and output discarded and in a session of its own, with no controlling terminal, so even a text-mode
-browser that `xdg-open` picks (from `$BROWSER` or the desktop's default) cannot read from or take
-over the terminal; without a graphical session it opens nothing and you open the printed URL
-yourself. If `xdg-open` is missing or fails, `login` says so and you open the URL yourself. Opening
-the browser never holds up the login.
+whenever no browser opens. The opener's output never reaches stdout. On macOS and Windows it always
+tries the system browser. On Linux and the BSDs it tries only in a graphical session (`DISPLAY` or
+`WAYLAND_DISPLAY` set), by running `xdg-open` with null standard streams, in a new session without a
+controlling terminal, so whatever `xdg-open` starts, including a text-mode browser picked from
+`$BROWSER` or the desktop's default, cannot reach `login`'s terminal through inherited streams or
+`/dev/tty`; without a graphical session it opens nothing and you open the printed URL yourself. If
+`xdg-open` is missing or fails, `login` says so and you open the URL yourself. Opening the browser
+never holds up the login.
 
 The prompt reads only from a terminal, and only while `login` is the terminal's foreground job: with
 stdin piped or redirected, or with `login` running in the background (`localdb login &`), it

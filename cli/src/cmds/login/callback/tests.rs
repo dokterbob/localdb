@@ -417,6 +417,34 @@ async fn malformed_requests_get_400_and_the_listener_keeps_going() {
             format!("GET /callback?{q}#frag HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
         ),
         (
+            "raw tab in the target query",
+            format!(
+                "GET /callback?code=b\tad&state=expected-state HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+            ),
+        ),
+        (
+            "raw tab in the target path",
+            format!("GET /call\tback?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "other C0 byte in the target",
+            format!(
+                "GET /callback?code=b\x01ad&state=expected-state HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+            ),
+        ),
+        (
+            "DEL in the target",
+            format!(
+                "GET /callback?code=b\x7fad&state=expected-state HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+            ),
+        ),
+        (
+            "raw space in the target",
+            format!(
+                "GET /callback?code=b ad&state=expected-state HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+            ),
+        ),
+        (
             "header name with a separator",
             format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nBad(Name): x\r\n\r\n"),
         ),

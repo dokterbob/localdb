@@ -183,7 +183,8 @@ fn validate_target(
 #[derive(Debug, PartialEq, Eq)]
 enum HeadError {
     /// Not a well-formed callback request: wrong method or version, a
-    /// target that is not origin-form, a missing or foreign `Host`, a
+    /// target that is not origin-form or carries a raw space or control
+    /// byte, a missing or foreign `Host`, a
     /// malformed or incomplete header block, or a size limit exceeded.
     /// Answered with `400`.
     Malformed,
@@ -194,7 +195,8 @@ enum HeadError {
 /// Read one HTTP request's head off `stream` (request line + headers, body
 /// ignored — the callback carries everything in the query string) and
 /// return its request target. The request must be `GET <origin-form
-/// target> HTTP/1.1` or `HTTP/1.0`, the target without a fragment, with a
+/// target> HTTP/1.1` or `HTTP/1.0`, the target without a fragment, a raw
+/// space or any raw control byte (C0, HTAB included, or DEL), with a
 /// complete header block whose names are HTTP tokens; its `Host` header,
 /// required for HTTP/1.1, must equal `expected_host`. Header lines are
 /// handled as bytes: only `Host`'s value is compared, so other values are
@@ -215,9 +217,12 @@ async fn read_request_target(
     else {
         return Err(HeadError::Malformed);
     };
+    // The URL parser silently strips tabs and newlines, so a target carrying
+    // a raw control byte or space must be refused here, before it is parsed.
+    let raw_bytes_ok = !target.bytes().any(|b| b.is_ascii_control() || b == b' ');
     let origin_form = target.starts_with('/') && !target.starts_with("//") && !target.contains('#');
     let http_1_1 = version == "HTTP/1.1";
-    if method != "GET" || !origin_form || !(http_1_1 || version == "HTTP/1.0") {
+    if method != "GET" || !raw_bytes_ok || !origin_form || !(http_1_1 || version == "HTTP/1.0") {
         return Err(HeadError::Malformed);
     }
 

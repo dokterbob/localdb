@@ -132,9 +132,8 @@ fn in_terminal_foreground() -> bool {
 /// and Windows, whose openers hand the URL to a desktop application. On
 /// other Unix systems only in a graphical session (see
 /// [`graphical_session`]): without one no graphical browser can start, and
-/// `xdg-open` could only fail or start a text-mode browser, which
-/// [`open_system_browser`] keeps off this terminal, so it could not be
-/// used.
+/// `xdg-open` could only fail or start a text-mode browser, which cannot
+/// reach this terminal (see `xdg_open_command`) and so could not be used.
 pub(super) fn browser_auto_open_allowed() -> bool {
     if !cfg!(unix) || cfg!(target_os = "macos") {
         return true;
@@ -180,9 +179,9 @@ pub(super) fn open_system_browser(url: &str) -> bool {
 }
 
 /// `xdg-open <url>` with stdin, stdout and stderr all `/dev/null`, in a
-/// session of its own. Nothing it starts inherits this terminal's streams,
-/// and nothing it starts has a controlling terminal, so a text-mode browser
-/// cannot open this one through `/dev/tty`.
+/// new session without a controlling terminal, so whatever it starts,
+/// including a text-mode browser, cannot reach this terminal through
+/// inherited streams or `/dev/tty`.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
 pub(super) fn xdg_open_command(url: &str) -> std::process::Command {
     let mut command = std::process::Command::new("xdg-open");

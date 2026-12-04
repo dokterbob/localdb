@@ -145,17 +145,21 @@ async fn finish(handle: WaitHandle) -> Result<String, Error> {
 /// call after `socket()` — and the port stays open until that child exits.
 /// Elsewhere close-on-exec is set atomically, so one probe must be refused.
 async fn listener_closed(addr: &str) -> bool {
+    async fn refused(addr: &str) -> bool {
+        matches!(
+            TcpStream::connect(addr).await,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        )
+    }
+    #[cfg(target_os = "macos")]
     let probe = async {
-        loop {
-            match TcpStream::connect(addr).await {
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return true,
-                #[cfg(target_os = "macos")]
-                _ => tokio::time::sleep(Duration::from_millis(20)).await,
-                #[cfg(not(target_os = "macos"))]
-                _ => return false,
-            }
+        while !refused(addr).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        true
     };
+    #[cfg(not(target_os = "macos"))]
+    let probe = refused(addr);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     tokio::time::timeout_at(deadline, probe)
         .await
@@ -712,9 +716,9 @@ fn the_opener_runs_xdg_open_with_the_url() {
     );
 }
 
-/// The opener's process has no terminal on any of its streams, leads a
-/// session of its own and has no controlling terminal, so nothing it
-/// starts can open this terminal through `/dev/tty`.
+/// The opener's process starts with null standard streams, leading a new
+/// session without a controlling terminal, so it cannot reach this terminal
+/// through inherited streams or `/dev/tty`.
 #[cfg(unix)]
 #[test]
 fn the_opener_runs_off_the_terminal_in_its_own_session() {
