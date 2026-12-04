@@ -43,6 +43,29 @@ pub fn mint_secret() -> MintedSecret {
     MintedSecret { secret, hash }
 }
 
+/// Length of a minted secret's body after [`TOKEN_PREFIX`]: 32 bytes,
+/// base64url-encoded without padding.
+pub const MINTED_SECRET_BODY_LEN: usize = 43;
+
+/// Whether `candidate` has exactly the syntax [`mint_secret`] produces:
+/// [`TOKEN_PREFIX`], then [`MINTED_SECRET_BODY_LEN`] base64url characters
+/// whose last one carries no stray bits (32 bytes fill 256 of the 258 bits
+/// 43 characters encode, so the last character's low two bits are zero).
+///
+/// Syntax only: it says nothing about whether such a secret was ever
+/// issued. Authorization codes, access and refresh tokens, API keys and
+/// setup codes all share this shape.
+pub fn has_minted_secret_syntax(candidate: &str) -> bool {
+    let Some(body) = candidate.strip_prefix(TOKEN_PREFIX) else {
+        return false;
+    };
+    let body = body.as_bytes();
+    let index = |c: u8| B64URL_ALPHABET.iter().position(|&a| a == c);
+    body.len() == MINTED_SECRET_BODY_LEN
+        && body.iter().all(|&c| index(c).is_some())
+        && index(body[MINTED_SECRET_BODY_LEN - 1]).is_some_and(|i| i & 0b11 == 0)
+}
+
 /// blake3 hex hash of a secret — the only form ever persisted at rest.
 pub fn hash_secret(secret: &str) -> String {
     blake3::hash(secret.as_bytes()).to_hex().to_string()

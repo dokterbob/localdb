@@ -224,15 +224,16 @@ for the full decision matrix.
 
 **Bootstrap.** The first `localdb serve` with auth enforced and no admin yet mints a one-time setup
 code. Presentation is the CLI's job, not the daemon's: `localdb serve` prints it to stdout right
-after the `daemon listening on http://…` line, alongside the ready-to-run
-`localdb login --url http://<addr> --setup-code <code>`, and `serve --json` carries it as the
-`setup_code` field of the `listening` object. Paste the code into the browser consent page
-`/authorize` opens, or pass it via `localdb login --setup-code <code>`, to create the first admin
-account. A singleton `pending_bootstrap` record keeps interrupted onboarding recoverable until an
-issued admin credential authenticates a protected request. Retrying reuses the same admin; restart
-rotates the in-memory setup code. Established accounts do not reopen setup. Minting the code lives
-in the shared auth service, independent of terminal, browser, or future native UI presentation —
-only how it's shown is the CLI's choice.
+after the `daemon listening on http://…` line, with the next step (run
+`localdb login --url http://<addr>` and paste the code on the browser consent page), and
+`serve --json` carries it as the `setup_code` field of the `listening` object. Paste the code into
+the credential field of the consent page `/authorize` opens to create the first admin account. The
+code is only ever typed or pasted there — no CLI flag takes it and no URL carries it. A singleton
+`pending_bootstrap` record keeps interrupted onboarding recoverable until an issued admin credential
+authenticates a protected request. Retrying reuses the same admin; restart rotates the in-memory
+setup code. Established accounts do not reopen setup. Minting the code lives in the shared auth
+service, independent of terminal, browser, or future native UI presentation — only how it's shown is
+the CLI's choice.
 
 **Bearer tokens.** Opaque `ldb_`-prefixed secrets, shown once at issuance, stored only as a blake3
 hash. A login session mints an access token (1h) and a refresh token (30d) sharing one rotation
@@ -254,6 +255,22 @@ a compromised _admin_ session, review users, keys and invites as well. API keys
 **OAuth2 authorization-code + PKCE (S256)** is the flow behind `GET/POST /authorize` (an inline-HTML
 consent page) and `POST /token`. `POST /revoke` implements RFC 7009 (always `200`, even for an
 unknown token).
+
+**First-party login.** `localdb login` and native GUIs share one flow on the built-in `localdb-cli`
+client, which has no `oauth_clients` row and so is never counted or removed by limits on registered
+clients. The client binds a loopback listener, shows the authorize URL and opens the system browser,
+then takes the first valid result from either the browser's redirect to the listener or the user
+pasting the redirect URL (or the bare code). One pure validator in `core::auth`
+(`parse_pasted_authorization` / `parse_authorization_response`) checks both: a URL must match the
+loopback redirect exactly and carry the attempt's `state` and exactly one `code` or `error`; a bare
+code must have the exact syntax of an issued code (`ldb_` plus 43 base64url characters) and is bound
+to the attempt by PKCE. The listener accepts only a well-formed `GET` for the callback path with its
+own `Host`. A pasted code that `/token` rejects with `invalid_grant` re-prompts instead of ending
+the login; any other exchange failure ends it. A GUI offers a copy-link button and a "Paste redirect
+URL or code" field over the same validator. There is no out-of-band (`urn:ietf:wg:oauth:2.0:oob`)
+redirect: a stored client's OOB redirect entry is refused at `/authorize` (its other, valid
+redirects keep working), and an authorization code bound to an OOB redirect is not redeemable. See
+[specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §3.1.
 
 **Zero-config MCP client onboarding (RFC 9728 + 8414 + 7591).** A stock MCP client (Claude Code and
 similar) pointed at `http://host:port/mcp` with no static header can onboard with no manual
@@ -385,16 +402,16 @@ agreement), so switching backends needs no reindex. See
 
 **ONNX Runtime loading (`local-onnx`, all platforms).** `embed`'s `ort` dependency uses the
 `load-dynamic` feature — the `localdb` executable links no ONNX Runtime ABI at all and instead
-`dlopen`s a shared library at a path chosen at runtime. `embed/build.rs` downloads _Microsoft's
-official_ ONNX Runtime release (pinned to 1.24.4) for the build's target platform (`linux-x64`,
-`linux-aarch64`, `osx-arm64`), verifies it against a pinned sha256, and embeds it into the `embed`
-crate via `include_bytes!`. On first construction of any local-ONNX embedder,
-`embed::ort_runtime::ensure_ort_initialized` extracts that embedded library to
-`<cache_dir>/localdb/ort/<version>/` (mirroring the model-cache convention; idempotent — skipped if
-an up-to-date copy is already there) and calls `ort::init_from` on it before any other `ort` API is
-touched. Embedding the runtime grows the `localdb` binary by roughly 12–20 MB depending on platform
-(measured: +11.8 MiB on macOS arm64, where it also replaced the previous statically-linked archive);
-the compressed release tarballs grow less.
+`dlopen`s a shared library at a path chosen at runtime. `embed/build.rs` downloads Microsoft's
+official NuGet package `Microsoft.ML.OnnxRuntime` (pinned to 1.24.4), verifies it against a pinned
+sha256, extracts the shared library for the build's target platform (`linux-x64`, `linux-arm64`,
+`osx-arm64`) from it, and embeds that library into the `embed` crate via `include_bytes!`. On first
+construction of any local-ONNX embedder, `embed::ort_runtime::ensure_ort_initialized` extracts that
+embedded library to `<cache_dir>/localdb/ort/<version>/` (mirroring the model-cache convention;
+idempotent — skipped if an up-to-date copy is already there) and calls `ort::init_from` on it before
+any other `ort` API is touched. Embedding the runtime grows the `localdb` binary by roughly 12–20 MB
+depending on platform (measured: +11.8 MiB on macOS arm64, where it also replaced the previous
+statically-linked archive); the compressed release tarballs grow less.
 
 Two overrides exist for power users / distro packagers who want to supply their own ONNX Runtime
 instead of the embedded one:

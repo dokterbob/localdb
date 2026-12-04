@@ -441,31 +441,70 @@ Usage: localdb login [OPTIONS]
 
 Options:
       --url <URL>              Daemon base URL (default: auto-detected running daemon)
-      --setup-code <SETUP_CODE>
-                                Pre-fill the consent form's one-time setup code (bootstrap);
-                                the form still requires an explicit submit
-      --no-browser              Don't try to open a browser; print the URL and read a pasted
-                                 code from stdin instead
+      --no-browser             Don't open a browser automatically. The sign-in URL is always
+                               printed; open it anywhere, then paste the address the browser ends
+                               on (or the code) back here if it cannot reach this machine
       --invite <INVITE>         Redeem an invite token instead of an interactive login
       --name <NAME>             The requested user name for --invite (default: the OS login
                                  name)
 ```
 
-Without `--invite`, drives the browser OAuth2 authorization-code + PKCE flow: opens a browser at the
-daemon's `/authorize` consent page, receives the resulting code on a local loopback listener, and
-exchanges it for an access + refresh token pair at `/token`, caching both in `credentials.json`.
-`--no-browser` skips opening a browser and instead prints a URL to visit (and a paste prompt) to
-**stderr** and reads the resulting code back from stdin (useful over SSH/headless) — `--json`
-guarantees stdout carries nothing but the final JSON result, even in this interactive mode.
-`--invite` conflicts with both `--setup-code` and `--no-browser` (exit 2): it takes a wholly
-separate, browser-free path, so neither flag has anything to apply to.
+Without `--invite`, drives the OAuth2 authorization-code + PKCE flow: prints the daemon's
+`/authorize` sign-in URL to **stderr**, opens it in a browser, and starts a local loopback listener
+for the browser's redirect. Login completes from whichever valid result arrives first:
 
-Before either path starts, `login` checks that `credentials.json` can be loaded for a write: a
-missing file is fine (the first login creates it), but an unreadable or malformed one fails
-immediately with a message naming the file (exit 2), before the browser/OOB flow or the invite
-redemption begins. Without this check, a malformed file would only surface at the very end, after
-the flow had already consumed a one-time authorization code, a bootstrap setup code, or an invite's
-single use.
+- the browser's redirect reaching the listener (the usual case — nothing to type), or
+- a paste at the terminal prompt: when the browser runs on another machine (SSH, headless), its
+  redirect to `127.0.0.1` cannot load; copy the full address it ends on, or just the code, and paste
+  it. A bare code is accepted only in the exact form the daemon issues it: `ldb_` followed by 43
+  letters, digits, `-` or `_`. An invalid paste (a URL for another login attempt, a truncated URL
+  such as `/callback?state=…`, text that is not a code) is explained and a short
+  `Paste the redirect URL or code:` prompt repeats while the listener stays live.
+
+The resulting code is exchanged for an access + refresh token pair at `/token`, and both are cached
+in `credentials.json`. If `/token` rejects a pasted code with `invalid_grant` (a wrong, expired or
+already used code), login says why and prompts again, keeping the same listener and deadline; the
+browser's redirect can still complete it. Any other failure of the exchange (the daemon unreachable,
+a server error) ends the login, because the daemon may already have used the code.
+
+`--no-browser` only skips opening the browser; the URL is printed either way, and it is the fallback
+whenever no browser opens. The opener's output never reaches stdout. On macOS and Windows it always
+tries the system browser. On Linux and the BSDs it tries only in a graphical session (`DISPLAY` or
+`WAYLAND_DISPLAY` set), by running `xdg-open` with null standard streams, in a new session without a
+controlling terminal, so whatever `xdg-open` starts, including a text-mode browser picked from
+`$BROWSER` or the desktop's default, cannot reach `login`'s terminal through inherited streams or
+`/dev/tty`; without a graphical session it opens nothing and you open the printed URL yourself. If
+`xdg-open` is missing or fails, `login` says so and you open the URL yourself. Opening the browser
+never holds up the login.
+
+The prompt reads only from a terminal, and only while `login` is the terminal's foreground job: with
+stdin piped or redirected, or with `login` running in the background (`localdb login &`), it
+completes through the listener alone. A login moved to the background while the prompt waits (for
+example suspended and resumed with `bg`) is not stopped by the terminal either: on Unix the read
+fails instead, the prompt stops, and the listener keeps waiting.
+
+The listener answers anything other than a well-formed `GET /callback?…` request for its own
+`127.0.0.1:<port>` with `400` and keeps waiting; a header value carrying a control byte (NUL, CR,
+any other ASCII control character but tab, or DEL) makes a request malformed. It keeps answering
+while a pasted code is being exchanged, so a browser that arrives meanwhile is never left hanging;
+if `/token` then rejects the pasted code, the browser's code is used. The wait is bounded to 5
+minutes from the start: no exchange starts for a result that arrives later, but an exchange already
+under way finishes. `--json` guarantees stdout carries nothing but the final JSON result.
+
+A one-time setup code exists only on a daemon that enforces authentication (`server.auth: required`,
+or `auto` on a non-loopback bind) and has no admin yet, or whose first-admin setup is still
+incomplete (restarting it prints a replacement code); `localdb serve` prints it then (see
+[`localdb serve`](#localdb-serve)). It is pasted into the consent page's credential field — there is
+no flag for it, so it never lands in shell history or a URL (`--setup-code` is a usage error, exit
+2). `--invite` conflicts with `--no-browser` (exit 2): it takes a wholly separate, browser-free
+path.
+
+Before either path starts, `login` checks that `credentials.json`, if present, is readable and
+parses: a missing file is fine (the first login creates it), but an unreadable or malformed one
+fails immediately with a message naming the file (exit 2), before the browser flow or the invite
+redemption begins. The check does not prove the final write will succeed. Without this check, a
+malformed file would only surface at the very end, after the flow had already consumed a one-time
+authorization code, a bootstrap setup code, or an invite's single use.
 
 With `--invite <token>` (T6): redeems the invite directly against `POST /v1/invites/redeem` — no
 browser round trip. `open`-mode invites persist the redeemed API key immediately; `closed`-mode
@@ -1817,17 +1856,19 @@ $ localdb serve
 daemon listening on http://127.0.0.1:7700
 ```
 
-When authentication is enforced (`server.auth: required`, or `auto` on a non-loopback bind) and no
-admin exists yet, a setup-code block follows the announce line:
+Only when authentication is enforced (`server.auth: required`, or `auto` on a non-loopback bind) and
+no admin exists yet — or first-admin setup is unfinished — does a setup-code block follow the
+announce line; a daemon in open mode (the default `auto` on `127.0.0.1`) prints none:
 
 ```
 One-time setup code: ldb_...
-Run: localdb login --url http://127.0.0.1:7700 --setup-code ldb_...
+Run: localdb login --url http://127.0.0.1:7700 and paste the setup code on the browser consent page.
 This code works once and changes on restart.
 ```
 
 `--json` carries the same code as a `setup_code` field on the `listening` object, present only while
-setup is outstanding: `{"status":"listening","url":"http://127.0.0.1:7700","setup_code":"ldb_..."}`.
+setup is outstanding: `{"status":"listening","url":"http://127.0.0.1:7700","setup_code":"ldb_..."}`
+— a GUI that launches its own daemon reads it there and offers to copy it.
 
 Also creates a Unix socket at `<data_dir>/daemon.sock` that CLI commands use to detect the daemon.
 

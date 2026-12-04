@@ -55,7 +55,8 @@ fn user_add_then_key_create_prints_show_once_ldb_secret() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("ldb_"),
-        "key create must print the ldb_-prefixed show-once secret; got: {stdout}"
+        "key create must print the ldb_-prefixed show-once secret (stdout len {})",
+        stdout.len()
     );
     assert!(
         stdout.to_lowercase().contains("store this now"),
@@ -415,13 +416,14 @@ fn user_and_key_subcommands_are_registered() {
 
 #[test]
 fn login_and_logout_subcommands_are_registered_with_expected_flags() {
+    use predicates::prelude::PredicateBooleanExt as _;
     cmd()
         .args(["login", "--help"])
         .assert()
         .success()
         .stdout(predicates::str::contains("--url"))
-        .stdout(predicates::str::contains("--setup-code"))
-        .stdout(predicates::str::contains("--no-browser"));
+        .stdout(predicates::str::contains("--no-browser"))
+        .stdout(predicates::str::contains("--setup-code").not());
     cmd()
         .args(["logout", "--help"])
         .assert()
@@ -650,7 +652,7 @@ fn key_list_shows_keys_without_secrets_then_revoke() {
     );
     assert!(
         !stdout.contains(&secret),
-        "key list must never show the plaintext secret; got: {stdout}"
+        "key list must never show the plaintext secret"
     );
 
     cmd_with_dir(&dir)

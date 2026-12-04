@@ -1,27 +1,40 @@
-//! The ephemeral loopback callback listener `localdb login` opens for the
-//! browser-driven OAuth2 authorization-code flow (`login.rs`'s
-//! `perform_login`).
+//! The ephemeral loopback callback listener the first-party login flow
+//! opens (`flow::perform_login`).
 //!
-//! A single deadline bounds the *whole* exchange, not just the initial
-//! `accept()`: anyone on the machine can connect to this loopback port
-//! before the real browser redirect arrives, so the first connection cannot
-//! be trusted to be the real one. [`wait_for_callback`] keeps accepting
-//! connections while handling previously accepted ones concurrently — each
-//! gets its own short read deadline rather than a share of whatever time
-//! remains overall, so one connection that stays open and silent cannot
-//! hold up the accept loop while the real browser callback is still on its
-//! way. Anything that doesn't parse, times out on its own deadline, or
-//! doesn't carry the expected `state` is discarded and accepting continues;
-//! the first connection whose `state` matches wins, and everything else is
-//! dropped without affecting the outcome. Each read is also bounded in
-//! size (not just time): a connection that never sends a request
-//! terminator, or sends an oversized one, is dropped rather than buffered
-//! without limit. The number of connections handled at once is bounded too,
-//! so a flood of local connections can't grow the task set without limit.
+//! [`serve_callbacks`] runs for the whole login, alongside the flow that
+//! owns it, and stops only when that flow drops it. Anyone on the machine
+//! can connect to this loopback port, so no single connection is trusted to
+//! be the real one: connections are accepted and handled concurrently, each
+//! with a short read deadline of its own, so a connection that stays open
+//! and silent cannot hold up the accept loop. The listener keeps accepting
+//! and answering while the flow is busy redeeming a code at `/token`, so a
+//! browser that arrives during an exchange gets its answer at once and its
+//! result is queued for the flow.
+//!
+//! Only a well-formed callback request is considered: request line
+//! `GET <origin-form target> HTTP/1.1` (or `HTTP/1.0`) with no fragment, a
+//! complete header block ending in a blank line, header names that are
+//! HTTP tokens, and a `Host` header equal to the listener's own
+//! `127.0.0.1:<port>` (required for HTTP/1.1, checked when present for
+//! HTTP/1.0). No header value may carry a control byte (NUL, CR, any other
+//! C0 byte but HTAB, or DEL); header values other than `Host` are not
+//! decoded otherwise, so the high bytes they may legally carry (`obs-text`)
+//! are accepted. The target's path must be the redirect URI's path exactly,
+//! as received; its query is then validated like a pasted redirect URL
+//! (`localdb_core::auth::parse_authorization_response`: the expected
+//! `state`, exactly one `code` or an `error`). A request that fails any of
+//! this is answered `400`; a connection that times out on its own deadline
+//! is dropped. The first valid result is handed to the flow the moment it
+//! is validated, stamped with that time; later ones are answered and
+//! discarded, since the flow ends on the first. Each read is bounded in
+//! size (not just time), and the number of connections handled at once is
+//! bounded too, so a flood of local connections can't grow the task set
+//! without limit.
 
-use std::collections::HashMap;
-
-use localdb_core::Error;
+use localdb_core::{
+    auth::{parse_authorization_response, PasteError, PastedAuth},
+    Error,
+};
 
 /// Upper bound on the request line (`GET /callback?... HTTP/1.1`): generous
 /// for any real authorization-code callback, which carries only a handful
@@ -39,12 +52,13 @@ const MAX_HEADER_TOTAL_BYTES: usize = 32 * 1024;
 /// total byte count (guards against many short lines).
 const MAX_HEADER_LINES: usize = 200;
 
-/// Per-connection deadline for reading one request, independent of how much
-/// of the overall deadline is left. A real browser redirect completes in
-/// well under a second; this is generous headroom for a loaded machine, not
-/// an attempt to accommodate a slow client — a connection that cannot
-/// finish sending its request in this window is not worth holding onto.
-const PER_CONNECTION_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Per-connection deadline for reading one request, and again for writing
+/// its answer, independent of how much of the overall deadline is left. A
+/// real browser redirect completes in well under a second; this is generous
+/// headroom for a loaded machine, not an attempt to accommodate a slow
+/// client — a connection that cannot finish sending its request (or taking
+/// its answer) in this window is not worth holding onto.
+const PER_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Maximum number of connections read concurrently. Bounds the task set a
 /// burst of local connections can create; once the limit is reached,
@@ -52,100 +66,167 @@ const PER_CONNECTION_READ_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// mismatches, or times out).
 const MAX_IN_FLIGHT_CONNECTIONS: usize = 16;
 
-/// Accept connections on `listener`, handling each concurrently with a
-/// short deadline of its own, until one carries a `state` parameter equal
-/// to `expected_state`, or the overall `deadline` elapses — whichever comes
-/// first. Returns the callback's `code` parameter (possibly empty; the
-/// caller rejects that). A connection whose request doesn't parse, is
-/// oversized, times out, or carries no (or the wrong) `state` is discarded
-/// and accepting continues with whatever time remains.
-///
-/// A callback that *does* match `expected_state` but carries an `error`
-/// parameter (the user denied consent, or the daemon rejected the request)
-/// is terminal: it is the real callback, so there is nothing to keep
-/// waiting for.
-pub(super) async fn wait_for_callback(
+/// A valid authorization response from the listener.
+#[derive(Debug)]
+pub(super) struct Received {
+    /// When the listener validated it.
+    pub(super) at: tokio::time::Instant,
+    pub(super) auth: PastedAuth,
+    /// Resolves once the browser's answer has been written (or given up
+    /// on): the flow waits for it before it drops the listener, which would
+    /// cut the answer off.
+    pub(super) answered: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// Accept connections on `listener` until dropped, handling each
+/// concurrently with a short deadline of its own. Every request that is a
+/// valid authorization response for `redirect_uri`/`expected_state` is
+/// answered `200`, any other request `400`. A valid response is offered to
+/// `results` with [`try_send`](tokio::sync::mpsc::Sender::try_send) as soon
+/// as it is validated, before its answer is written: when `results` is
+/// full (a capacity of one holds the first) or closed, the result is
+/// discarded. Returns only if `redirect_uri` has no host and port.
+pub(super) async fn serve_callbacks(
     listener: tokio::net::TcpListener,
+    redirect_uri: &str,
     expected_state: &str,
-    deadline: std::time::Duration,
-) -> Result<String, Error> {
-    let deadline_at = tokio::time::Instant::now() + deadline;
-    let timed_out = || Error::Unauthorized {
-        message: "timed out waiting for the browser to complete login".to_string(),
+    results: tokio::sync::mpsc::Sender<Received>,
+) -> Error {
+    let Some(expected_host) = url::Url::parse(redirect_uri)
+        .ok()
+        .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
+    else {
+        return Error::Internal {
+            message: format!("the login redirect URI '{redirect_uri}' has no host and port"),
+            correlation_id: "login_callback_redirect".to_string(),
+        };
     };
 
-    let mut in_flight: tokio::task::JoinSet<Result<HashMap<String, String>, Error>> =
-        tokio::task::JoinSet::new();
+    let mut in_flight: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
     loop {
-        if tokio::time::Instant::now() >= deadline_at {
-            return Err(timed_out());
-        }
-
         tokio::select! {
             accepted = listener.accept(), if in_flight.len() < MAX_IN_FLIGHT_CONNECTIONS => {
-                let mut stream = match accepted {
-                    Ok((stream, _)) => stream,
-                    // A transient accept error on this one connection attempt
-                    // doesn't exhaust the deadline for the whole exchange.
-                    Err(_) => continue,
-                };
-                let remaining = deadline_at.saturating_duration_since(tokio::time::Instant::now());
-                let per_connection_deadline = PER_CONNECTION_READ_TIMEOUT.min(remaining);
+                // A transient accept error affects only this one attempt.
+                let Ok((mut stream, _)) = accepted else { continue };
+                let redirect_uri = redirect_uri.to_string();
+                let expected_state = expected_state.to_string();
+                let expected_host = expected_host.clone();
+                let results = results.clone();
                 in_flight.spawn(async move {
-                    match tokio::time::timeout(
-                        per_connection_deadline,
-                        read_callback_request(&mut stream),
+                    let Ok(head) = tokio::time::timeout(
+                        PER_CONNECTION_TIMEOUT,
+                        read_request_target(&mut stream, &expected_host),
                     )
                     .await
-                    {
-                        Ok(result) => result,
-                        Err(_) => Err(Error::InvalidRequest {
-                            message: "callback connection did not send a complete request \
-                                      within its read deadline"
-                                .to_string(),
-                        }),
+                    else {
+                        return;
+                    };
+                    let outcome = match head {
+                        Ok(target) => {
+                            validate_target(&target, &redirect_uri, &expected_state).ok()
+                        }
+                        Err(HeadError::Malformed) => None,
+                        Err(HeadError::Io) => return,
+                    };
+                    let response = response_for(outcome.as_ref());
+                    // Published at validation time, so the flow's deadline
+                    // judges when the browser arrived, not when its answer
+                    // finished. Malformed, invalid, or surplus results are
+                    // discarded; the flow ends on the first one it takes.
+                    let answered = outcome.and_then(|auth| {
+                        let (answered_tx, answered) = tokio::sync::oneshot::channel();
+                        let at = tokio::time::Instant::now();
+                        results
+                            .try_send(Received { at, auth, answered })
+                            .ok()
+                            .map(|()| answered_tx)
+                    });
+                    let _ = tokio::time::timeout(
+                        PER_CONNECTION_TIMEOUT,
+                        write_response(&mut stream, &response),
+                    )
+                    .await;
+                    if let Some(answered) = answered {
+                        let _ = answered.send(());
                     }
                 });
             }
-            joined = in_flight.join_next(), if !in_flight.is_empty() => {
-                let params = match joined {
-                    Some(Ok(Ok(params))) => params,
-                    // Malformed, oversized, too-slow, or panicked: not the
-                    // real callback — discard and keep listening.
-                    Some(Ok(Err(_))) | Some(Err(_)) | None => continue,
-                };
-                if params.get("state").map(String::as_str) != Some(expected_state) {
-                    continue;
-                }
-                if let Some(err) = params.get("error") {
-                    return Err(Error::Unauthorized {
-                        message: format!("authorization failed: {err}"),
-                    });
-                }
-                return Ok(params.get("code").cloned().unwrap_or_default());
-            }
-            () = tokio::time::sleep_until(deadline_at) => {
-                return Err(timed_out());
-            }
+            // Reap finished (or panicked) connection tasks.
+            Some(_) = in_flight.join_next() => {}
         }
     }
 }
 
-/// Read one HTTP request off `stream` (request line + headers, body
-/// ignored — the callback carries everything in the query string), reply
-/// with a minimal "you can close this window" page, and return the parsed
-/// query parameters.
-async fn read_callback_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Result<HashMap<String, String>, Error> {
-    use tokio::io::{AsyncWriteExt, BufReader};
+/// Validate an origin-form request target (`/callback?code=...&state=...`)
+/// as an authorization response for `redirect_uri`. The path is compared
+/// exactly as received — before any URL normalisation — so `/./callback`,
+/// `/%63allback` or a bare `?code=...` never pass for the redirect path.
+fn validate_target(
+    target: &str,
+    redirect_uri: &str,
+    expected_state: &str,
+) -> Result<PastedAuth, PasteError> {
+    let mismatch = || PasteError::RedirectMismatch {
+        expected: redirect_uri.to_string(),
+    };
+    let expected = url::Url::parse(redirect_uri).map_err(|_| mismatch())?;
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    if path != expected.path() {
+        return Err(mismatch());
+    }
+    let full = format!("{}{target}", expected.origin().ascii_serialization());
+    parse_authorization_response(&full, redirect_uri, expected_state)
+}
 
-    let (read_half, mut write_half) = stream.split();
-    let mut reader = BufReader::new(read_half);
+/// Why a connection's request head was not accepted.
+#[derive(Debug, PartialEq, Eq)]
+enum HeadError {
+    /// Not a well-formed callback request: wrong method or version, a
+    /// target that is not origin-form or carries a raw space or control
+    /// byte, a missing or foreign `Host`, a
+    /// malformed or incomplete header block, or a size limit exceeded.
+    /// Answered with `400`.
+    Malformed,
+    /// The connection failed while reading. Nothing is answered.
+    Io,
+}
+
+/// Read one HTTP request's head off `stream` (request line + headers, body
+/// ignored — the callback carries everything in the query string) and
+/// return its request target. The request must be `GET <origin-form
+/// target> HTTP/1.1` or `HTTP/1.0`, the target without a fragment, a raw
+/// space or any raw control byte (C0, HTAB included, or DEL), with a
+/// complete header block whose names are HTTP tokens; its `Host` header,
+/// required for HTTP/1.1, must equal `expected_host`. Header lines are
+/// handled as bytes: only `Host`'s value is compared, so other values are
+/// never decoded.
+async fn read_request_target(
+    stream: &mut tokio::net::TcpStream,
+    expected_host: &str,
+) -> Result<String, HeadError> {
+    use tokio::io::BufReader;
+
+    let mut reader = BufReader::new(stream);
 
     let request_line = read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES).await?;
+    let request_line = String::from_utf8(request_line).map_err(|_| HeadError::Malformed)?;
+    let mut parts = request_line.split(' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(HeadError::Malformed);
+    };
+    // The URL parser silently strips tabs and newlines, so a target carrying
+    // a raw control byte or space must be refused here, before it is parsed.
+    let raw_bytes_ok = !target.bytes().any(|b| b.is_ascii_control() || b == b' ');
+    let origin_form = target.starts_with('/') && !target.starts_with("//") && !target.contains('#');
+    let http_1_1 = version == "HTTP/1.1";
+    if method != "GET" || !raw_bytes_ok || !origin_form || !(http_1_1 || version == "HTTP/1.0") {
+        return Err(HeadError::Malformed);
+    }
 
+    let mut host = None;
     let mut header_bytes = 0usize;
     let mut header_lines = 0usize;
     loop {
@@ -153,67 +234,125 @@ async fn read_callback_request(
         header_bytes += line.len();
         header_lines += 1;
         if header_bytes > MAX_HEADER_TOTAL_BYTES || header_lines > MAX_HEADER_LINES {
-            return Err(Error::InvalidRequest {
-                message: "callback request headers exceeded the size limit".to_string(),
-            });
+            return Err(HeadError::Malformed);
         }
-        if line.is_empty() || line == "\r\n" || line == "\n" {
+        if line.is_empty() {
             break;
+        }
+        let colon = line
+            .iter()
+            .position(|&b| b == b':')
+            .ok_or(HeadError::Malformed)?;
+        let (name, value) = (&line[..colon], &line[colon + 1..]);
+        if name.is_empty() || !name.iter().copied().all(is_token_char) {
+            return Err(HeadError::Malformed);
+        }
+        if value.iter().copied().any(is_forbidden_in_value) {
+            return Err(HeadError::Malformed);
+        }
+        if name.eq_ignore_ascii_case(b"host") {
+            if host.is_some() {
+                return Err(HeadError::Malformed);
+            }
+            host = Some(trim_whitespace(value).to_vec());
         }
     }
 
-    let path_and_query = request_line.split_whitespace().nth(1).unwrap_or("");
-    let query = path_and_query.split_once('?').map(|x| x.1).unwrap_or("");
-    let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
-        .into_owned()
-        .collect();
-
-    let body = "<html><body>Login complete &mdash; you can close this window.</body></html>";
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    let _ = write_half.write_all(response.as_bytes()).await;
-    let _ = write_half.shutdown().await;
-
-    Ok(params)
+    match host {
+        Some(host) if host == expected_host.as_bytes() => Ok(target.to_string()),
+        None if !http_1_1 => Ok(target.to_string()),
+        _ => Err(HeadError::Malformed),
+    }
 }
 
-/// Read a single line (through the terminating `\n`, inclusive), bounded to
-/// `max_bytes`. Reads one byte at a time rather than through
-/// `AsyncBufReadExt::read_line`, which keeps extending its buffer until a
-/// delimiter or EOF — exactly the unbounded behavior this exists to avoid.
-/// Returns an empty string on a clean EOF with no bytes read (end of a
-/// well-formed header block without a final blank line) and errors once
-/// `max_bytes` is exceeded before a terminator is found.
+/// Whether `b` may appear in an HTTP token, such as a header name
+/// (RFC 9110 §5.6.2).
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+/// Whether `b` may not appear in a header field value: a control byte —
+/// NUL, CR, any other C0 byte but HTAB, or DEL (RFC 9110 §5.5). High bytes
+/// (`obs-text`, 0x80-0xFF) are legal.
+fn is_forbidden_in_value(b: u8) -> bool {
+    // `is_ascii_control` covers 0x00-0x1F and DEL.
+    b.is_ascii_control() && b != b'\t'
+}
+
+/// `value` without the optional whitespace (SP and HTAB only) around a
+/// field value (RFC 9110 §5.5).
+fn trim_whitespace(value: &[u8]) -> &[u8] {
+    let ows = |b: &u8| *b == b' ' || *b == b'\t';
+    let start = value.iter().position(|b| !ows(b)).unwrap_or(value.len());
+    let end = value.iter().rposition(|b| !ows(b)).map_or(start, |i| i + 1);
+    &value[start..end]
+}
+
+/// The minimal page answering the browser, matching the validation outcome
+/// (`None`: not the callback, a `400`).
+fn response_for(outcome: Option<&PastedAuth>) -> String {
+    let (status, message) = match outcome {
+        Some(PastedAuth::Code(_)) => (
+            "200 OK",
+            "Sign-in received &mdash; you can close this window and return to localdb.",
+        ),
+        Some(PastedAuth::Denied { .. }) => (
+            "200 OK",
+            "Sign-in was not completed. Return to localdb for details.",
+        ),
+        None => (
+            "400 Bad Request",
+            "This is not the sign-in response localdb is waiting for.",
+        ),
+    };
+    let body = format!("<html><body>{message}</body></html>");
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len(),
+    )
+}
+
+/// Write `response` and close the connection. Best-effort: the outcome is
+/// decided by validation, not by whether this write succeeds.
+async fn write_response(stream: &mut tokio::net::TcpStream, response: &str) {
+    use tokio::io::AsyncWriteExt;
+
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Read a single line, bounded to `max_bytes`, and return its bytes
+/// without the terminator (`\r\n`, or a bare `\n`). Reads one byte at a
+/// time rather than through `AsyncBufReadExt::read_line`, which keeps
+/// extending its buffer until a delimiter or EOF — exactly the unbounded
+/// behavior this exists to avoid. A line cut off by EOF or longer than
+/// `max_bytes` is malformed: a request head is only complete once its
+/// blank line has arrived.
 async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
-) -> Result<String, Error> {
+) -> Result<Vec<u8>, HeadError> {
     use tokio::io::AsyncReadExt;
 
     let mut line = Vec::new();
     loop {
         let mut byte = [0u8; 1];
-        let n = reader.read(&mut byte).await.map_err(|e| Error::Internal {
-            message: format!("callback read failed: {e}"),
-            correlation_id: "login_callback_read".to_string(),
-        })?;
+        let n = reader.read(&mut byte).await.map_err(|_| HeadError::Io)?;
         if n == 0 {
-            break;
+            return Err(HeadError::Malformed);
         }
-        line.push(byte[0]);
         if byte[0] == b'\n' {
             break;
         }
-        if line.len() >= max_bytes {
-            return Err(Error::InvalidRequest {
-                message: "callback request line exceeded the size limit".to_string(),
-            });
+        line.push(byte[0]);
+        if line.len() > max_bytes {
+            return Err(HeadError::Malformed);
         }
     }
-    Ok(String::from_utf8_lossy(&line).into_owned())
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok(line)
 }
 
 #[cfg(test)]

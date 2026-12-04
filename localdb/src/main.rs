@@ -282,22 +282,18 @@ pub enum Command {
         #[arg(long)]
         url: Option<String>,
 
-        /// Pre-fill the consent form's one-time setup code (bootstrap);
-        /// the form still requires an explicit submit.
-        #[arg(long = "setup-code")]
-        setup_code: Option<String>,
-
-        /// Don't try to open a browser; print the URL and read a pasted
-        /// code from stdin instead.
+        /// Don't open a browser automatically. The sign-in URL is always
+        /// printed; open it anywhere, then paste the address the browser
+        /// ends on (or the code) back here if it cannot reach this machine.
         #[arg(long = "no-browser")]
         no_browser: bool,
 
         /// Redeem an invite token instead of an interactive login
         /// (specs/05-surfaces.md §2): `open`-mode invites complete
         /// immediately; `closed`-mode invites wait and poll until an admin
-        /// approves or denies. Mutually exclusive with `--setup-code` and
-        /// `--no-browser`'s browser flow — no browser is opened at all.
-        #[arg(long, conflicts_with_all = ["setup_code", "no_browser"])]
+        /// approves or denies. Mutually exclusive with `--no-browser` — no
+        /// browser is involved at all.
+        #[arg(long, conflicts_with = "no_browser")]
         invite: Option<String>,
 
         /// The requested user name for `--invite` (default: the OS login
@@ -912,14 +908,12 @@ fn main() {
         },
         Command::Login {
             url,
-            setup_code,
             no_browser,
             invite,
             name,
         } => cli::run_login(
             &ctx,
             url.as_deref(),
-            setup_code.as_deref(),
             *no_browser,
             invite.as_deref(),
             name.as_deref(),

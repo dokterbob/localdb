@@ -876,3 +876,78 @@ async fn a_rotated_descendant_token_still_carries_the_ancestor_family() {
     );
     assert_eq!(rotated_refresh_b.row.minted_by_family, Some(family_a));
 }
+
+const OOB_REDIRECT: &str = "urn:ietf:wg:oauth:2.0:oob";
+
+/// A registered client row persisted under an older, looser policy (one
+/// holding the out-of-band sentinel) authorizes nothing: the stored redirect
+/// must still pass the registration policy, not just match.
+#[tokio::test]
+async fn validate_client_redirect_uri_rejects_a_stored_oob_redirect() {
+    let svc = service();
+    let row = OAuthClientRow {
+        id: "legacy-oob-client".to_string(),
+        client_name: None,
+        redirect_uris: vec![
+            OOB_REDIRECT.to_string(),
+            "https://app.example.com/cb".to_string(),
+        ],
+        created_at: crate::auth::rfc3339_from_now(0),
+    };
+    svc.store.create_oauth_client(&row).await.unwrap();
+
+    assert!(!svc
+        .validate_client_redirect_uri(&row.id, OOB_REDIRECT)
+        .await
+        .unwrap());
+    assert!(svc
+        .validate_client_redirect_uri(&row.id, "https://app.example.com/cb")
+        .await
+        .unwrap());
+}
+
+/// An unexpired code bound to the out-of-band sentinel, persisted before
+/// that redirect was removed, cannot be redeemed: redemption re-checks the
+/// redirect policy, not only that the presented redirect matches.
+#[tokio::test]
+async fn redeem_auth_code_rejects_a_stored_oob_code() {
+    let svc = service();
+    let user = svc.create_user("oob", Role::Admin).await.unwrap();
+    let (verifier, challenge) = crate::auth::generate_pkce_pair();
+    let minted = crate::auth::mint_secret();
+    let row = AuthCodeRow {
+        id: "legacy-oob-code".to_string(),
+        client_id: LOCALDB_CLI_CLIENT_ID.to_string(),
+        user_id: user.id.clone(),
+        code_hash: minted.hash.clone(),
+        code_challenge: challenge,
+        code_challenge_method: "S256".to_string(),
+        redirect_uri: OOB_REDIRECT.to_string(),
+        expires_at: crate::auth::rfc3339_from_now(300),
+        consumed_at: None,
+        created_at: crate::auth::rfc3339_from_now(0),
+        minted_by_family: None,
+    };
+    svc.store.create_auth_code(&row).await.unwrap();
+
+    let error = svc
+        .redeem_auth_code(
+            &minted.secret,
+            LOCALDB_CLI_CLIENT_ID,
+            OOB_REDIRECT,
+            &verifier,
+        )
+        .await
+        .expect_err("a code bound to the OOB sentinel must not redeem");
+    assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
+    let stored = svc
+        .store
+        .find_auth_code_by_hash(&minted.hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        stored.consumed_at.is_none(),
+        "a refused redemption consumes nothing"
+    );
+}

@@ -107,7 +107,8 @@ pub(crate) async fn run_serve_async(ctx: &CliContext) {
                     println!();
                     println!("One-time setup code: {code}");
                     println!(
-                        "Run: localdb login --url http://{} --setup-code {code}",
+                        "Run: localdb login --url http://{} and paste the setup code on the \
+                         browser consent page.",
                         handle.addr
                     );
                     println!("This code works once and changes on restart.");
