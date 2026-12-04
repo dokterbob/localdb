@@ -484,20 +484,29 @@ async fn a_token_retry_that_would_end_past_the_deadline_gives_up_at_once() {
 
 /// A backoff sleep that wakes at or past the deadline gives up without
 /// resending, even though the wait looked like it would end in time. The
-/// paused clock is jumped past the deadline only once the exchange has
-/// passed its pre-sleep check and created its backoff sleep, standing in for
-/// a suspended machine or a stalled runtime; only the post-sleep check can
-/// then end the exchange without a resend.
-#[tokio::test(start_paused = true)]
+/// first request runs on a live clock: a clock paused from the start would
+/// auto-advance to the HTTP client's timeout whenever the runtime idles
+/// while the loopback socket is pending, failing the exchange as
+/// unreachable before any `429`. Only once the exchange has passed its
+/// pre-sleep check and created its backoff sleep is the clock paused and
+/// jumped past the deadline, standing in for a suspended machine or a
+/// stalled runtime; only the post-sleep check can then end the exchange
+/// without a resend. The default current-thread runtime is what makes
+/// pausing mid-test legal.
+#[tokio::test]
 async fn a_token_retry_that_wakes_past_the_deadline_is_not_sent() {
-    let (base_url, codes) = rate_limited_token_endpoint(usize::MAX, "1").await;
-    let secs = std::time::Duration::from_secs_f64;
-    let deadline_at = tokio::time::Instant::now() + secs(1.5);
+    // The 10 s backoff cannot elapse on its own before the clock is paused,
+    // and the 60 s deadline leaves the real request ample room.
+    let (base_url, codes) = rate_limited_token_endpoint(usize::MAX, "10").await;
+    let secs = std::time::Duration::from_secs;
+    let deadline_at = tokio::time::Instant::now() + secs(60);
     let sleeping = Arc::new(tokio::sync::Notify::new());
     let entered_sleep = sleeping.clone();
     tokio::spawn(async move {
         entered_sleep.notified().await;
-        tokio::time::advance(secs(2.0)).await;
+        tokio::time::pause();
+        let past_deadline = deadline_at.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::advance(past_deadline + secs(1)).await;
     });
 
     let result = flow::TOKEN_RETRY_SLEEPING
