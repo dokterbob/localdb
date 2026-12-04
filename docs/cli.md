@@ -467,16 +467,30 @@ already used code), login says why and prompts again, keeping the same listener 
 browser's redirect can still complete it. Any other failure of the exchange (the daemon unreachable,
 a server error) ends the login, because the daemon may already have used the code.
 
-`--no-browser` only skips opening the browser; the URL is printed either way. Opening the browser
-never holds up the login: a text-mode browser running in the same terminal cannot stall it. The
-prompt reads only from a terminal, and only while `login` is the terminal's foreground job: with
+`--no-browser` only skips opening the browser; the URL is printed either way, and it is the fallback
+whenever no browser opens. `login` opens only a browser that cannot take over its terminal, and
+never lets a browser write to stdout. On macOS and Windows it always tries the system browser. On
+Linux and the BSDs it tries only in a graphical session (`DISPLAY` or `WAYLAND_DISPLAY` set) and
+only when `$BROWSER` is unset or none of its `:`-separated entries names a text-mode browser
+(`lynx`, `links`, `links2`, `elinks`, `w3m`, `eww`, `netrik`, `retawq`, `curl`); otherwise it opens
+nothing and you open the printed URL yourself. Opening the browser never holds up the login.
+
+The prompt reads only from a terminal, and only while `login` is the terminal's foreground job: with
 stdin piped or redirected, or with `login` running in the background (`localdb login &`), it
-completes through the listener alone. The listener answers anything other than a well-formed
-`GET /callback?…` request for its own `127.0.0.1:<port>` with `400` and keeps waiting. `--json`
-guarantees stdout carries nothing but the final JSON result.
+completes through the listener alone. A login moved to the background while the prompt waits (for
+example suspended and resumed with `bg`) is not stopped by the terminal either: on Unix the read
+fails instead, the prompt stops, and the listener keeps waiting.
+
+The listener answers anything other than a well-formed `GET /callback?…` request for its own
+`127.0.0.1:<port>` with `400` and keeps waiting. It keeps answering while a pasted code is being
+exchanged, so a browser that arrives meanwhile is never left hanging; if `/token` then rejects the
+pasted code, the browser's code is used. The wait is bounded to 5 minutes from the start: no
+exchange starts for a result that arrives later, but an exchange already under way finishes.
+`--json` guarantees stdout carries nothing but the final JSON result.
 
 A one-time setup code exists only on a daemon that enforces authentication (`server.auth: required`,
-or `auto` on a non-loopback bind) and has no admin yet; `localdb serve` prints it then (see
+or `auto` on a non-loopback bind) and has no admin yet, or whose first-admin setup is still
+incomplete (restarting it prints a replacement code); `localdb serve` prints it then (see
 [`localdb serve`](#localdb-serve)). It is pasted into the consent page's credential field — there is
 no flag for it, so it never lands in shell history or a URL (`--setup-code` is a usage error, exit
 2). `--invite` conflicts with `--no-browser` (exit 2): it takes a wholly separate, browser-free

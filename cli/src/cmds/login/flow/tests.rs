@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::{Arc, Mutex};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const STATE: &str = "expected-state";
@@ -89,12 +89,15 @@ fn spawn_wait(
     )
 }
 
-fn spawn_wait_with(
+fn spawn_wait_with<Fut>(
     attempt: Attempt,
     paste: Option<PasteLines>,
     deadline: Duration,
-    redeem: impl FnMut(String) -> std::future::Ready<Result<String, ExchangeError>> + Send + 'static,
-) -> (WaitHandle, Prompts) {
+    redeem: impl FnMut(String) -> Fut + Send + 'static,
+) -> (WaitHandle, Prompts)
+where
+    Fut: Future<Output = Result<String, ExchangeError>> + Send + 'static,
+{
     let all = Arc::new(Mutex::new(Vec::new()));
     let (feed_tx, feed) = tokio::sync::mpsc::unbounded_channel();
     let recorded = all.clone();
@@ -385,6 +388,178 @@ async fn the_deadline_bounds_the_wait_even_with_an_idle_paste_source() {
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
 }
 
+/// A redeem whose first call stays pending until the test sends its
+/// result on the returned sender; later calls redeem the code to itself.
+/// Every code it was given is recorded, in order.
+#[allow(clippy::type_complexity)]
+fn held_first_redeem(
+    redeemed: Arc<Mutex<Vec<String>>>,
+) -> (
+    tokio::sync::oneshot::Sender<Result<String, ExchangeError>>,
+    impl FnMut(
+            String,
+        )
+            -> std::pin::Pin<Box<dyn Future<Output = Result<String, ExchangeError>> + Send>>
+        + Send
+        + 'static,
+) {
+    let (release, held) = tokio::sync::oneshot::channel();
+    let mut held = Some(held);
+    let redeem = move |code: String| {
+        redeemed.lock().unwrap().push(code.clone());
+        let held = held.take();
+        Box::pin(async move {
+            match held {
+                Some(held) => held.await.expect("the test releases the held exchange"),
+                None => Ok(code),
+            }
+        }) as std::pin::Pin<Box<dyn Future<Output = _> + Send>>
+    };
+    (release, redeem)
+}
+
+/// The listener keeps serving while a pasted code is being redeemed: the
+/// browser that arrives meanwhile is answered at once, and when the pasted
+/// code then fails with `invalid_grant` — after the deadline — the callback
+/// received before the deadline still completes the login.
+#[tokio::test]
+async fn a_callback_during_a_pasted_exchange_is_kept_past_the_deadline() {
+    let attempt = attempt().await;
+    let addr = attempt.addr.clone();
+    let redeemed = Arc::new(Mutex::new(Vec::new()));
+    let (release, redeem) = held_first_redeem(redeemed.clone());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let deadline = Duration::from_millis(500);
+    let (handle, _) = spawn_wait_with(attempt, Some(rx), deadline, redeem);
+
+    let wrong = code();
+    tx.send(format!("{wrong}\n")).unwrap();
+    // The pasted exchange is now in flight (the redeem recorded it).
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while redeemed.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the pasted code must reach redeem");
+
+    // The browser is answered while the exchange is still pending.
+    let mut browser = TcpStream::connect(&addr).await.unwrap();
+    browser
+        .write_all(
+            format!(
+                "GET /callback?code=from-browser&state={STATE} HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(5), browser.read_to_string(&mut reply))
+        .await
+        .expect("the browser must be answered during the exchange")
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+
+    tokio::time::sleep(deadline + Duration::from_millis(100)).await;
+    release
+        .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
+        .unwrap();
+
+    assert_eq!(finish(handle).await.unwrap(), "from-browser");
+    assert_eq!(
+        *redeemed.lock().unwrap(),
+        vec![wrong, "from-browser".to_string()]
+    );
+}
+
+/// No exchange starts after the deadline: a paste queued while an
+/// exchange was in flight is not redeemed once that exchange ends past the
+/// deadline, and the login times out.
+#[tokio::test]
+async fn no_exchange_starts_after_the_deadline() {
+    let attempt = attempt().await;
+    let redeemed = Arc::new(Mutex::new(Vec::new()));
+    let (release, redeem) = held_first_redeem(redeemed.clone());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let deadline = Duration::from_millis(300);
+    let (handle, _) = spawn_wait_with(attempt, Some(rx), deadline, redeem);
+
+    let first = code();
+    tx.send(format!("{first}\n")).unwrap();
+    tokio::time::sleep(deadline + Duration::from_millis(100)).await;
+    tx.send(format!("{}\n", code())).unwrap();
+    release
+        .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
+        .unwrap();
+
+    let error = finish(handle).await.expect_err("the deadline has passed");
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert_eq!(*redeemed.lock().unwrap(), vec![first], "no second exchange");
+}
+
+/// A read error ends the paste source like EOF: with `SIGTTIN` blocked, a
+/// read from the background fails with `EIO`, and the login keeps waiting
+/// on the listener instead of failing or stopping.
+#[cfg(unix)]
+#[test]
+fn a_read_error_ends_the_paste_source_like_eof() {
+    struct LineThenEio(bool);
+    impl std::io::Read for LineThenEio {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                return Err(std::io::Error::from_raw_os_error(libc::EIO));
+            }
+            let line = b"first\n";
+            buf[..line.len()].copy_from_slice(line);
+            Ok(line.len())
+        }
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    forward_lines(std::io::BufReader::new(LineThenEio(false)), || true, &tx);
+    drop(tx);
+    assert_eq!(rx.try_recv().unwrap(), "first\n");
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+    ));
+}
+
+/// The paste source ends as soon as the process leaves the foreground.
+#[test]
+fn lines_are_forwarded_only_in_the_foreground() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    forward_lines(&b"never read\n"[..], || false, &tx);
+    drop(tx);
+    assert!(rx.try_recv().is_err());
+}
+
+/// On non-macOS Unix the opener could run a text-mode browser in this
+/// terminal; it is used only in a graphical session and when `$BROWSER`
+/// names no text-mode browser.
+#[test]
+fn the_browser_opens_by_itself_only_where_it_cannot_take_the_terminal() {
+    use std::ffi::OsStr;
+    let allowed = |graphical, browser: Option<&str>| {
+        opener_leaves_terminal_alone(graphical, browser.map(OsStr::new))
+    };
+    assert!(allowed(true, None), "graphical session, no $BROWSER");
+    assert!(allowed(true, Some("")), "empty $BROWSER");
+    assert!(allowed(true, Some("firefox")));
+    assert!(allowed(true, Some("/usr/bin/firefox %s:chromium")));
+    assert!(!allowed(false, None), "no graphical session");
+    assert!(!allowed(false, Some("firefox")), "no graphical session");
+    assert!(!allowed(true, Some("lynx")));
+    assert!(!allowed(true, Some("/usr/bin/w3m %s")));
+    assert!(!allowed(true, Some("firefox:links2")), "any text entry");
+    assert!(!allowed(true, Some("curl -s")));
+    assert!(
+        allowed(true, Some("/opt/lynx-gui/firefox")),
+        "only the command's name counts"
+    );
+}
+
 /// Pastes are read only from a terminal in the foreground: never from a
 /// pipe, and never from a background job, whose first read would stop it.
 #[test]
@@ -417,11 +592,15 @@ async fn a_browser_opener_that_never_returns_does_not_block_the_login() {
     let ctx = ctx_for(&dir);
 
     let submit_consent = fake_browser_opener(api_key);
+    // The opener stays gated until the login has finished; the bounded wait
+    // keeps a regression from parking the thread forever.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (returned, opener_returned) = std::sync::mpsc::channel::<()>();
     let opener = move |url: &str| -> bool {
         submit_consent(url);
-        loop {
-            std::thread::park();
-        }
+        let _ = gate.recv_timeout(Duration::from_secs(30));
+        let _ = returned.send(());
+        true
     };
     let result = tokio::time::timeout(
         Duration::from_secs(20),
@@ -437,6 +616,14 @@ async fn a_browser_opener_that_never_returns_does_not_block_the_login() {
     .await
     .expect("a blocked opener must not hold up the login");
     assert!(result.is_ok(), "{:?}", result.err());
+    assert!(
+        opener_returned.try_recv().is_err(),
+        "the login must finish while the opener is still gated"
+    );
+    release.send(()).unwrap();
+    opener_returned
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the opener thread ends once released");
 }
 
 /// `/token` answers an unknown code with `400 invalid_grant`, which the

@@ -663,9 +663,14 @@ through one pure validator, `core::auth::parse_pasted_authorization` (pastes) an
   URL such as `/callback?state=…`) is rejected.
 
 The listener accepts only a well-formed callback request: `GET <origin-form target> HTTP/1.1` (or
-`HTTP/1.0`), a complete header block, and a `Host` equal to `127.0.0.1:<port>` (required for
-HTTP/1.1). The target's path must be the redirect URI's path exactly as received; its query is then
-held to the URL rules above. Anything else is answered `400` and the listener keeps waiting.
+`HTTP/1.0`) with no `#fragment`, a complete header block whose header names are HTTP tokens, and a
+`Host` equal to `127.0.0.1:<port>` (required for HTTP/1.1). The head is parsed as bytes; only `Host`
+is decoded, so a legal non-UTF-8 byte in another header's value does not spoil a callback. The
+target's path must be the redirect URI's path exactly as received; its query is then held to the URL
+rules above. Anything else is answered `400` and the listener keeps waiting. The listener runs
+alongside the rest of the flow for its whole duration, an exchange in flight included: a browser
+that arrives while a pasted code is being redeemed is answered at once, and its result is queued
+with the time it arrived.
 
 Invalid input is reported and the wait continues with the listener still live; a valid `error` ends
 the attempt. A code is exchanged at `/token` with the original loopback redirect URI, the verifier
@@ -676,21 +681,36 @@ costs the real code. Any other exchange failure (a network error, a `5xx`, any o
 the attempt, since the daemon may already have consumed the code; so does any failure to redeem a
 code that arrived on the listener. The credential is persisted once, after the exchange that
 succeeds. The losing source is dropped, so success needs no keystroke. The whole wait is bounded (5
-minutes), counted from the start of the flow, after the credentials-file preflight. Opening the
-browser never blocks the flow: the opener runs detached, so a text-mode browser that holds the
-terminal cannot stall the listener or the deadline. The CLI reads pastes only when stdin is a
-terminal and the process is in that terminal's foreground process group (checked again before each
-line); with piped stdin, or as a background job (where reading would stop it with `SIGTTIN`), it
-completes through the listener alone. A GUI maps the same steps onto its own controls: open the
-system browser, run the loopback listener, offer a copy-link button for the authorize URL and a
-"Paste redirect URL or code" field driven by the same validator, and finish on whichever result
-arrives first — no terminal step is needed. There is no out-of-band redirect:
-`urn:ietf:wg:oauth:2.0:oob` is rejected at `/authorize` and at `/register` like any other
-non-loopback, non-`https` URI. Persisted state is held to the same policy: `/authorize` re-checks a
-registered client's stored redirect against the registration policy before using it, and `/token`
-re-checks the redirect an authorization code is bound to before redeeming it, so a client row or an
-unexpired code stored under an older, looser policy (one holding the OOB sentinel) authorizes
-nothing.
+minutes), counted from the start of the flow, after the credentials-file preflight. The deadline is
+checked before an exchange starts, never during one: an exchange starts only for a result that
+arrived before the deadline (a callback when the listener received it, a paste when the flow reads
+it), and an exchange already under way runs to completion. So a callback queued during a pasted
+code's exchange is redeemed if that exchange fails with `invalid_grant`, even once the deadline has
+passed, while a paste read after the deadline starts nothing.
+
+Opening the browser never blocks the flow: the opener runs detached and is never awaited. The CLI
+opens only a browser that cannot claim its terminal, and the opener's output never reaches stdout
+(it is suppressed). On macOS and Windows it always opens the system browser. On other Unix systems
+the opener would run a text-mode browser (`lynx`, `links`, `links2`, `elinks`, `w3m`, `eww`,
+`netrik`, `retawq`, `curl`) in the foreground with the CLI's own streams and process group, so the
+CLI opens one only in a graphical session (`DISPLAY` or `WAYLAND_DISPLAY` set) and only when no
+`:`-separated entry of `$BROWSER` names a text-mode browser; otherwise it opens nothing and the
+printed URL is the way in. The CLI reads pastes only when stdin is a terminal and the process is in
+that terminal's foreground process group (checked again before each line); with piped stdin, or as a
+background job (where reading would stop it with `SIGTTIN`), it completes through the listener
+alone. That check cannot cover a read already waiting when the process moves to the background, so
+on Unix the reading thread blocks `SIGTTIN` for itself: a background read then fails with `EIO`
+(POSIX) instead of stopping the process, and that failure ends the paste source like EOF while the
+listener keeps waiting. A GUI maps the same steps onto its own controls: open the system browser,
+run the loopback listener, offer a copy-link button for the authorize URL and a "Paste redirect URL
+or code" field driven by the same validator, and finish on whichever result arrives first — no
+terminal step is needed. There is no out-of-band redirect: `urn:ietf:wg:oauth:2.0:oob` is rejected
+at `/authorize` and at `/register` like any other non-loopback, non-`https` URI. Persisted state is
+held to the same policy, per redirect entry: `/authorize` re-checks the stored redirect a request
+names against the registration policy before using it, so a client row stored under an older, looser
+policy issues no code for its OOB entry while its other, valid redirects keep working; and `/token`
+re-checks the redirect an authorization code is bound to before redeeming it, so an unexpired code
+bound to the OOB sentinel is refused (`invalid_grant`).
 
 **Dynamic Client Registration (T7, RFC 7591):** `POST /register` is public/unauthenticated, so it
 enforces per-request size caps on registration metadata — at most 5 `redirect_uris`, each at most

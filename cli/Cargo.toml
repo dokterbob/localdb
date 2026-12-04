@@ -46,9 +46,10 @@ percent-encoding = { workspace = true }
 futures = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-# `tcgetpgrp`/`getpgrp`: `localdb login` reads pastes from the terminal only
-# while it is the terminal's foreground job, so a backgrounded login never
-# stops on SIGTTIN.
+# `tcgetpgrp`/`getpgrp`/`pthread_sigmask`: `localdb login` reads pastes from
+# the terminal only while it is the terminal's foreground job, with SIGTTIN
+# blocked on the reading thread, so a backgrounded login never stops on
+# SIGTTIN.
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

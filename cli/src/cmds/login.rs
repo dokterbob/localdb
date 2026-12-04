@@ -90,12 +90,22 @@ pub(crate) async fn run_login_async(
         return;
     }
 
-    let opener = |u: &str| webbrowser::open(u).is_ok();
+    // Output suppression keeps a graphical browser's messages off stdout
+    // (and so out of `--json`); `browser_auto_open_allowed` keeps text-mode
+    // browsers, which the opener would run in this terminal, from starting.
+    let opener = |u: &str| {
+        webbrowser::open_browser_with_options(
+            webbrowser::Browser::Default,
+            u,
+            webbrowser::BrowserOptions::new().with_suppress_output(true),
+        )
+        .is_ok()
+    };
 
     match perform_login(
         ctx,
         &base_url,
-        no_browser,
+        no_browser || !flow::browser_auto_open_allowed(),
         opener,
         flow::terminal_paste_lines(),
         std::time::Duration::from_secs(300),

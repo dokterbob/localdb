@@ -38,9 +38,13 @@ pub(super) type PasteLines = tokio::sync::mpsc::UnboundedReceiver<String>;
 /// thread is simply left behind and ends with the process instead of
 /// holding it open. The thread re-checks that the process is still in the
 /// terminal's foreground before each read and stops reading once it is
-/// not.
+/// not. That check cannot cover a read already waiting when the process
+/// moves to the background (suspended at the prompt and resumed with `bg`),
+/// so on Unix the thread also blocks `SIGTTIN` for itself: a background
+/// read then fails with `EIO` instead of stopping the whole process, and
+/// the failure ends the paste source like EOF.
 pub(super) fn terminal_paste_lines() -> Option<PasteLines> {
-    use std::io::{BufRead as _, IsTerminal as _};
+    use std::io::IsTerminal as _;
 
     if !paste_reader_allowed(std::io::stdin().is_terminal(), in_terminal_foreground()) {
         return None;
@@ -49,24 +53,52 @@ pub(super) fn terminal_paste_lines() -> Option<PasteLines> {
     let spawned = std::thread::Builder::new()
         .name("login-paste".to_string())
         .spawn(move || {
-            let mut stdin = std::io::stdin().lock();
-            loop {
-                if !in_terminal_foreground() {
-                    break;
-                }
-                let mut line = String::new();
-                match stdin.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if tx.send(line).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
+            block_sigttin_on_this_thread();
+            forward_lines(std::io::stdin().lock(), in_terminal_foreground, &tx);
         });
     spawned.ok().map(|_| rx)
 }
+
+/// Send each line read from `reader` to `tx` while `in_foreground()` holds.
+/// EOF, a read error (`EIO` from a background read) or a closed receiver
+/// ends the loop, and dropping the caller's sender then reads as EOF.
+pub(super) fn forward_lines(
+    mut reader: impl std::io::BufRead,
+    in_foreground: impl Fn() -> bool,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) {
+    while in_foreground() {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Block `SIGTTIN` for the calling thread only. A terminal read from a
+/// background process group then fails with `EIO` instead of stopping the
+/// process (POSIX `read()`; checked against the thread's own mask on Linux
+/// and macOS).
+#[cfg(unix)]
+fn block_sigttin_on_this_thread() {
+    // SAFETY: `set` is a local, initialised by `sigemptyset` before use;
+    // `pthread_sigmask` changes only this thread's mask and accepts a null
+    // pointer for the old mask it does not need.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTTIN);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+#[cfg(not(unix))]
+fn block_sigttin_on_this_thread() {}
 
 /// Whether the login reads pastes from stdin: only when stdin is a terminal
 /// and this process is in that terminal's foreground process group.
@@ -96,6 +128,53 @@ fn in_terminal_foreground() -> bool {
     true
 }
 
+/// Whether `localdb login` may open a browser by itself. Always on macOS
+/// and Windows, whose openers hand the URL to a desktop application. On
+/// other Unix systems the `webbrowser` crate runs a text-mode browser
+/// (`lynx`, `w3m`, …) in this terminal, with this process's streams and
+/// process group, where it would fight the paste prompt and write to
+/// stdout; so a browser is opened there only when
+/// [`opener_leaves_terminal_alone`] holds for the environment.
+pub(super) fn browser_auto_open_allowed() -> bool {
+    if !cfg!(unix) || cfg!(target_os = "macos") {
+        return true;
+    }
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    opener_leaves_terminal_alone(
+        set("DISPLAY") || set("WAYLAND_DISPLAY"),
+        std::env::var_os("BROWSER").as_deref(),
+    )
+}
+
+/// The command names `webbrowser` runs in the foreground of the terminal,
+/// as text-mode browsers.
+const TEXT_BROWSERS: [&str; 9] = [
+    "lynx", "links", "links2", "elinks", "w3m", "eww", "netrik", "retawq", "curl",
+];
+
+/// Whether the opener on a non-macOS Unix system launches only a graphical
+/// browser: a graphical session is present (`DISPLAY` or
+/// `WAYLAND_DISPLAY`), and no `:`-separated entry of `$BROWSER` names a
+/// text-mode browser. Without a graphical session no graphical browser can
+/// start, so the opener could only fail or fall back to a text-mode one.
+pub(super) fn opener_leaves_terminal_alone(
+    graphical_session: bool,
+    browser_env: Option<&std::ffi::OsStr>,
+) -> bool {
+    let names_text_browser = |entry: &str| {
+        entry
+            .split_whitespace()
+            .next()
+            .and_then(|command| std::path::Path::new(command).file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| TEXT_BROWSERS.contains(&name))
+    };
+    graphical_session
+        && !browser_env
+            .map(|v| v.to_string_lossy().split(':').any(names_text_browser))
+            .unwrap_or(false)
+}
+
 /// Drive the login flow end to end, returning the access token it just
 /// obtained (and persisted) so the caller can use that exact bearer for an
 /// immediate follow-up request, such as the identity lookup in
@@ -104,12 +183,12 @@ fn in_terminal_foreground() -> bool {
 /// an `LOCALDB_API_KEY` left in the environment).
 ///
 /// `open_browser` is injected so tests can substitute a fake "browser" (an
-/// HTTP client that submits the consent form); production passes
-/// `|u| webbrowser::open(u).is_ok()`. It runs on a detached thread and is
-/// never awaited: an opener that blocks — a text-mode browser such as
-/// `lynx` running in this very terminal — cannot hold up the listener, the
-/// paste prompt or the deadline. `no_browser` skips it; the URL is printed
-/// either way. `paste` is the pasted-line source ([`terminal_paste_lines`]
+/// HTTP client that submits the consent form); production passes the
+/// `webbrowser` opener. It runs on a detached thread and is never awaited,
+/// so an opener that blocks cannot hold up the listener, the paste prompt
+/// or the deadline. `no_browser` skips it (production also sets it when
+/// [`browser_auto_open_allowed`] does not hold); the URL is printed either
+/// way. `paste` is the pasted-line source ([`terminal_paste_lines`]
 /// in production, a channel in tests, `None` for none). `deadline` bounds
 /// the whole wait, counted from the start of the flow (production: 5
 /// minutes for a human to click through).
@@ -244,9 +323,9 @@ pub(super) struct Wait<'a> {
     pub(super) redirect_uri: &'a str,
     /// This attempt's CSRF `state`.
     pub(super) expected_state: &'a str,
-    /// When the wait ends. Counted from the start of the flow, it is not
-    /// reset by a rejected paste; an exchange already under way runs to
-    /// its own HTTP timeout.
+    /// The last moment a result may arrive and start an exchange. Counted
+    /// from the start of the flow, it is not reset by a rejected paste,
+    /// and it never interrupts an exchange already under way.
     pub(super) deadline_at: tokio::time::Instant,
     /// Pasted lines, if pastes are read.
     pub(super) paste: Option<PasteLines>,
@@ -255,24 +334,31 @@ pub(super) struct Wait<'a> {
 }
 
 /// Wait for the first authorization code that redeems, from the loopback
-/// listener or the paste source, before `wait.deadline_at`. `redeem`
-/// exchanges a code at `/token`; exchanges run one at a time.
+/// listener or the paste source. `redeem` exchanges a code at `/token`;
+/// exchanges run one at a time.
 ///
+/// - The listener ([`callback::serve_callbacks`]) runs concurrently with
+///   everything here, an exchange in flight included: a browser that
+///   arrives meanwhile is answered at once and its result is queued.
+/// - An exchange starts only for a result that arrived before
+///   `wait.deadline_at` — a callback by the time the listener received it,
+///   a paste by the time it is read here. An exchange in flight when the
+///   deadline passes runs to completion.
 /// - An invalid paste is reported through `prompt` and the wait continues.
 /// - A valid pasted code that `redeem` rejects as
 ///   [`ExchangeError::InvalidGrant`] is reported the same way: the
 ///   listener, the paste source and the deadline stay as they are. Any
 ///   other redemption failure ends the wait.
 /// - A code from the listener is redeemed once; whatever that yields ends
-///   the wait. Invalid listener connections are dropped by
-///   [`callback::wait_for_callback`].
+///   the wait.
 /// - A valid OAuth error (from either source) ends the wait as
 ///   `Unauthorized`.
 ///
-/// Paste EOF leaves the listener running. Returning drops the listener and
-/// the paste receiver, so whichever source lost stops immediately. When the
-/// listener wins while a paste prompt is waiting for input, a newline ends
-/// the prompt's line first, so the next message starts on its own.
+/// Paste EOF, or a read error such as `EIO` from a background read, leaves
+/// the listener running. Returning drops the listener and the paste
+/// receiver, so whichever source lost stops immediately. When the listener
+/// wins while a paste prompt is waiting for input, a newline ends the
+/// prompt's line first, so the next message starts on its own.
 pub(super) async fn await_authorization<T, Fut>(
     wait: Wait<'_>,
     prompt: impl Fn(&str),
@@ -289,62 +375,95 @@ where
         mut paste,
         mut browser,
     } = wait;
-    let callback = callback::wait_for_callback(listener, redirect_uri, expected_state, deadline_at);
-    tokio::pin!(callback);
+    let (results, mut callbacks) = tokio::sync::mpsc::unbounded_channel();
+    let serve = callback::serve_callbacks(listener, redirect_uri, expected_state, results);
+    tokio::pin!(serve);
+    let timed_out = || Error::Unauthorized {
+        message: "timed out waiting for the browser to complete login".to_string(),
+    };
 
-    // Whether the last prompt ends mid-line, waiting for a paste.
-    let mut prompt_open = paste.is_some();
-    if prompt_open {
-        prompt(PASTE_PROMPT);
-    } else {
-        prompt("Waiting for the browser to finish signing in...\n");
-    }
+    let decide = async {
+        // Whether the last prompt ends mid-line, waiting for a paste.
+        let mut prompt_open = paste.is_some();
+        if prompt_open {
+            prompt(PASTE_PROMPT);
+        } else {
+            prompt("Waiting for the browser to finish signing in...\n");
+        }
 
-    loop {
-        tokio::select! {
-            result = &mut callback => {
-                if prompt_open {
-                    prompt("\n");
-                }
-                return Ok(redeem(result?).await?);
-            }
-            opened = recv_browser(&mut browser) => {
-                browser = None;
-                if !opened {
+        loop {
+            // Biased: a callback queued during an exchange is taken before
+            // the deadline branch, which may already be ready.
+            tokio::select! {
+                biased;
+                Some((received_at, auth)) = callbacks.recv() => {
                     if prompt_open {
                         prompt("\n");
                     }
-                    prompt(&format!("{BROWSER_FAILED}\n"));
-                    prompt_open = paste.is_some();
-                    if prompt_open {
-                        prompt(REPASTE_PROMPT);
+                    if received_at >= deadline_at {
+                        return Err(timed_out());
+                    }
+                    return match auth {
+                        PastedAuth::Code(code) => Ok(redeem(code).await?),
+                        denied @ PastedAuth::Denied { .. } => {
+                            Err(Error::Unauthorized { message: denied.to_string() })
+                        }
+                    };
+                }
+                opened = recv_browser(&mut browser) => {
+                    browser = None;
+                    if !opened {
+                        if prompt_open {
+                            prompt("\n");
+                        }
+                        prompt(&format!("{BROWSER_FAILED}\n"));
+                        prompt_open = paste.is_some();
+                        if prompt_open {
+                            prompt(REPASTE_PROMPT);
+                        }
                     }
                 }
-            }
-            line = recv_paste(&mut paste) => {
-                let Some(line) = line else {
-                    // EOF: stop reading, keep listening.
-                    paste = None;
-                    continue;
-                };
-                // Every outcome below either ends the wait or shows a new
-                // prompt, which again waits mid-line.
-                match parse_pasted_authorization(&line, redirect_uri, expected_state) {
-                    Ok(PastedAuth::Code(code)) => match redeem(code).await {
-                        Ok(tokens) => return Ok(tokens),
-                        Err(ExchangeError::InvalidGrant(reason)) => prompt(&format!(
-                            "The daemon did not accept that code: {reason}.\n{REPASTE_PROMPT}"
-                        )),
-                        Err(ExchangeError::Failed(error)) => return Err(error),
-                    },
-                    Ok(denied @ PastedAuth::Denied { .. }) => {
-                        return Err(Error::Unauthorized { message: denied.to_string() });
+                line = recv_paste(&mut paste) => {
+                    let Some(line) = line else {
+                        // EOF or a read error: stop reading, keep listening.
+                        paste = None;
+                        continue;
+                    };
+                    if tokio::time::Instant::now() >= deadline_at {
+                        return Err(timed_out());
                     }
-                    Err(PasteError::Empty) => prompt(REPASTE_PROMPT),
-                    Err(e) => prompt(&format!("{e}.\n{REPASTE_PROMPT}")),
+                    // Every outcome below either ends the wait or shows a new
+                    // prompt, which again waits mid-line.
+                    match parse_pasted_authorization(&line, redirect_uri, expected_state) {
+                        Ok(PastedAuth::Code(code)) => match redeem(code).await {
+                            Ok(tokens) => return Ok(tokens),
+                            Err(ExchangeError::InvalidGrant(reason)) => prompt(&format!(
+                                "The daemon did not accept that code: {reason}.\n{REPASTE_PROMPT}"
+                            )),
+                            Err(ExchangeError::Failed(error)) => return Err(error),
+                        },
+                        Ok(denied @ PastedAuth::Denied { .. }) => {
+                            return Err(Error::Unauthorized { message: denied.to_string() });
+                        }
+                        Err(PasteError::Empty) => prompt(REPASTE_PROMPT),
+                        Err(e) => prompt(&format!("{e}.\n{REPASTE_PROMPT}")),
+                    }
+                }
+                () = tokio::time::sleep_until(deadline_at) => {
+                    if prompt_open {
+                        prompt("\n");
+                    }
+                    return Err(timed_out());
                 }
             }
         }
+    };
+
+    // The listener is polled alongside the decision, exchanges included,
+    // and dropped (closing its port) as soon as the decision is made.
+    tokio::select! {
+        decided = decide => decided,
+        failed = &mut serve => Err(failed),
     }
 }
 

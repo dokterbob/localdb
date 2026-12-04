@@ -268,7 +268,8 @@ to the attempt by PKCE. The listener accepts only a well-formed `GET` for the ca
 own `Host`. A pasted code that `/token` rejects with `invalid_grant` re-prompts instead of ending
 the login; any other exchange failure ends it. A GUI offers a copy-link button and a "Paste redirect
 URL or code" field over the same validator. There is no out-of-band (`urn:ietf:wg:oauth:2.0:oob`)
-redirect, and a stored client row or authorization code bound to it authorizes nothing. See
+redirect: a stored client's OOB redirect entry is refused at `/authorize` (its other, valid
+redirects keep working), and an authorization code bound to an OOB redirect is not redeemable. See
 [specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §3.1.
 
 **Zero-config MCP client onboarding (RFC 9728 + 8414 + 7591).** A stock MCP client (Claude Code and

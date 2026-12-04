@@ -18,6 +18,27 @@ fn in_(deadline: std::time::Duration) -> tokio::time::Instant {
     tokio::time::Instant::now() + deadline
 }
 
+/// Serve callbacks until the first valid result or `deadline_at`: a code
+/// is `Ok`, a denial or the deadline an `Unauthorized` error.
+async fn wait_for_callback(
+    listener: TcpListener,
+    redirect_uri: &str,
+    expected_state: &str,
+    deadline_at: tokio::time::Instant,
+) -> Result<String, Error> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::select! {
+        failed = serve_callbacks(listener, redirect_uri, expected_state, tx) => Err(failed),
+        Some((_, auth)) = rx.recv() => match auth {
+            PastedAuth::Code(code) => Ok(code),
+            denied => Err(Error::Unauthorized { message: denied.to_string() }),
+        },
+        () = tokio::time::sleep_until(deadline_at) => Err(Error::Unauthorized {
+            message: "timed out".to_string(),
+        }),
+    }
+}
+
 /// A well-formed callback request for `target`, as a browser sends it.
 fn request(addr: &str, target: &str) -> Vec<u8> {
     format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\n\r\n").into_bytes()
@@ -381,6 +402,26 @@ async fn malformed_requests_get_400_and_the_listener_keeps_going() {
             format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nHost: {addr}\r\n\r\n"),
         ),
         (
+            "fragment in the target",
+            format!("GET /callback?{q}#frag HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "header name with a separator",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nBad(Name): x\r\n\r\n"),
+        ),
+        (
+            "header name with a space",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nBad Name: x\r\n\r\n"),
+        ),
+        (
+            "folded header line",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\n folded: x\r\n\r\n"),
+        ),
+        (
+            "Host with a trailing dot",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: 127.0.0.1.:{port}\r\n\r\n"),
+        ),
+        (
             "malformed header line",
             format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nno colon here\r\n\r\n"),
         ),
@@ -397,6 +438,13 @@ async fn malformed_requests_get_400_and_the_listener_keeps_going() {
         let reply = exchange(&addr, raw.as_bytes()).await;
         assert!(reply.starts_with("HTTP/1.1 400"), "{name}: {reply:?}");
     }
+    let mut non_utf8_name = format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nX").into_bytes();
+    non_utf8_name.extend_from_slice(b"\xff: x\r\n\r\n");
+    let reply = exchange(&addr, &non_utf8_name).await;
+    assert!(
+        reply.starts_with("HTTP/1.1 400"),
+        "non-UTF-8 header name: {reply:?}"
+    );
 
     let reply = exchange(
         &addr,
@@ -438,4 +486,75 @@ async fn an_http_1_0_request_without_host_is_accepted() {
         .expect("must win promptly")
         .expect("task must not panic");
     assert_eq!(result.unwrap(), "old");
+}
+
+/// Header values other than `Host` are never decoded: a byte that is not
+/// UTF-8 in an unrelated header (legal `obs-text`) does not spoil a valid
+/// callback.
+#[tokio::test]
+async fn a_non_utf8_byte_in_an_unrelated_header_is_accepted() {
+    let (listener, addr) = bound_listener().await;
+    let redirect_uri = redirect_for(&addr);
+    let waiter = tokio::spawn(async move {
+        wait_for_callback(
+            listener,
+            &redirect_uri,
+            "expected-state",
+            in_(std::time::Duration::from_secs(5)),
+        )
+        .await
+    });
+
+    let mut raw = format!(
+        "GET /callback?code=latin1&state=expected-state HTTP/1.1\r\nHost: {addr}\r\n\
+         X-Name: caf"
+    )
+    .into_bytes();
+    raw.extend_from_slice(b"\xe9\r\nAccept:\t*/*\r\n\r\n");
+    let reply = exchange(&addr, &raw).await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        .await
+        .expect("must win promptly")
+        .expect("task must not panic");
+    assert_eq!(result.unwrap(), "latin1");
+}
+
+/// The listener keeps serving after a valid callback: each further valid
+/// one is answered `200` and queued too, with the time it arrived, for the
+/// flow to take or drop.
+#[tokio::test]
+async fn valid_callbacks_are_answered_and_queued_with_their_arrival_time() {
+    let (listener, addr) = bound_listener().await;
+    let redirect_uri = redirect_for(&addr);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let serve = tokio::spawn(async move {
+        serve_callbacks(listener, &redirect_uri, "expected-state", tx).await
+    });
+
+    let before = tokio::time::Instant::now();
+    for code in ["first", "second"] {
+        let reply = exchange(
+            &addr,
+            &request(
+                &addr,
+                &format!("/callback?code={code}&state=expected-state"),
+            ),
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    }
+    for expected in ["first", "second"] {
+        let (received_at, auth) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("a valid callback must be queued")
+                .expect("the listener is still running");
+        assert!(received_at >= before);
+        assert!(
+            matches!(auth, PastedAuth::Code(ref c) if c == expected),
+            "{auth:?}"
+        );
+    }
+    serve.abort();
 }

@@ -32,6 +32,33 @@ fn cmd_with_dir(dir: &TempDir) -> Command {
     c
 }
 
+/// A child process that is killed and reaped when dropped, so a failed
+/// assertion never leaves it running.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl std::ops::Deref for ChildGuard {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ChildGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Bound for every wait on a child's output or on a socket.
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Start `localdb login --no-browser --json` with piped stdin, wait until
 /// the sign-in URL appears on stderr, stop it, and return
 /// `(stdout, stderr)`.
@@ -50,7 +77,7 @@ fn login_output_until_url_is_printed(dir: &TempDir) -> (String, String) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = std_cmd.spawn().expect("spawn localdb login");
+    let mut child = ChildGuard(std_cmd.spawn().expect("spawn localdb login"));
     let stderr = child.stderr.take().unwrap();
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -182,8 +209,8 @@ fn login_fails_on_malformed_credentials_before_probing_for_a_daemon() {
 }
 
 /// Spawn `localdb` with `args`, confined to `dir`, all three streams piped.
-fn spawn_piped(dir: &TempDir, args: &[&str]) -> std::process::Child {
-    std::process::Command::new(assert_cmd::cargo::cargo_bin("localdb"))
+fn spawn_piped(dir: &TempDir, args: &[&str]) -> ChildGuard {
+    let child = std::process::Command::new(assert_cmd::cargo::cargo_bin("localdb"))
         .env("LOCALDB_CONFIG", dir.path().join("config.yaml"))
         .env_remove("LOCALDB_DAEMON_URL")
         .env_remove("LOCALDB_API_KEY")
@@ -192,7 +219,8 @@ fn spawn_piped(dir: &TempDir, args: &[&str]) -> std::process::Child {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn localdb")
+        .expect("spawn localdb");
+    ChildGuard(child)
 }
 
 /// Forward `stream`'s lines to a channel from a background thread.
@@ -210,8 +238,13 @@ fn line_feed(stream: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Re
 }
 
 /// One raw HTTP/1.1 request to `addr`; returns `(status, location, body)`.
+/// Connecting, writing and reading are each bounded by [`IO_TIMEOUT`].
 fn raw_http(addr: &str, request_head: &str, body: &str) -> (u16, Option<String>, String) {
-    let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+    let socket_addr: std::net::SocketAddr = addr.parse().expect("a numeric host:port");
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&socket_addr, IO_TIMEOUT).expect("connect");
+    stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
     stream
         .write_all(
             format!("{request_head}Host: {addr}\r\nConnection: close\r\n\r\n{body}").as_bytes(),
@@ -259,9 +292,15 @@ fn login_with_piped_stdin_completes_through_the_callback_alone() {
     let mut serve = spawn_piped(&dir, &["--json", "serve"]);
     let announced: serde_json::Value = {
         let stdout = serve.stdout.take().unwrap();
-        serde_json::Deserializer::from_reader(BufReader::new(stdout))
-            .into_iter::<serde_json::Value>()
-            .next()
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let first = serde_json::Deserializer::from_reader(BufReader::new(stdout))
+                .into_iter::<serde_json::Value>()
+                .next();
+            let _ = tx.send(first);
+        });
+        rx.recv_timeout(IO_TIMEOUT)
+            .expect("serve must announce itself in time")
             .expect("serve must announce itself")
             .expect("the announcement is JSON")
     };
@@ -355,8 +394,7 @@ fn login_with_piped_stdin_completes_through_the_callback_alone() {
         .read_to_string(&mut stdout)
         .unwrap();
     drop(stdin);
-    serve.kill().ok();
-    serve.wait().ok();
+    drop(serve);
 
     assert_eq!(
         exit.code(),

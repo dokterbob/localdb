@@ -1,30 +1,32 @@
 //! The ephemeral loopback callback listener the first-party login flow
 //! opens (`flow::perform_login`).
 //!
-//! A single deadline bounds the *whole* exchange, not just the initial
-//! `accept()`: anyone on the machine can connect to this loopback port
-//! before the real browser redirect arrives, so the first connection cannot
-//! be trusted to be the real one. [`wait_for_callback`] keeps accepting
-//! connections while handling previously accepted ones concurrently — each
-//! gets its own short read deadline rather than a share of whatever time
-//! remains overall, so one connection that stays open and silent cannot
-//! hold up the accept loop while the real browser callback is still on its
-//! way.
+//! [`serve_callbacks`] runs for the whole login, alongside the flow that
+//! owns it, and stops only when that flow drops it. Anyone on the machine
+//! can connect to this loopback port, so no single connection is trusted to
+//! be the real one: connections are accepted and handled concurrently, each
+//! with a short read deadline of its own, so a connection that stays open
+//! and silent cannot hold up the accept loop. The listener keeps accepting
+//! and answering while the flow is busy redeeming a code at `/token`, so a
+//! browser that arrives during an exchange gets its answer at once and its
+//! result is queued for the flow.
 //!
 //! Only a well-formed callback request is considered: request line
-//! `GET <origin-form target> HTTP/1.1` (or `HTTP/1.0`), a complete header
-//! block ending in a blank line, and a `Host` header equal to the
-//! listener's own `127.0.0.1:<port>` (required for HTTP/1.1, checked when
-//! present for HTTP/1.0). The target's path must be the redirect URI's path
-//! exactly, as received; its query is then validated like a pasted redirect
-//! URL (`localdb_core::auth::parse_authorization_response`: the expected
+//! `GET <origin-form target> HTTP/1.1` (or `HTTP/1.0`) with no fragment, a
+//! complete header block ending in a blank line, header names that are
+//! HTTP tokens, and a `Host` header equal to the listener's own
+//! `127.0.0.1:<port>` (required for HTTP/1.1, checked when present for
+//! HTTP/1.0). Header values other than `Host` are not decoded, so any byte
+//! they may legally carry is accepted. The target's path must be the
+//! redirect URI's path exactly, as received; its query is then validated
+//! like a pasted redirect URL
+//! (`localdb_core::auth::parse_authorization_response`: the expected
 //! `state`, exactly one `code` or an `error`). A request that fails any of
-//! this is answered `400` and accepting continues; a connection that times
-//! out on its own deadline is dropped. The first valid callback wins, and
-//! everything else is dropped without affecting the outcome. Each read is
-//! bounded in size (not just time), and the number of connections handled
-//! at once is bounded too, so a flood of local connections can't grow the
-//! task set without limit.
+//! this is answered `400`; a connection that times out on its own deadline
+//! is dropped. Each valid result is sent to the flow with the time it was
+//! received. Each read is bounded in size (not just time), and the number
+//! of connections handled at once is bounded too, so a flood of local
+//! connections can't grow the task set without limit.
 
 use localdb_core::{
     auth::{parse_authorization_response, PasteError, PastedAuth},
@@ -60,56 +62,44 @@ const PER_CONNECTION_READ_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// mismatches, or times out).
 const MAX_IN_FLIGHT_CONNECTIONS: usize = 16;
 
-/// Accept connections on `listener`, handling each concurrently with a
-/// short deadline of its own, until one carries a valid authorization
-/// response for `redirect_uri`/`expected_state`, or `deadline_at` passes —
-/// whichever comes first. Returns the callback's `code`. A connection whose
-/// request is malformed, oversized, times out, or fails validation is
-/// discarded and accepting continues with whatever time remains.
-///
-/// A valid callback that carries an OAuth `error` (the user denied consent,
-/// or the daemon rejected the request) is terminal: it is the real
-/// callback, so there is nothing to keep waiting for.
-pub(super) async fn wait_for_callback(
+/// A valid authorization response from the listener and when it arrived.
+pub(super) type Received = (tokio::time::Instant, PastedAuth);
+
+/// Accept connections on `listener` until dropped, handling each
+/// concurrently with a short deadline of its own. Every request that is a
+/// valid authorization response for `redirect_uri`/`expected_state` is
+/// answered `200` and sent on `results` with the time it was received; any
+/// other request is answered `400` and discarded. Returns only if
+/// `redirect_uri` has no host and port.
+pub(super) async fn serve_callbacks(
     listener: tokio::net::TcpListener,
     redirect_uri: &str,
     expected_state: &str,
-    deadline_at: tokio::time::Instant,
-) -> Result<String, Error> {
-    let timed_out = || Error::Unauthorized {
-        message: "timed out waiting for the browser to complete login".to_string(),
-    };
-    let expected_host = url::Url::parse(redirect_uri)
+    results: tokio::sync::mpsc::UnboundedSender<Received>,
+) -> Error {
+    let Some(expected_host) = url::Url::parse(redirect_uri)
         .ok()
         .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
-        .ok_or_else(|| Error::Internal {
+    else {
+        return Error::Internal {
             message: format!("the login redirect URI '{redirect_uri}' has no host and port"),
             correlation_id: "login_callback_redirect".to_string(),
-        })?;
+        };
+    };
 
     let mut in_flight: tokio::task::JoinSet<Option<PastedAuth>> = tokio::task::JoinSet::new();
 
     loop {
-        if tokio::time::Instant::now() >= deadline_at {
-            return Err(timed_out());
-        }
-
         tokio::select! {
             accepted = listener.accept(), if in_flight.len() < MAX_IN_FLIGHT_CONNECTIONS => {
-                let mut stream = match accepted {
-                    Ok((stream, _)) => stream,
-                    // A transient accept error on this one connection attempt
-                    // doesn't exhaust the deadline for the whole exchange.
-                    Err(_) => continue,
-                };
-                let remaining = deadline_at.saturating_duration_since(tokio::time::Instant::now());
-                let per_connection_deadline = PER_CONNECTION_READ_TIMEOUT.min(remaining);
+                // A transient accept error affects only this one attempt.
+                let Ok((mut stream, _)) = accepted else { continue };
                 let redirect_uri = redirect_uri.to_string();
                 let expected_state = expected_state.to_string();
                 let expected_host = expected_host.clone();
                 in_flight.spawn(async move {
                     let head = tokio::time::timeout(
-                        per_connection_deadline,
+                        PER_CONNECTION_READ_TIMEOUT,
                         read_request_target(&mut stream, &expected_host),
                     )
                     .await
@@ -125,19 +115,14 @@ pub(super) async fn wait_for_callback(
                     outcome
                 });
             }
-            joined = in_flight.join_next(), if !in_flight.is_empty() => {
-                match joined {
-                    Some(Ok(Some(PastedAuth::Code(code)))) => return Ok(code),
-                    Some(Ok(Some(denied @ PastedAuth::Denied { .. }))) => {
-                        return Err(Error::Unauthorized { message: denied.to_string() });
-                    }
-                    // Malformed, oversized, too-slow, invalid, or panicked:
-                    // not the real callback — discard and keep listening.
-                    _ => continue,
+            Some(joined) = in_flight.join_next() => {
+                // Malformed, oversized, too-slow, invalid, or panicked
+                // connections are not the real callback: discard them.
+                if let Ok(Some(auth)) = joined {
+                    // The flow has stopped listening once the receiver is
+                    // gone, and it drops this future right after.
+                    let _ = results.send((tokio::time::Instant::now(), auth));
                 }
-            }
-            () = tokio::time::sleep_until(deadline_at) => {
-                return Err(timed_out());
             }
         }
     }
@@ -179,8 +164,11 @@ enum HeadError {
 /// Read one HTTP request's head off `stream` (request line + headers, body
 /// ignored — the callback carries everything in the query string) and
 /// return its request target. The request must be `GET <origin-form
-/// target> HTTP/1.1` or `HTTP/1.0` with a complete header block; its `Host`
-/// header, required for HTTP/1.1, must equal `expected_host`.
+/// target> HTTP/1.1` or `HTTP/1.0`, the target without a fragment, with a
+/// complete header block whose names are HTTP tokens; its `Host` header,
+/// required for HTTP/1.1, must equal `expected_host`. Header lines are
+/// handled as bytes: only `Host`'s value is compared, so other values are
+/// never decoded.
 async fn read_request_target(
     stream: &mut tokio::net::TcpStream,
     expected_host: &str,
@@ -190,13 +178,14 @@ async fn read_request_target(
     let mut reader = BufReader::new(stream);
 
     let request_line = read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES).await?;
+    let request_line = String::from_utf8(request_line).map_err(|_| HeadError::Malformed)?;
     let mut parts = request_line.split(' ');
     let (Some(method), Some(target), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err(HeadError::Malformed);
     };
-    let origin_form = target.starts_with('/') && !target.starts_with("//");
+    let origin_form = target.starts_with('/') && !target.starts_with("//") && !target.contains('#');
     let http_1_1 = version == "HTTP/1.1";
     if method != "GET" || !origin_form || !(http_1_1 || version == "HTTP/1.0") {
         return Err(HeadError::Malformed);
@@ -215,23 +204,33 @@ async fn read_request_target(
         if line.is_empty() {
             break;
         }
-        let (name, value) = line.split_once(':').ok_or(HeadError::Malformed)?;
-        if name.is_empty() || name.contains(|c: char| c.is_ascii_whitespace()) {
+        let colon = line
+            .iter()
+            .position(|&b| b == b':')
+            .ok_or(HeadError::Malformed)?;
+        let (name, value) = (&line[..colon], &line[colon + 1..]);
+        if name.is_empty() || !name.iter().copied().all(is_token_char) {
             return Err(HeadError::Malformed);
         }
-        if name.eq_ignore_ascii_case("host") {
+        if name.eq_ignore_ascii_case(b"host") {
             if host.is_some() {
                 return Err(HeadError::Malformed);
             }
-            host = Some(value.trim().to_string());
+            host = Some(value.trim_ascii().to_vec());
         }
     }
 
     match host {
-        Some(host) if host == expected_host => Ok(target.to_string()),
+        Some(host) if host == expected_host.as_bytes() => Ok(target.to_string()),
         None if !http_1_1 => Ok(target.to_string()),
         _ => Err(HeadError::Malformed),
     }
+}
+
+/// Whether `b` may appear in an HTTP token, such as a header name
+/// (RFC 9110 §5.6.2).
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
 /// Answer the browser with a minimal page matching the validation outcome
@@ -263,17 +262,17 @@ async fn write_response(stream: &mut tokio::net::TcpStream, outcome: Option<&Pas
     let _ = stream.shutdown().await;
 }
 
-/// Read a single line, bounded to `max_bytes`, and return it without its
-/// terminator (`\r\n`, or a bare `\n`). Reads one byte at a time rather
-/// than through `AsyncBufReadExt::read_line`, which keeps extending its
-/// buffer until a delimiter or EOF — exactly the unbounded behavior this
-/// exists to avoid. A line cut off by EOF, longer than `max_bytes`, or not
-/// UTF-8 is malformed: a request head is only complete once its blank line
-/// has arrived.
+/// Read a single line, bounded to `max_bytes`, and return its bytes
+/// without the terminator (`\r\n`, or a bare `\n`). Reads one byte at a
+/// time rather than through `AsyncBufReadExt::read_line`, which keeps
+/// extending its buffer until a delimiter or EOF — exactly the unbounded
+/// behavior this exists to avoid. A line cut off by EOF or longer than
+/// `max_bytes` is malformed: a request head is only complete once its
+/// blank line has arrived.
 async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
-) -> Result<String, HeadError> {
+) -> Result<Vec<u8>, HeadError> {
     use tokio::io::AsyncReadExt;
 
     let mut line = Vec::new();
@@ -294,7 +293,7 @@ async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
     if line.last() == Some(&b'\r') {
         line.pop();
     }
-    String::from_utf8(line).map_err(|_| HeadError::Malformed)
+    Ok(line)
 }
 
 #[cfg(test)]
