@@ -696,28 +696,27 @@ the CLI opens can claim its terminal, and the opener's output never reaches stdo
 Windows the CLI opens the system browser through the platform opener, its output suppressed. On
 other Unix systems it opens one only in a graphical session (`DISPLAY` or `WAYLAND_DISPLAY` set),
 and does so by spawning `xdg-open <url>` itself, with stdin, stdout and stderr all `/dev/null` and
-in a process group of its own: a text-mode browser `xdg-open` may choose (from `$BROWSER`, or a
-desktop entry with `Terminal=true`) inherits none of the CLI's streams, and any read of the terminal
-it attempts stops that browser, as a background job, never the CLI. The opener thread waits for
-`xdg-open` only to reap it; a spawn failure (no `xdg-open`) or a non-zero exit is reported on stderr
-as a failure to open a browser, pointing at the printed URL. Without a graphical session it opens
-nothing and the printed URL is the way in. The CLI reads pastes only when stdin is a terminal and
-the process is in that terminal's foreground process group (checked again before each line); with
-piped stdin, or as a background job (where reading would stop it with `SIGTTIN`), it completes
-through the listener alone. That check cannot cover a read already waiting when the process moves to
-the background, so on Unix the reading thread blocks `SIGTTIN` for itself: a background read then
-fails with `EIO` (POSIX) instead of stopping the process, and that failure ends the paste source
-like EOF while the listener keeps waiting. A GUI maps the same steps onto its own controls: open the
-system browser, run the loopback listener, offer a copy-link button for the authorize URL and a
-"Paste redirect URL or code" field driven by the same validator, and finish on whichever result
-arrives first — no terminal step is needed. There is no out-of-band redirect:
-`urn:ietf:wg:oauth:2.0:oob` is rejected at `/authorize` and at `/register` like any other
-non-loopback, non-`https` URI. Persisted state is held to the same policy, per redirect entry:
-`/authorize` re-checks the stored redirect a request names against the registration policy before
-using it, so a client row stored under an older, looser policy issues no code for its OOB entry
-while its other, valid redirects keep working; and `/token` re-checks the redirect an authorization
-code is bound to before redeeming it, so an unexpired code bound to the OOB sentinel is refused
-(`invalid_grant`).
+in a session of its own: a text-mode browser `xdg-open` may choose (from `$BROWSER`, or a desktop
+entry with `Terminal=true`) inherits none of the CLI's streams and has no controlling terminal, so
+it cannot open the CLI's terminal through `/dev/tty` either. The opener thread waits for `xdg-open`
+only to reap it; a spawn failure (no `xdg-open`) or a non-zero exit is reported on stderr as a
+failure to open a browser, pointing at the printed URL. Without a graphical session it opens nothing
+and the printed URL is the way in. The CLI reads pastes only when stdin is a terminal and the
+process is in that terminal's foreground process group (checked again before each line); with piped
+stdin, or as a background job (where reading would stop it with `SIGTTIN`), it completes through the
+listener alone. That check cannot cover a read already waiting when the process moves to the
+background, so on Unix the reading thread blocks `SIGTTIN` for itself: a background read then fails
+with `EIO` (POSIX) instead of stopping the process, and that failure ends the paste source like EOF
+while the listener keeps waiting. A GUI maps the same steps onto its own controls: open the system
+browser, run the loopback listener, offer a copy-link button for the authorize URL and a "Paste
+redirect URL or code" field driven by the same validator, and finish on whichever result arrives
+first — no terminal step is needed. There is no out-of-band redirect: `urn:ietf:wg:oauth:2.0:oob` is
+rejected at `/authorize` and at `/register` like any other non-loopback, non-`https` URI. Persisted
+state is held to the same policy, per redirect entry: `/authorize` re-checks the stored redirect a
+request names against the registration policy before using it, so a client row stored under an
+older, looser policy issues no code for its OOB entry while its other, valid redirects keep working;
+and `/token` re-checks the redirect an authorization code is bound to before redeeming it, so an
+unexpired code bound to the OOB sentinel is refused (`invalid_grant`).
 
 **Dynamic Client Registration (T7, RFC 7591):** `POST /register` is public/unauthenticated, so it
 enforces per-request size caps on registration metadata — at most 5 `redirect_uris`, each at most

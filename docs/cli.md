@@ -471,11 +471,11 @@ a server error) ends the login, because the daemon may already have used the cod
 whenever no browser opens. A browser `login` opens can never take over its terminal or write to
 stdout. On macOS and Windows it always tries the system browser. On Linux and the BSDs it tries only
 in a graphical session (`DISPLAY` or `WAYLAND_DISPLAY` set), by running `xdg-open` with its input
-and output discarded and in a process group of its own, so even a text-mode browser that `xdg-open`
-picks (from `$BROWSER` or the desktop's default) cannot read from or take over the terminal; without
-a graphical session it opens nothing and you open the printed URL yourself. If `xdg-open` is missing
-or fails, `login` says so and you open the URL yourself. Opening the browser never holds up the
-login.
+and output discarded and in a session of its own, with no controlling terminal, so even a text-mode
+browser that `xdg-open` picks (from `$BROWSER` or the desktop's default) cannot read from or take
+over the terminal; without a graphical session it opens nothing and you open the printed URL
+yourself. If `xdg-open` is missing or fails, `login` says so and you open the URL yourself. Opening
+the browser never holds up the login.
 
 The prompt reads only from a terminal, and only while `login` is the terminal's foreground job: with
 stdin piped or redirected, or with `login` running in the background (`localdb login &`), it

@@ -19,7 +19,9 @@ fn in_(deadline: std::time::Duration) -> tokio::time::Instant {
 }
 
 /// Serve callbacks until the first valid result or `deadline_at`: a code
-/// is `Ok`, a denial or the deadline an `Unauthorized` error.
+/// is `Ok`, a denial or the deadline an `Unauthorized` error. Serving
+/// continues until that result's browser answer has been written, so a
+/// test reading the full response never sees it cut short.
 async fn wait_for_callback(
     listener: TcpListener,
     redirect_uri: &str,
@@ -27,14 +29,23 @@ async fn wait_for_callback(
     deadline_at: tokio::time::Instant,
 ) -> Result<String, Error> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    tokio::select! {
-        failed = serve_callbacks(listener, redirect_uri, expected_state, tx) => Err(failed),
-        Some(received) = rx.recv() => match received.auth {
-            PastedAuth::Code(code) => Ok(code),
-            denied => Err(Error::Unauthorized { message: denied.to_string() }),
-        },
-        () = tokio::time::sleep_until(deadline_at) => Err(Error::Unauthorized {
+    let serve = serve_callbacks(listener, redirect_uri, expected_state, tx);
+    tokio::pin!(serve);
+    let Received { auth, answered, .. } = tokio::select! {
+        failed = &mut serve => return Err(failed),
+        Some(received) = rx.recv() => received,
+        () = tokio::time::sleep_until(deadline_at) => return Err(Error::Unauthorized {
             message: "timed out".to_string(),
+        }),
+    };
+    tokio::select! {
+        failed = &mut serve => return Err(failed),
+        _ = answered => {}
+    }
+    match auth {
+        PastedAuth::Code(code) => Ok(code),
+        denied => Err(Error::Unauthorized {
+            message: denied.to_string(),
         }),
     }
 }

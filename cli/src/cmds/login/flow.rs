@@ -133,8 +133,8 @@ fn in_terminal_foreground() -> bool {
 /// other Unix systems only in a graphical session (see
 /// [`graphical_session`]): without one no graphical browser can start, and
 /// `xdg-open` could only fail or start a text-mode browser, which
-/// [`open_system_browser`] keeps off this terminal but which would then be
-/// left behind, stopped.
+/// [`open_system_browser`] keeps off this terminal, so it could not be
+/// used.
 pub(super) fn browser_auto_open_allowed() -> bool {
     if !cfg!(unix) || cfg!(target_os = "macos") {
         return true;
@@ -180,10 +180,9 @@ pub(super) fn open_system_browser(url: &str) -> bool {
 }
 
 /// `xdg-open <url>` with stdin, stdout and stderr all `/dev/null`, in a
-/// process group of its own. Nothing it starts inherits this terminal's
-/// streams, and a text-mode browser that opens the terminal itself is in a
-/// background group there: reading it stops that browser, never this
-/// process.
+/// session of its own. Nothing it starts inherits this terminal's streams,
+/// and nothing it starts has a controlling terminal, so a text-mode browser
+/// cannot open this one through `/dev/tty`.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
 pub(super) fn xdg_open_command(url: &str) -> std::process::Command {
     let mut command = std::process::Command::new("xdg-open");
@@ -192,7 +191,8 @@ pub(super) fn xdg_open_command(url: &str) -> std::process::Command {
     command
 }
 
-/// Give `command` null stdio and a process group of its own.
+/// Give `command` null stdio and a new session, which leaves it without a
+/// controlling terminal.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
 pub(super) fn detach_from_terminal(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt as _;
@@ -201,8 +201,20 @@ pub(super) fn detach_from_terminal(command: &mut std::process::Command) {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    // SAFETY: the closure runs in the forked child before `exec`, where
+    // only async-signal-safe calls are allowed. It calls only `setsid`,
+    // which is async-signal-safe, reads `errno` on failure, and builds an
+    // OS-error `io::Error`, which does not allocate. A forked child is
+    // never a process-group leader, so `setsid` succeeds there.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 /// Spawn `command` and wait for it: `true` when it exits successfully,
@@ -503,6 +515,9 @@ where
                     continue;
                 };
                 if tokio::time::Instant::now() >= deadline_at {
+                    if let Some(received) = queued_on_time(&mut callbacks, deadline_at) {
+                        break received;
+                    }
                     return Err(timed_out());
                 }
                 // Every outcome below either ends the wait or shows a new
@@ -523,6 +538,9 @@ where
                 }
             }
             () = tokio::time::sleep_until(deadline_at) => {
+                if let Some(received) = queued_on_time(&mut callbacks, deadline_at) {
+                    break received;
+                }
                 if prompt_open {
                     prompt("\n");
                 }
@@ -546,6 +564,21 @@ where
             message: denied.to_string(),
         }),
     }
+}
+
+/// A callback already queued that the listener received before
+/// `deadline_at`. Checked once more before a timeout is returned: within one
+/// poll of the `select!` above the callback branch can find the queue empty,
+/// a connection task can then publish an on-time result, and the deadline
+/// branch can still win that same poll.
+pub(super) fn queued_on_time(
+    callbacks: &mut tokio::sync::mpsc::Receiver<callback::Received>,
+    deadline_at: tokio::time::Instant,
+) -> Option<callback::Received> {
+    callbacks
+        .try_recv()
+        .ok()
+        .filter(|received| received.at < deadline_at)
 }
 
 /// The next pasted line, or a future that never resolves when there is no

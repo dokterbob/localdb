@@ -138,19 +138,28 @@ async fn finish(handle: WaitHandle) -> Result<String, Error> {
         .expect("task must not panic")
 }
 
-/// Whether connecting to `addr` is refused within a few seconds. Not at
-/// once: a subprocess another test spawns can inherit a copy of a socket
-/// created at that moment — on macOS close-on-exec is set by a second call
-/// after `socket()` — and the port stays open until that child exits.
+/// Whether connecting to `addr` is refused, the whole probe bounded by a
+/// few seconds of the (unpaused) clock. On macOS the probe retries until
+/// refused: a subprocess another test spawns can inherit a copy of a
+/// socket created at that moment — close-on-exec is set there by a second
+/// call after `socket()` — and the port stays open until that child exits.
+/// Elsewhere close-on-exec is set atomically, so one probe must be refused.
 async fn listener_closed(addr: &str) -> bool {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        if TcpStream::connect(addr).await.is_err() {
-            return true;
+    let probe = async {
+        loop {
+            match TcpStream::connect(addr).await {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return true,
+                #[cfg(target_os = "macos")]
+                _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                #[cfg(not(target_os = "macos"))]
+                _ => return false,
+            }
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    false
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    tokio::time::timeout_at(deadline, probe)
+        .await
+        .unwrap_or(false)
 }
 
 /// A code with the exact syntax of one this server issues.
@@ -610,6 +619,33 @@ async fn a_callback_received_after_the_deadline_starts_nothing() {
     assert!(redeemed.lock().unwrap().is_empty(), "no exchange");
 }
 
+/// At the deadline a connection task can queue an on-time callback after
+/// the callback branch found the queue empty, in the same poll that the
+/// deadline branch wins. `decide`'s biased `select!` takes anything queued
+/// before that poll, so the interleaving cannot be forced through it; the
+/// check that closes it is tested directly instead: a callback received
+/// before the deadline is taken, one received at the deadline is not.
+#[tokio::test(start_paused = true)]
+async fn a_callback_queued_on_time_is_still_taken_at_the_deadline() {
+    let deadline_at = tokio::time::Instant::now() + PAUSED_DEADLINE;
+    let (tx, mut callbacks) = tokio::sync::mpsc::channel(1);
+    assert!(
+        queued_on_time(&mut callbacks, deadline_at).is_none(),
+        "empty"
+    );
+
+    publish(&tx, deadline_at - Duration::from_millis(1));
+    tokio::time::advance(PAUSED_DEADLINE).await;
+    let received = queued_on_time(&mut callbacks, deadline_at).expect("received on time");
+    assert!(matches!(received.auth, PastedAuth::Code(ref code) if code == "from-browser"));
+
+    publish(&tx, deadline_at);
+    assert!(
+        queued_on_time(&mut callbacks, deadline_at).is_none(),
+        "received at the deadline"
+    );
+}
+
 /// A read error ends the paste source like EOF: with `SIGTTIN` blocked, a
 /// read from the background fails with `EIO`, and the login keeps waiting
 /// on the listener instead of failing or stopping.
@@ -676,25 +712,34 @@ fn the_opener_runs_xdg_open_with_the_url() {
     );
 }
 
-/// The opener's process has no terminal on any of its streams and leads a
-/// process group of its own, so nothing it starts can claim this terminal.
+/// The opener's process has no terminal on any of its streams, leads a
+/// session of its own and has no controlling terminal, so nothing it
+/// starts can open this terminal through `/dev/tty`.
 #[cfg(unix)]
 #[test]
-fn the_opener_runs_off_the_terminal_in_its_own_process_group() {
+fn the_opener_runs_off_the_terminal_in_its_own_session() {
     let mut command = std::process::Command::new("/bin/sh");
     command.args([
         "-c",
         r#"
         [ -t 0 ] || [ -t 1 ] || [ -t 2 ] && exit 1
         read -r line && exit 2
-        [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] || exit 3
+        ( exec </dev/tty ) 2>/dev/null && exit 3
+        sleep 1
         "#,
     ]);
     detach_from_terminal(&mut command);
+    let mut child = command.spawn().expect("/bin/sh must start");
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    // SAFETY: `getsid` only reads the session id of a process; the child
+    // is not reaped yet, so `pid` still names it.
+    let sid = unsafe { libc::getsid(pid) };
+    let status = child.wait().unwrap();
     assert!(
-        run_opener(command),
-        "stdin must be at EOF and the group its own"
+        status.success(),
+        "stdin must be at EOF and /dev/tty unopenable: {status}"
     );
+    assert_eq!(sid, pid, "the opener must lead a session of its own");
 }
 
 /// A failed opener — one that cannot be started, or exits non-zero — is
