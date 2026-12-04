@@ -148,3 +148,45 @@ fn pkce_rejects_invalid_verifier_even_with_matching_digest() {
         assert!(verify_pkce_s256(&verifier, &challenge));
     }
 }
+
+#[test]
+fn every_minted_secret_has_the_minted_syntax() {
+    for _ in 0..256 {
+        let secret = mint_secret().secret;
+        assert!(has_minted_secret_syntax(&secret), "{secret}");
+    }
+    // The all-zero and all-one bodies are the extremes of the encoding.
+    assert!(has_minted_secret_syntax(&format!(
+        "{TOKEN_PREFIX}{}",
+        base64url_encode(&[0u8; 32])
+    )));
+    assert!(has_minted_secret_syntax(&format!(
+        "{TOKEN_PREFIX}{}",
+        base64url_encode(&[0xffu8; 32])
+    )));
+}
+
+#[test]
+fn near_misses_do_not_have_the_minted_syntax() {
+    let secret = mint_secret().secret;
+    let body = &secret[TOKEN_PREFIX.len()..];
+    for candidate in [
+        String::new(),
+        TOKEN_PREFIX.to_string(),
+        // truncated, or one character too many
+        secret[..secret.len() - 1].to_string(),
+        format!("{secret}A"),
+        // no prefix, or another prefix
+        body.to_string(),
+        format!("LDB_{body}"),
+        // a character outside base64url
+        format!("{TOKEN_PREFIX}{}+", &body[..MINTED_SECRET_BODY_LEN - 1]),
+        format!("{TOKEN_PREFIX}{}=", &body[..MINTED_SECRET_BODY_LEN - 1]),
+        // a last character with stray low bits ('B' is index 1)
+        format!("{TOKEN_PREFIX}{}B", &body[..MINTED_SECRET_BODY_LEN - 1]),
+        // a truncated redirect URL
+        "/callback?state=abc".to_string(),
+    ] {
+        assert!(!has_minted_secret_syntax(&candidate), "{candidate:?}");
+    }
+}

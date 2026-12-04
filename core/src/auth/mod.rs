@@ -24,7 +24,10 @@ pub use client::{
     LOCALDB_CLI_CLIENT_ID, MAX_REGISTRATION_CLIENT_NAME_LEN, MAX_REGISTRATION_REDIRECT_URIS,
     MAX_REGISTRATION_REDIRECT_URI_LEN, SUPPORTED_GRANT_TYPES, SUPPORTED_RESPONSE_TYPES,
 };
-pub use paste::{parse_authorization_response, parse_pasted_authorization, PasteError, PastedAuth};
+pub use paste::{
+    escape_control_chars, parse_authorization_response, parse_pasted_authorization, PasteError,
+    PastedAuth,
+};
 pub use principal::{Principal, Role, SessionOrigin, StoreAccess};
 pub use service::{
     AuthService, IssuedAuthCode, IssuedInvite, IssuedToken, PollOutcome, RedeemOutcome,
@@ -38,7 +41,8 @@ pub use store::{
     UserRow,
 };
 pub use token::{
-    expires_within, generate_pkce_pair, hash_secret, is_expired, mint_secret, rfc3339_from_now,
-    valid_pkce_challenge, verify_pkce_s256, verify_secret, MintedSecret, ACCESS_TOKEN_TTL_SECS,
-    AUTH_CODE_TTL_SECS, REFRESH_TOKEN_TTL_SECS, TOKEN_PREFIX,
+    expires_within, generate_pkce_pair, has_minted_secret_syntax, hash_secret, is_expired,
+    mint_secret, rfc3339_from_now, valid_pkce_challenge, verify_pkce_s256, verify_secret,
+    MintedSecret, ACCESS_TOKEN_TTL_SECS, AUTH_CODE_TTL_SECS, MINTED_SECRET_BODY_LEN,
+    REFRESH_TOKEN_TTL_SECS, TOKEN_PREFIX,
 };

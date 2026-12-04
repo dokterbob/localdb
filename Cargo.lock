@@ -3025,6 +3025,7 @@ dependencies = [
  "fs2",
  "futures",
  "indicatif 0.17.11",
+ "libc",
  "localdb-core",
  "localdb-embed",
  "localdb-extract",

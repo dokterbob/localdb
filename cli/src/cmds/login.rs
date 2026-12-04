@@ -59,7 +59,8 @@ pub(crate) async fn run_login_async(
     invite: Option<&str>,
     name: Option<&str>,
 ) {
-    // Run the credentials-file preflight before resolving the base URL:
+    // Run the credentials-file preflight (the file, if present, is readable
+    // and parses) before resolving the base URL:
     // `resolve_login_base_url` can itself fail (`Error::DaemonUnreachable`
     // when no `--url` was given and no daemon is reachable) or have a side
     // effect (cleaning up stale discovery files), and a malformed
@@ -223,16 +224,18 @@ async fn fetch_identity(base_url: &str, bearer: &str) -> Result<(String, String)
     Ok((name, role))
 }
 
-/// Resolve `credentials.json`'s path for `ctx` and confirm it can be
-/// loaded for a write: a missing file is fine (the first write creates
-/// it), but an unreadable or malformed one fails here, before either login
-/// flow (browser or `--invite`) starts. Both flows have an irreversible
-/// side effect ahead of their final write — the browser flow consumes a
-/// single-use authorization code (and, for the first admin, a one-time
-/// bootstrap setup code), the invite flow consumes an invite's one-time
-/// use — so finding out the file is unusable only at that final write burns
-/// a credential that can never be un-consumed. The returned error never
-/// quotes the file's contents (see `credentials::describe_parse_error`).
+/// Resolve `credentials.json`'s path for `ctx` and check that the file, if
+/// present, is readable and parses: a missing file is fine (the first write
+/// creates it), but an unreadable or malformed one fails here, before
+/// either login flow (browser or `--invite`) starts. Both flows have an
+/// irreversible side effect ahead of their final write — the browser flow
+/// consumes a single-use authorization code (and, for the first admin, a
+/// one-time bootstrap setup code), the invite flow consumes an invite's
+/// one-time use — so finding out the file is malformed only at that final
+/// write burns a credential that can never be un-consumed. Nothing here
+/// checks that the file or its directory is writable, so the final write
+/// can still fail. The returned error never quotes the file's contents (see
+/// `credentials::describe_parse_error`).
 fn credentials_file_ready(ctx: &CliContext) -> Result<std::path::PathBuf, Error> {
     let config_file = resolved_config_file(ctx).ok_or_else(|| Error::InvalidConfig {
         message: "cannot resolve the config file path to write credentials.json".to_string(),

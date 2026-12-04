@@ -263,9 +263,12 @@ then takes the first valid result from either the browser's redirect to the list
 pasting the redirect URL (or the bare code). One pure validator in `core::auth`
 (`parse_pasted_authorization` / `parse_authorization_response`) checks both: a URL must match the
 loopback redirect exactly and carry the attempt's `state` and exactly one `code` or `error`; a bare
-code is accepted as-is, bound to the attempt by PKCE. A GUI offers a copy-link button and a "Paste
-redirect URL or code" field over the same validator. There is no out-of-band
-(`urn:ietf:wg:oauth:2.0:oob`) redirect. See
+code must have the exact syntax of an issued code (`ldb_` plus 43 base64url characters) and is bound
+to the attempt by PKCE. The listener accepts only a well-formed `GET` for the callback path with its
+own `Host`. A pasted code that `/token` rejects with `invalid_grant` re-prompts instead of ending
+the login; any other exchange failure ends it. A GUI offers a copy-link button and a "Paste redirect
+URL or code" field over the same validator. There is no out-of-band (`urn:ietf:wg:oauth:2.0:oob`)
+redirect, and a stored client row or authorization code bound to it authorizes nothing. See
 [specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §3.1.
 
 **Zero-config MCP client onboarding (RFC 9728 + 8414 + 7591).** A stock MCP client (Claude Code and

@@ -10,7 +10,7 @@ use tempfile::TempDir;
 /// Build a real, in-process enforced daemon router on an ephemeral TCP
 /// port, returning its base URL and `AppState` (so tests can seed
 /// users/setup codes through the same live database the router serves).
-async fn spawn_test_daemon() -> (TempDir, AppState, String) {
+pub(super) async fn spawn_test_daemon() -> (TempDir, AppState, String) {
     let dir = TempDir::new().unwrap();
     let mut yaml_config = RawConfig {
         version: 1,
@@ -62,7 +62,7 @@ async fn spawn_test_daemon() -> (TempDir, AppState, String) {
     (dir, state, base_url)
 }
 
-fn ctx_for(dir: &TempDir) -> CliContext {
+pub(super) fn ctx_for(dir: &TempDir) -> CliContext {
     CliContext {
         config: Some(dir.path().join("config.yaml")),
         json: false,
@@ -80,7 +80,7 @@ fn ctx_for(dir: &TempDir) -> CliContext {
 /// response lands on our own ephemeral loopback listener exactly as a
 /// real browser's navigation would — no mocking of the OAuth flow
 /// itself, just of the "open a browser window" step.
-fn fake_browser_opener(credential: String) -> impl Fn(&str) -> bool {
+pub(super) fn fake_browser_opener(credential: String) -> impl Fn(&str) -> bool + Send + 'static {
     move |authorize_url: &str| {
         let authorize_url = authorize_url.to_string();
         let credential = credential.clone();
@@ -831,7 +831,7 @@ fn browser_that_cannot_reach_the_listener(
     junk: Vec<String>,
     bare_code: bool,
     paste_tx: tokio::sync::mpsc::UnboundedSender<String>,
-) -> impl Fn(&str) -> bool {
+) -> impl Fn(&str) -> bool + Send + 'static {
     move |authorize_url: &str| {
         let authorize_url = authorize_url.to_string();
         let credential = credential.clone();

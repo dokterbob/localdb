@@ -13,6 +13,16 @@ fn redirect_for(addr: &str) -> String {
     format!("http://{addr}/callback")
 }
 
+/// `deadline` from now.
+fn in_(deadline: std::time::Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + deadline
+}
+
+/// A well-formed callback request for `target`, as a browser sends it.
+fn request(addr: &str, target: &str) -> Vec<u8> {
+    format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\n\r\n").into_bytes()
+}
+
 /// A connection that never sends anything must not hang the whole exchange
 /// forever — the overall deadline still has to fire.
 #[tokio::test]
@@ -26,7 +36,7 @@ async fn connect_and_send_nothing_times_out_on_the_overall_deadline() {
             listener,
             &redirect_for(&addr),
             "expected-state",
-            std::time::Duration::from_millis(100),
+            in_(std::time::Duration::from_millis(100)),
         ),
     )
     .await
@@ -50,7 +60,7 @@ async fn no_connection_at_all_times_out() {
             listener,
             &redirect_for(&addr),
             "expected-state",
-            std::time::Duration::from_millis(100),
+            in_(std::time::Duration::from_millis(100)),
         ),
     )
     .await
@@ -72,14 +82,14 @@ async fn a_bogus_first_connection_does_not_prevent_the_real_callback_from_succee
             listener,
             &redirect_uri,
             "expected-state",
-            std::time::Duration::from_secs(5),
+            in_(std::time::Duration::from_secs(5)),
         )
         .await
     });
 
     let mut bogus = TcpStream::connect(&addr).await.unwrap();
     bogus
-        .write_all(b"GET /callback?code=wrong&state=not-the-state HTTP/1.1\r\n\r\n")
+        .write_all(request(&addr, "/callback?code=wrong&state=not-the-state").as_slice())
         .await
         .unwrap();
     drop(bogus);
@@ -89,7 +99,7 @@ async fn a_bogus_first_connection_does_not_prevent_the_real_callback_from_succee
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let mut real = TcpStream::connect(&addr).await.unwrap();
-    real.write_all(b"GET /callback?code=the-real-code&state=expected-state HTTP/1.1\r\n\r\n")
+    real.write_all(request(&addr, "/callback?code=the-real-code&state=expected-state").as_slice())
         .await
         .unwrap();
 
@@ -117,7 +127,7 @@ async fn a_silent_first_connection_does_not_block_a_later_real_callback() {
             listener,
             &redirect_uri,
             "expected-state",
-            std::time::Duration::from_secs(30),
+            in_(std::time::Duration::from_secs(30)),
         )
         .await
     });
@@ -125,7 +135,7 @@ async fn a_silent_first_connection_does_not_block_a_later_real_callback() {
     let silent = TcpStream::connect(&addr).await.unwrap();
 
     let mut real = TcpStream::connect(&addr).await.unwrap();
-    real.write_all(b"GET /callback?code=good&state=expected-state HTTP/1.1\r\n\r\n")
+    real.write_all(request(&addr, "/callback?code=good&state=expected-state").as_slice())
         .await
         .unwrap();
 
@@ -154,7 +164,7 @@ async fn an_oversized_request_line_is_discarded_and_listening_continues() {
             listener,
             &redirect_uri,
             "expected-state",
-            std::time::Duration::from_secs(5),
+            in_(std::time::Duration::from_secs(5)),
         )
         .await
     });
@@ -168,7 +178,7 @@ async fn an_oversized_request_line_is_discarded_and_listening_continues() {
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let mut real = TcpStream::connect(&addr).await.unwrap();
-    real.write_all(b"GET /callback?code=good&state=expected-state HTTP/1.1\r\n\r\n")
+    real.write_all(request(&addr, "/callback?code=good&state=expected-state").as_slice())
         .await
         .unwrap();
 
@@ -193,14 +203,14 @@ async fn a_matching_callback_reporting_error_fails_immediately() {
             listener,
             &redirect_uri,
             "expected-state",
-            std::time::Duration::from_secs(5),
+            in_(std::time::Duration::from_secs(5)),
         )
         .await
     });
 
     let mut denied = TcpStream::connect(&addr).await.unwrap();
     denied
-        .write_all(b"GET /callback?error=access_denied&state=expected-state HTTP/1.1\r\n\r\n")
+        .write_all(request(&addr, "/callback?error=access_denied&state=expected-state").as_slice())
         .await
         .unwrap();
 
@@ -225,14 +235,14 @@ async fn a_request_for_another_path_is_discarded() {
             listener,
             &redirect_uri,
             "expected-state",
-            std::time::Duration::from_secs(5),
+            in_(std::time::Duration::from_secs(5)),
         )
         .await
     });
 
     let mut stray = TcpStream::connect(&addr).await.unwrap();
     stray
-        .write_all(b"GET /favicon.ico?code=stray&state=expected-state HTTP/1.1\r\n\r\n")
+        .write_all(request(&addr, "/favicon.ico?code=stray&state=expected-state").as_slice())
         .await
         .unwrap();
     let mut reply = String::new();
@@ -240,7 +250,7 @@ async fn a_request_for_another_path_is_discarded() {
     assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
 
     let mut real = TcpStream::connect(&addr).await.unwrap();
-    real.write_all(b"GET /callback?code=good&state=expected-state HTTP/1.1\r\n\r\n")
+    real.write_all(request(&addr, "/callback?code=good&state=expected-state").as_slice())
         .await
         .unwrap();
     let mut reply = String::new();
@@ -265,13 +275,13 @@ async fn a_callback_with_duplicate_codes_is_discarded() {
             listener,
             &redirect_uri,
             "expected-state",
-            std::time::Duration::from_millis(300),
+            in_(std::time::Duration::from_millis(300)),
         )
         .await
     });
 
     let mut dup = TcpStream::connect(&addr).await.unwrap();
-    dup.write_all(b"GET /callback?code=a&code=b&state=expected-state HTTP/1.1\r\n\r\n")
+    dup.write_all(request(&addr, "/callback?code=a&code=b&state=expected-state").as_slice())
         .await
         .unwrap();
 
@@ -280,4 +290,152 @@ async fn a_callback_with_duplicate_codes_is_discarded() {
         .expect("the overall deadline must still fire")
         .expect("task must not panic");
     assert!(result.is_err(), "a duplicate-code callback must not win");
+}
+
+/// Send `raw` on a fresh connection, close the sending half, and return the
+/// listener's reply.
+async fn exchange(addr: &str, raw: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(raw).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply).await;
+    reply
+}
+
+/// Only `GET <origin-form target> HTTP/1.x` with a complete header block and
+/// the listener's own `Host` is a callback. Everything else carrying an
+/// otherwise valid code and state is answered 400 and never wins; the real
+/// callback after them still does.
+#[tokio::test]
+async fn malformed_requests_get_400_and_the_listener_keeps_going() {
+    let (listener, addr) = bound_listener().await;
+    let redirect_uri = redirect_for(&addr);
+    let waiter = tokio::spawn(async move {
+        wait_for_callback(
+            listener,
+            &redirect_uri,
+            "expected-state",
+            in_(std::time::Duration::from_secs(10)),
+        )
+        .await
+    });
+
+    let q = "code=bad&state=expected-state";
+    let port = addr.rsplit(':').next().unwrap().to_string();
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "POST method",
+            format!("POST /callback?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "lowercase method",
+            format!("get /callback?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "HTTP/2.0 version",
+            format!("GET /callback?{q} HTTP/2.0\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "no version",
+            format!("GET /callback?{q}\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "extra request-line word",
+            format!("GET /callback?{q} HTTP/1.1 x\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "absolute-form target",
+            format!("GET http://{addr}/callback?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "query-only target",
+            format!("GET ?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "network-path target",
+            format!("GET //{addr}/callback?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "dot-segment path",
+            format!("GET /./callback?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "percent-encoded path",
+            format!("GET /%63allback?{q} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "missing Host on HTTP/1.1",
+            format!("GET /callback?{q} HTTP/1.1\r\n\r\n"),
+        ),
+        (
+            "foreign Host",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: evil.example:{port}\r\n\r\n"),
+        ),
+        (
+            "localhost Host",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+        ),
+        (
+            "duplicate Host",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nHost: {addr}\r\n\r\n"),
+        ),
+        (
+            "malformed header line",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\nno colon here\r\n\r\n"),
+        ),
+        (
+            "headers cut off by EOF",
+            format!("GET /callback?{q} HTTP/1.1\r\nHost: {addr}\r\n"),
+        ),
+        (
+            "request line cut off by EOF",
+            format!("GET /callback?{q} HTTP/1.1"),
+        ),
+    ];
+    for (name, raw) in &cases {
+        let reply = exchange(&addr, raw.as_bytes()).await;
+        assert!(reply.starts_with("HTTP/1.1 400"), "{name}: {reply:?}");
+    }
+
+    let reply = exchange(
+        &addr,
+        &request(&addr, "/callback?code=good&state=expected-state"),
+    )
+    .await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        .await
+        .expect("the real callback must win promptly")
+        .expect("task must not panic");
+    assert_eq!(result.unwrap(), "good");
+}
+
+/// HTTP/1.0 does not require `Host`: a request without one is accepted, as
+/// is a bare-LF line ending.
+#[tokio::test]
+async fn an_http_1_0_request_without_host_is_accepted() {
+    let (listener, addr) = bound_listener().await;
+    let redirect_uri = redirect_for(&addr);
+    let waiter = tokio::spawn(async move {
+        wait_for_callback(
+            listener,
+            &redirect_uri,
+            "expected-state",
+            in_(std::time::Duration::from_secs(5)),
+        )
+        .await
+    });
+
+    let reply = exchange(
+        &addr,
+        b"GET /callback?code=old&state=expected-state HTTP/1.0\nAccept: */*\n\n",
+    )
+    .await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        .await
+        .expect("must win promptly")
+        .expect("task must not panic");
+    assert_eq!(result.unwrap(), "old");
 }

@@ -90,10 +90,59 @@ fn a_url_with_two_states_is_rejected() {
 
 #[test]
 fn a_url_with_both_code_and_error_is_rejected() {
+    for query in [
+        "code=a&error=access_denied",
+        // An empty value does not make the other parameter win.
+        "code=a&error=",
+        "code=&error=access_denied",
+        "code=&error=",
+    ] {
+        assert_eq!(
+            parse(&format!(
+                "http://127.0.0.1:53124/callback?{query}&state=expected-state"
+            )),
+            Err(PasteError::CodeAndError),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_error_alone_is_not_a_denial() {
     assert_eq!(
-        parse("http://127.0.0.1:53124/callback?code=a&error=access_denied&state=expected-state"),
-        Err(PasteError::CodeAndError)
+        parse("http://127.0.0.1:53124/callback?error=&state=expected-state"),
+        Err(PasteError::MissingCode)
     );
+}
+
+/// A denial's `error`/`error_description` come from a URL anyone can craft:
+/// rendered, its control characters are escaped so they cannot drive the
+/// terminal, while ordinary text (non-ASCII included) stays readable.
+#[test]
+fn a_denial_renders_control_characters_escaped() {
+    let denied = parse(
+        "http://127.0.0.1:53124/callback?error=access%1b%5b2J_denied\
+         &error_description=caf%C3%A9+no%0d%0aerror%3a+fake%c2%9b31m&state=expected-state",
+    )
+    .unwrap();
+    let rendered = denied.to_string();
+    assert_eq!(
+        rendered,
+        "authorization failed: access\\u{1b}[2J_denied: café no\\r\\nerror: fake\\u{9b}31m"
+    );
+    assert!(
+        !rendered.chars().any(char::is_control),
+        "no control character may reach the terminal: {rendered:?}"
+    );
+}
+
+#[test]
+fn escape_control_chars_keeps_ordinary_text() {
+    assert_eq!(
+        escape_control_chars("plain text, café ✓"),
+        "plain text, café ✓"
+    );
+    assert_eq!(escape_control_chars("a\tb\u{7f}c"), "a\\tb\\u{7f}c");
 }
 
 #[test]
@@ -160,10 +209,29 @@ fn a_scheme_only_url_is_held_to_the_redirect_rules() {
 
 #[test]
 fn a_bare_code_is_trimmed_and_accepted_without_a_state_check() {
-    assert_eq!(
-        parse("  ldb_AbC-123_xyz \r\n"),
-        Ok(PastedAuth::Code("ldb_AbC-123_xyz".to_string()))
-    );
+    let code = crate::auth::mint_secret().secret;
+    assert_eq!(parse(&format!("  {code} \r\n")), Ok(PastedAuth::Code(code)));
+}
+
+/// Bare input is a code only if it has the exact syntax of an issued one:
+/// a truncated redirect URL must never be sent to `/token` as a code (and
+/// end the wait), whatever it looks like.
+#[test]
+fn bare_input_without_the_code_syntax_is_rejected() {
+    let code = crate::auth::mint_secret().secret;
+    for input in [
+        "/callback?state=expected-state".to_string(),
+        "/callback".to_string(),
+        "127.0.0.1:53124/callb".to_string(),
+        "http".to_string(),
+        "ldb_abc".to_string(),
+        code[..code.len() - 1].to_string(),
+        format!("{code}x"),
+        format!("\"{code}\""),
+        "a code with spaces".to_string(),
+    ] {
+        assert_eq!(parse(&input), Err(PasteError::NotACode), "{input:?}");
+    }
 }
 
 #[test]
@@ -184,6 +252,7 @@ fn every_error_has_a_message() {
         PasteError::DuplicateParameter("code"),
         PasteError::CodeAndError,
         PasteError::MissingCode,
+        PasteError::NotACode,
     ] {
         assert!(!error.to_string().is_empty(), "{error:?}");
     }

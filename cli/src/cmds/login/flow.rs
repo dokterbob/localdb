@@ -8,16 +8,18 @@
 //! listener, or the user pasting the redirect URL (or the bare code) back.
 //! Both go through the same validation, `localdb_core::auth`'s
 //! `parse_authorization_response`/`parse_pasted_authorization`. An invalid
-//! paste is reported and the wait goes on; the first valid result wins and
-//! the other source is dropped, so success never waits for a keystroke.
+//! paste is reported and the wait goes on; so is a pasted code `/token`
+//! rejects as `invalid_grant`. The first code that redeems wins and the
+//! other source is dropped, so success never waits for a keystroke.
 //!
 //! The setup code is never part of this flow's input: it is typed only into
 //! the browser consent page, so it never appears in argv or a URL.
 
+use std::future::Future;
 use std::time::Duration;
 
 use localdb_core::{
-    auth::{parse_pasted_authorization, PastedAuth},
+    auth::{escape_control_chars, parse_pasted_authorization, PasteError, PastedAuth},
     Error,
 };
 
@@ -28,17 +30,19 @@ use crate::{credentials::CredentialEntry, daemon_client::build_http_client};
 /// source is exhausted (EOF); the loopback listener keeps waiting.
 pub(super) type PasteLines = tokio::sync::mpsc::UnboundedReceiver<String>;
 
-/// Paste lines from the terminal, or `None` when stdin is not a terminal.
+/// Paste lines from the terminal, or `None` when pastes cannot be read
+/// safely (see [`paste_reader_allowed`]).
 ///
-/// Piped or redirected stdin is never read: login then completes only
-/// through the loopback listener. Lines are read on a detached OS thread
-/// that is never joined — a blocking terminal read cannot be cancelled,
-/// so once a result wins the thread is simply left behind and ends with
-/// the process instead of holding it open.
+/// Lines are read on a detached OS thread that is never joined — a
+/// blocking terminal read cannot be cancelled, so once a result wins the
+/// thread is simply left behind and ends with the process instead of
+/// holding it open. The thread re-checks that the process is still in the
+/// terminal's foreground before each read and stops reading once it is
+/// not.
 pub(super) fn terminal_paste_lines() -> Option<PasteLines> {
     use std::io::{BufRead as _, IsTerminal as _};
 
-    if !std::io::stdin().is_terminal() {
+    if !paste_reader_allowed(std::io::stdin().is_terminal(), in_terminal_foreground()) {
         return None;
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -47,6 +51,9 @@ pub(super) fn terminal_paste_lines() -> Option<PasteLines> {
         .spawn(move || {
             let mut stdin = std::io::stdin().lock();
             loop {
+                if !in_terminal_foreground() {
+                    break;
+                }
                 let mut line = String::new();
                 match stdin.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
@@ -61,6 +68,34 @@ pub(super) fn terminal_paste_lines() -> Option<PasteLines> {
     spawned.ok().map(|_| rx)
 }
 
+/// Whether the login reads pastes from stdin: only when stdin is a terminal
+/// and this process is in that terminal's foreground process group.
+/// Piped or redirected stdin is never read, and neither is the terminal of
+/// a background job (`localdb login &`), where the first read would stop
+/// the whole process with `SIGTTIN`. Otherwise login completes through the
+/// loopback listener alone.
+pub(super) fn paste_reader_allowed(stdin_is_terminal: bool, in_foreground: bool) -> bool {
+    stdin_is_terminal && in_foreground
+}
+
+/// Whether this process's group is the foreground process group of the
+/// terminal on stdin. `false` when stdin has no controlling terminal.
+#[cfg(unix)]
+fn in_terminal_foreground() -> bool {
+    // SAFETY: `tcgetpgrp` and `getpgrp` only read process and terminal
+    // state; neither touches memory owned by this program, and
+    // `tcgetpgrp` reports an fd without a terminal as -1.
+    let (foreground, own) = unsafe { (libc::tcgetpgrp(libc::STDIN_FILENO), libc::getpgrp()) };
+    foreground != -1 && foreground == own
+}
+
+/// Windows has no job-control signal for reading the console from the
+/// background, so a console stdin is always safe to read.
+#[cfg(not(unix))]
+fn in_terminal_foreground() -> bool {
+    true
+}
+
 /// Drive the login flow end to end, returning the access token it just
 /// obtained (and persisted) so the caller can use that exact bearer for an
 /// immediate follow-up request, such as the identity lookup in
@@ -70,22 +105,28 @@ pub(super) fn terminal_paste_lines() -> Option<PasteLines> {
 ///
 /// `open_browser` is injected so tests can substitute a fake "browser" (an
 /// HTTP client that submits the consent form); production passes
-/// `|u| webbrowser::open(u).is_ok()`. `no_browser` skips it; the URL is
-/// printed either way. `paste` is the pasted-line source
-/// ([`terminal_paste_lines`] in production, a channel in tests, `None` for
-/// none). `deadline` bounds the whole wait (production: 5 minutes for a
-/// human to click through).
+/// `|u| webbrowser::open(u).is_ok()`. It runs on a detached thread and is
+/// never awaited: an opener that blocks — a text-mode browser such as
+/// `lynx` running in this very terminal — cannot hold up the listener, the
+/// paste prompt or the deadline. `no_browser` skips it; the URL is printed
+/// either way. `paste` is the pasted-line source ([`terminal_paste_lines`]
+/// in production, a channel in tests, `None` for none). `deadline` bounds
+/// the whole wait, counted from the start of the flow (production: 5
+/// minutes for a human to click through).
 pub(super) async fn perform_login(
     ctx: &crate::daemon_client::CliContext,
     base_url: &str,
     no_browser: bool,
-    open_browser: impl Fn(&str) -> bool,
+    open_browser: impl FnOnce(&str) -> bool + Send + 'static,
     paste: Option<PasteLines>,
     deadline: Duration,
 ) -> Result<String, Error> {
-    // Before anything is spent: the flow consumes a single-use
-    // authorization code (and, for the first admin, the setup code), so an
-    // unwritable credentials file must fail first.
+    let deadline_at = tokio::time::Instant::now() + deadline;
+    // Before anything is spent: check that credentials.json, if present,
+    // is readable and parses. A malformed file then fails here, before the
+    // flow consumes a single-use authorization code (and, for the first
+    // admin, the setup code). This does not check that the final write
+    // will succeed.
     let credentials_file = credentials_file_ready(ctx)?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -109,22 +150,25 @@ pub(super) async fn perform_login(
     // Everything but the final result goes to stderr: `--json` guarantees
     // stdout is pure JSON.
     eprintln!("Open this URL to sign in:\n\n  {authorize_url}\n");
-    if !no_browser && !open_browser(&authorize_url) {
-        eprintln!("Could not open a browser automatically; open the URL above yourself.");
-    }
+    let browser = (!no_browser).then(|| launch_browser(open_browser, authorize_url));
 
-    let code = await_authorization(
-        listener,
-        &redirect_uri,
-        &csrf_state,
-        paste,
-        deadline,
+    let (access_token, refresh_token, expires_in) = await_authorization(
+        Wait {
+            listener,
+            redirect_uri: &redirect_uri,
+            expected_state: &csrf_state,
+            deadline_at,
+            paste,
+            browser,
+        },
         |message| eprint!("{message}"),
+        |code| {
+            let redirect_uri = redirect_uri.clone();
+            let verifier = verifier.clone();
+            async move { exchange_code_for_tokens(base_url, &code, &redirect_uri, &verifier).await }
+        },
     )
     .await?;
-
-    let (access_token, refresh_token, expires_in) =
-        exchange_code_for_tokens(base_url, &code, &redirect_uri, &verifier).await?;
 
     let entry = CredentialEntry {
         secret: None,
@@ -142,31 +186,115 @@ pub(super) async fn perform_login(
     Ok(access_token)
 }
 
+/// Run `open_browser(url)` on a detached thread, never joined, and report
+/// through the returned receiver whether it succeeded. The thread enters
+/// the current tokio runtime, so an opener may spawn tasks on it.
+fn launch_browser(
+    open_browser: impl FnOnce(&str) -> bool + Send + 'static,
+    url: String,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    // If the thread cannot be spawned, the closure — `tx` with it — is
+    // dropped, and the receiver reports the opener as failed.
+    let _ = std::thread::Builder::new()
+        .name("login-browser".to_string())
+        .spawn(move || {
+            let _runtime = runtime.enter();
+            let _ = tx.send(open_browser(&url));
+        });
+    rx
+}
+
+/// The first prompt shown when pastes are read.
 const PASTE_PROMPT: &str = "If the browser ends on a page that cannot be reached, copy its \
                             address (or the code it shows) and paste it here: ";
 
-/// Wait for the first valid authorization result from the loopback
-/// `listener` or the `paste` source, within `deadline`. Returns the
-/// authorization code; a valid OAuth error response (from either source)
-/// ends the wait as `Unauthorized`.
+/// The prompt shown again after a rejected paste.
+const REPASTE_PROMPT: &str = "Paste the redirect URL or code: ";
+
+const BROWSER_FAILED: &str = "Could not open a browser automatically; open the URL above yourself.";
+
+/// Why redeeming an authorization code at `/token` failed.
+#[derive(Debug)]
+pub(super) enum ExchangeError {
+    /// `/token` answered `400 invalid_grant`: it did not accept the code
+    /// (unknown, expired, already used, or issued to another attempt). A
+    /// pasted code that fails this way leaves the login waiting.
+    InvalidGrant(String),
+    /// Anything else, including a network failure or an ambiguous answer:
+    /// the daemon may have consumed the code, so the login ends.
+    Failed(Error),
+}
+
+impl From<ExchangeError> for Error {
+    fn from(error: ExchangeError) -> Self {
+        match error {
+            ExchangeError::InvalidGrant(message) => Error::Unauthorized { message },
+            ExchangeError::Failed(error) => error,
+        }
+    }
+}
+
+/// One attempt's wait for an authorization result.
+pub(super) struct Wait<'a> {
+    /// The loopback listener for the browser's redirect.
+    pub(super) listener: tokio::net::TcpListener,
+    /// This attempt's redirect URI (`http://127.0.0.1:<port>/callback`).
+    pub(super) redirect_uri: &'a str,
+    /// This attempt's CSRF `state`.
+    pub(super) expected_state: &'a str,
+    /// When the wait ends. Counted from the start of the flow, it is not
+    /// reset by a rejected paste; an exchange already under way runs to
+    /// its own HTTP timeout.
+    pub(super) deadline_at: tokio::time::Instant,
+    /// Pasted lines, if pastes are read.
+    pub(super) paste: Option<PasteLines>,
+    /// Whether the browser opener succeeded, if one was launched.
+    pub(super) browser: Option<tokio::sync::oneshot::Receiver<bool>>,
+}
+
+/// Wait for the first authorization code that redeems, from the loopback
+/// listener or the paste source, before `wait.deadline_at`. `redeem`
+/// exchanges a code at `/token`; exchanges run one at a time.
 ///
-/// An invalid paste is reported through `prompt` and the wait continues;
-/// invalid listener connections are dropped silently by
-/// [`callback::wait_for_callback`]. Paste EOF leaves the listener running.
-/// Returning drops the listener and the paste receiver, so whichever source
-/// lost stops immediately.
-pub(super) async fn await_authorization(
-    listener: tokio::net::TcpListener,
-    redirect_uri: &str,
-    expected_state: &str,
-    mut paste: Option<PasteLines>,
-    deadline: Duration,
+/// - An invalid paste is reported through `prompt` and the wait continues.
+/// - A valid pasted code that `redeem` rejects as
+///   [`ExchangeError::InvalidGrant`] is reported the same way: the
+///   listener, the paste source and the deadline stay as they are. Any
+///   other redemption failure ends the wait.
+/// - A code from the listener is redeemed once; whatever that yields ends
+///   the wait. Invalid listener connections are dropped by
+///   [`callback::wait_for_callback`].
+/// - A valid OAuth error (from either source) ends the wait as
+///   `Unauthorized`.
+///
+/// Paste EOF leaves the listener running. Returning drops the listener and
+/// the paste receiver, so whichever source lost stops immediately. When the
+/// listener wins while a paste prompt is waiting for input, a newline ends
+/// the prompt's line first, so the next message starts on its own.
+pub(super) async fn await_authorization<T, Fut>(
+    wait: Wait<'_>,
     prompt: impl Fn(&str),
-) -> Result<String, Error> {
-    let callback = callback::wait_for_callback(listener, redirect_uri, expected_state, deadline);
+    mut redeem: impl FnMut(String) -> Fut,
+) -> Result<T, Error>
+where
+    Fut: Future<Output = Result<T, ExchangeError>>,
+{
+    let Wait {
+        listener,
+        redirect_uri,
+        expected_state,
+        deadline_at,
+        mut paste,
+        mut browser,
+    } = wait;
+    let callback = callback::wait_for_callback(listener, redirect_uri, expected_state, deadline_at);
     tokio::pin!(callback);
 
-    if paste.is_some() {
+    // Whether the last prompt ends mid-line, waiting for a paste.
+    let mut prompt_open = paste.is_some();
+    if prompt_open {
         prompt(PASTE_PROMPT);
     } else {
         prompt("Waiting for the browser to finish signing in...\n");
@@ -174,20 +302,46 @@ pub(super) async fn await_authorization(
 
     loop {
         tokio::select! {
-            result = &mut callback => return result,
+            result = &mut callback => {
+                if prompt_open {
+                    prompt("\n");
+                }
+                return Ok(redeem(result?).await?);
+            }
+            opened = recv_browser(&mut browser) => {
+                browser = None;
+                if !opened {
+                    if prompt_open {
+                        prompt("\n");
+                    }
+                    prompt(&format!("{BROWSER_FAILED}\n"));
+                    prompt_open = paste.is_some();
+                    if prompt_open {
+                        prompt(REPASTE_PROMPT);
+                    }
+                }
+            }
             line = recv_paste(&mut paste) => {
                 let Some(line) = line else {
                     // EOF: stop reading, keep listening.
                     paste = None;
                     continue;
                 };
+                // Every outcome below either ends the wait or shows a new
+                // prompt, which again waits mid-line.
                 match parse_pasted_authorization(&line, redirect_uri, expected_state) {
-                    Ok(PastedAuth::Code(code)) => return Ok(code),
+                    Ok(PastedAuth::Code(code)) => match redeem(code).await {
+                        Ok(tokens) => return Ok(tokens),
+                        Err(ExchangeError::InvalidGrant(reason)) => prompt(&format!(
+                            "The daemon did not accept that code: {reason}.\n{REPASTE_PROMPT}"
+                        )),
+                        Err(ExchangeError::Failed(error)) => return Err(error),
+                    },
                     Ok(denied @ PastedAuth::Denied { .. }) => {
                         return Err(Error::Unauthorized { message: denied.to_string() });
                     }
-                    Err(localdb_core::auth::PasteError::Empty) => prompt(PASTE_PROMPT),
-                    Err(e) => prompt(&format!("{e}.\n{PASTE_PROMPT}")),
+                    Err(PasteError::Empty) => prompt(REPASTE_PROMPT),
+                    Err(e) => prompt(&format!("{e}.\n{REPASTE_PROMPT}")),
                 }
             }
         }
@@ -200,6 +354,16 @@ pub(super) async fn await_authorization(
 async fn recv_paste(paste: &mut Option<PasteLines>) -> Option<String> {
     match paste {
         Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether the browser opener succeeded (a dropped sender counts as a
+/// failure), or a future that never resolves once it has been reported or
+/// when no opener was launched.
+async fn recv_browser(browser: &mut Option<tokio::sync::oneshot::Receiver<bool>>) -> bool {
+    match browser {
+        Some(rx) => rx.await.unwrap_or(false),
         None => std::future::pending().await,
     }
 }
@@ -223,13 +387,18 @@ pub(super) fn build_authorize_url(
     format!("{base_url}/authorize?{query}")
 }
 
-async fn exchange_code_for_tokens(
+/// Redeem `code` at `/token`. A `400` whose `error` is `invalid_grant` is
+/// [`ExchangeError::InvalidGrant`]; every other failure is
+/// [`ExchangeError::Failed`], classified by [`classify_token_error`]. The
+/// daemon's `error_description` is rendered through
+/// [`escape_control_chars`] before it reaches the terminal.
+pub(super) async fn exchange_code_for_tokens(
     base_url: &str,
     code: &str,
     redirect_uri: &str,
     verifier: &str,
-) -> Result<(String, Option<String>, i64), Error> {
-    let client = build_http_client(Duration::from_secs(30))?;
+) -> Result<(String, Option<String>, i64), ExchangeError> {
+    let client = build_http_client(Duration::from_secs(30)).map_err(ExchangeError::Failed)?;
     let resp = client
         .post(format!("{base_url}/token"))
         .form(&[
@@ -241,26 +410,32 @@ async fn exchange_code_for_tokens(
         ])
         .send()
         .await
-        .map_err(|_| Error::DaemonUnreachable)?;
+        .map_err(|_| ExchangeError::Failed(Error::DaemonUnreachable))?;
 
     let status = resp.status();
     let json: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
-        let msg = json
-            .get("error_description")
-            .and_then(|v| v.as_str())
-            .or_else(|| json.get("error").and_then(|v| v.as_str()))
-            .unwrap_or("token exchange failed")
-            .to_string();
-        return Err(classify_token_error(status, msg));
+        let error_code = json.get("error").and_then(|v| v.as_str());
+        let msg = escape_control_chars(
+            json.get("error_description")
+                .and_then(|v| v.as_str())
+                .or(error_code)
+                .unwrap_or("token exchange failed"),
+        );
+        if status == reqwest::StatusCode::BAD_REQUEST && error_code == Some("invalid_grant") {
+            return Err(ExchangeError::InvalidGrant(msg));
+        }
+        return Err(ExchangeError::Failed(classify_token_error(status, msg)));
     }
 
     let access_token = json
         .get("access_token")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::Internal {
-            message: "token response is missing access_token".to_string(),
-            correlation_id: "login_token_response".to_string(),
+        .ok_or_else(|| {
+            ExchangeError::Failed(Error::Internal {
+                message: "token response is missing access_token".to_string(),
+                correlation_id: "login_token_response".to_string(),
+            })
         })?
         .to_string();
     let refresh_token = json

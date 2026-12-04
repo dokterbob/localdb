@@ -80,8 +80,10 @@ admins) only see/search `shared`-visibility stores they hold an explicit grant f
 [specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §3.1 for
 the D7 authorization model.
 
-**Setup and recovery.** When authentication is enforced and no admin exists, or first-admin setup is
-incomplete, `localdb serve` prints a setup-code block to stdout right after the announce line:
+**Setup and recovery.** A setup code exists only when authentication is enforced
+(`server.auth: required`, or `auto` on a non-loopback bind) and no admin exists or first-admin setup
+is incomplete; a daemon in open mode has none. Then `localdb serve` prints a setup-code block to
+stdout right after the announce line:
 
 ```
 daemon listening on http://127.0.0.1:7700

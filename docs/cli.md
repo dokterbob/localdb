@@ -456,25 +456,38 @@ for the browser's redirect. Login completes from whichever valid result arrives 
 - the browser's redirect reaching the listener (the usual case — nothing to type), or
 - a paste at the terminal prompt: when the browser runs on another machine (SSH, headless), its
   redirect to `127.0.0.1` cannot load; copy the full address it ends on, or just the code, and paste
-  it. An invalid paste (a URL for another login attempt, a truncated URL) is explained and the
-  prompt repeats while the listener stays live.
+  it. A bare code is accepted only in the exact form the daemon issues it: `ldb_` followed by 43
+  letters, digits, `-` or `_`. An invalid paste (a URL for another login attempt, a truncated URL
+  such as `/callback?state=…`, text that is not a code) is explained and a short
+  `Paste the redirect URL or code:` prompt repeats while the listener stays live.
 
 The resulting code is exchanged for an access + refresh token pair at `/token`, and both are cached
-in `credentials.json`. `--no-browser` only skips opening the browser; the URL is printed either way.
-The prompt reads only from a terminal: with stdin piped or redirected, login completes through the
-listener alone. `--json` guarantees stdout carries nothing but the final JSON result.
+in `credentials.json`. If `/token` rejects a pasted code with `invalid_grant` (a wrong, expired or
+already used code), login says why and prompts again, keeping the same listener and deadline; the
+browser's redirect can still complete it. Any other failure of the exchange (the daemon unreachable,
+a server error) ends the login, because the daemon may already have used the code.
 
-On a fresh daemon, the one-time setup code `localdb serve` prints is pasted into the consent page's
-credential field — there is no flag for it, so it never lands in shell history or a URL
-(`--setup-code` is a usage error, exit 2). `--invite` conflicts with `--no-browser` (exit 2): it
-takes a wholly separate, browser-free path.
+`--no-browser` only skips opening the browser; the URL is printed either way. Opening the browser
+never holds up the login: a text-mode browser running in the same terminal cannot stall it. The
+prompt reads only from a terminal, and only while `login` is the terminal's foreground job: with
+stdin piped or redirected, or with `login` running in the background (`localdb login &`), it
+completes through the listener alone. The listener answers anything other than a well-formed
+`GET /callback?…` request for its own `127.0.0.1:<port>` with `400` and keeps waiting. `--json`
+guarantees stdout carries nothing but the final JSON result.
 
-Before either path starts, `login` checks that `credentials.json` can be loaded for a write: a
-missing file is fine (the first login creates it), but an unreadable or malformed one fails
-immediately with a message naming the file (exit 2), before the browser flow or the invite
-redemption begins. Without this check, a malformed file would only surface at the very end, after
-the flow had already consumed a one-time authorization code, a bootstrap setup code, or an invite's
-single use.
+A one-time setup code exists only on a daemon that enforces authentication (`server.auth: required`,
+or `auto` on a non-loopback bind) and has no admin yet; `localdb serve` prints it then (see
+[`localdb serve`](#localdb-serve)). It is pasted into the consent page's credential field — there is
+no flag for it, so it never lands in shell history or a URL (`--setup-code` is a usage error, exit
+2). `--invite` conflicts with `--no-browser` (exit 2): it takes a wholly separate, browser-free
+path.
+
+Before either path starts, `login` checks that `credentials.json`, if present, is readable and
+parses: a missing file is fine (the first login creates it), but an unreadable or malformed one
+fails immediately with a message naming the file (exit 2), before the browser flow or the invite
+redemption begins. The check does not prove the final write will succeed. Without this check, a
+malformed file would only surface at the very end, after the flow had already consumed a one-time
+authorization code, a bootstrap setup code, or an invite's single use.
 
 With `--invite <token>` (T6): redeems the invite directly against `POST /v1/invites/redeem` — no
 browser round trip. `open`-mode invites persist the redeemed API key immediately; `closed`-mode
@@ -1826,8 +1839,9 @@ $ localdb serve
 daemon listening on http://127.0.0.1:7700
 ```
 
-When authentication is enforced (`server.auth: required`, or `auto` on a non-loopback bind) and no
-admin exists yet, a setup-code block follows the announce line:
+Only when authentication is enforced (`server.auth: required`, or `auto` on a non-loopback bind) and
+no admin exists yet — or first-admin setup is unfinished — does a setup-code block follow the
+announce line; a daemon in open mode (the default `auto` on `127.0.0.1`) prints none:
 
 ```
 One-time setup code: ldb_...

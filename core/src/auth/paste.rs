@@ -12,6 +12,8 @@
 //! Pure and I/O-free: callers own the listener, the text field or terminal
 //! prompt, and the token exchange.
 
+use super::token::has_minted_secret_syntax;
+
 /// A validated authorization response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PastedAuth {
@@ -29,6 +31,9 @@ pub enum PastedAuth {
     },
 }
 
+/// The `error` and `error_description` come from a URL anyone can craft, so
+/// they are rendered through [`escape_control_chars`]: a terminal shows
+/// them as text, never as control sequences.
 impl std::fmt::Display for PastedAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -36,13 +41,35 @@ impl std::fmt::Display for PastedAuth {
             Self::Denied {
                 error,
                 description: Some(description),
-            } => write!(f, "authorization failed: {error}: {description}"),
+            } => write!(
+                f,
+                "authorization failed: {}: {}",
+                escape_control_chars(error),
+                escape_control_chars(description)
+            ),
             Self::Denied {
                 error,
                 description: None,
-            } => write!(f, "authorization failed: {error}"),
+            } => write!(f, "authorization failed: {}", escape_control_chars(error)),
         }
     }
+}
+
+/// `text` with every control character (C0, DEL and C1 — ESC, CR and LF
+/// included) replaced by its Rust escape (`\u{1b}`, `\r`, `\n`), so text
+/// from an untrusted source can be printed to a terminal without moving the
+/// cursor, rewriting earlier output or starting an escape sequence. Every
+/// other character, non-ASCII included, is kept as is.
+pub fn escape_control_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_debug());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Why a pasted value or a listener callback is not a usable authorization
@@ -68,8 +95,12 @@ pub enum PasteError {
     DuplicateParameter(&'static str),
     /// The URL carries both a `code` and an `error`.
     CodeAndError,
-    /// The URL carries neither a non-empty `code` nor an `error`.
+    /// The URL carries neither a non-empty `code` nor a non-empty `error`.
     MissingCode,
+    /// The input is neither a URL nor an authorization code: it does not
+    /// have the exact syntax of a code this server issues (see
+    /// [`super::has_minted_secret_syntax`]) — a truncated redirect URL, say.
+    NotACode,
 }
 
 impl std::fmt::Display for PasteError {
@@ -96,6 +127,12 @@ impl std::fmt::Display for PasteError {
                 write!(f, "the pasted URL carries both a code and an error")
             }
             Self::MissingCode => write!(f, "the pasted URL carries no authorization code"),
+            Self::NotACode => write!(
+                f,
+                "the pasted text is neither the full redirect URL nor an authorization code \
+                 (a code is 'ldb_' followed by 43 letters, digits, '-' or '_'); copy the whole \
+                 address from the browser's address bar, or just the code"
+            ),
         }
     }
 }
@@ -107,9 +144,12 @@ impl std::error::Error for PasteError {}
 /// - Text that parses as a URL, or contains `code=` or `error=`, is a URL
 ///   and must pass [`parse_authorization_response`]. A malformed URL is
 ///   rejected; it is never reinterpreted as a bare code.
-/// - Anything else is a bare authorization code. It is trimmed and accepted
-///   without a `state` check: the code is bound by PKCE to this attempt's
-///   verifier, so a code from another attempt fails at the token exchange.
+/// - Otherwise the trimmed input must have exactly the syntax of an
+///   authorization code this server issues ([`has_minted_secret_syntax`]);
+///   anything else, such as a truncated redirect URL, is
+///   [`PasteError::NotACode`]. A bare code is accepted without a `state`
+///   check: the code is bound by PKCE to this attempt's verifier, so a code
+///   from another attempt fails at the token exchange.
 pub fn parse_pasted_authorization(
     input: &str,
     expected_redirect_uri: &str,
@@ -122,7 +162,11 @@ pub fn parse_pasted_authorization(
     if looks_like_url(input) {
         return parse_authorization_response(input, expected_redirect_uri, expected_state);
     }
-    Ok(PastedAuth::Code(input.to_string()))
+    if has_minted_secret_syntax(input) {
+        Ok(PastedAuth::Code(input.to_string()))
+    } else {
+        Err(PasteError::NotACode)
+    }
 }
 
 /// Validate a full redirect URL — pasted, or rebuilt from a loopback
@@ -130,8 +174,10 @@ pub fn parse_pasted_authorization(
 ///
 /// The URL must match `expected_redirect_uri`'s scheme, host, port and path
 /// exactly, carry exactly one `state` equal to `expected_state`, and carry
-/// exactly one non-empty `code` or an OAuth `error` (with its optional
-/// `error_description`), not both.
+/// exactly one non-empty `code` or one non-empty OAuth `error` (with its
+/// optional `error_description`). A URL carrying both a `code` and an
+/// `error` parameter is rejected even when one of them is empty: which one
+/// is meant cannot be told apart.
 pub fn parse_authorization_response(
     url: &str,
     expected_redirect_uri: &str,
@@ -171,16 +217,14 @@ pub fn parse_authorization_response(
     if state.as_deref() != Some(expected_state) {
         return Err(PasteError::StateMismatch);
     }
-    let code = code.filter(|c| !c.is_empty());
-    let error = error.filter(|e| !e.is_empty());
     match (code, error) {
         (Some(_), Some(_)) => Err(PasteError::CodeAndError),
-        (Some(code), None) => Ok(PastedAuth::Code(code)),
-        (None, Some(error)) => Ok(PastedAuth::Denied {
+        (Some(code), None) if !code.is_empty() => Ok(PastedAuth::Code(code)),
+        (None, Some(error)) if !error.is_empty() => Ok(PastedAuth::Denied {
             error,
             description: description.filter(|d| !d.is_empty()),
         }),
-        (None, None) => Err(PasteError::MissingCode),
+        _ => Err(PasteError::MissingCode),
     }
 }
 

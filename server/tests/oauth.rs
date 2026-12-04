@@ -253,71 +253,8 @@ async fn full_auth_code_pkce_flow_happy_path() {
 }
 
 // ---------------------------------------------------------------------
-// No out-of-band redirect, no setup code in a URL
+// No setup code in a URL (redirect policy: `oauth_redirect_policy.rs`)
 // ---------------------------------------------------------------------
-
-const OOB_REDIRECT: &str = "urn:ietf:wg:oauth:2.0:oob";
-
-/// The out-of-band sentinel is not a redirect URI any client may use: a
-/// first-party client that cannot receive the redirect has the user paste
-/// it back, still against its loopback URI.
-#[tokio::test]
-async fn authorize_rejects_the_oob_redirect() {
-    let (_dir, state, app) = make_enforced_app().await;
-    let secret = seed_admin_with_key(&state, "oob-user").await;
-    let (_verifier, challenge) = localdb_core::auth::generate_pkce_pair();
-
-    let resp = get(app.clone(), &authorize_query("s", &challenge, OOB_REDIRECT)).await;
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body = body_string(resp.into_body()).await;
-    assert!(
-        !body.contains("<form"),
-        "an OOB authorize request must not get a consent form: {body}"
-    );
-
-    let resp = post_form(
-        app,
-        "/authorize",
-        &[
-            ("response_type", "code"),
-            ("client_id", CLIENT_ID),
-            ("redirect_uri", OOB_REDIRECT),
-            ("state", "s"),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
-            ("credential", &secret),
-        ],
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        resp.headers().get("location").is_none(),
-        "no code may be issued for an OOB redirect"
-    );
-    let body = body_string(resp.into_body()).await;
-    assert!(!body.contains("ldb_"), "no code may be rendered: {body}");
-}
-
-#[tokio::test]
-async fn register_rejects_the_oob_redirect() {
-    let (_dir, _state, app) = make_enforced_app().await;
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/register")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "redirect_uris": [OOB_REDIRECT] }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body = json_body(resp.into_body()).await;
-    assert_eq!(body["error"], "invalid_redirect_uri");
-}
 
 /// A setup code is only ever typed into the consent form. A `setup_code`
 /// query parameter is ignored: the rendered credential field stays empty

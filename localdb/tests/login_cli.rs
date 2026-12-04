@@ -8,10 +8,11 @@
 //! `resolve_login_base_url` only probes for one when `--url` is absent, and
 //! the flow contacts the daemon only once it has an authorization code.
 //! Piped stdin is never read as a paste source (only a terminal is), so a
-//! login under test waits on its loopback listener; these tests read what
-//! it prints and then stop it.
+//! login under test waits on its loopback listener: most tests here read
+//! what it prints and then stop it; one completes a real login against a
+//! spawned daemon through that listener.
 
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -177,5 +178,200 @@ fn login_fails_on_malformed_credentials_before_probing_for_a_daemon() {
     assert!(
         stderr.contains("credentials.json"),
         "the error should name the credentials file: {stderr}"
+    );
+}
+
+/// Spawn `localdb` with `args`, confined to `dir`, all three streams piped.
+fn spawn_piped(dir: &TempDir, args: &[&str]) -> std::process::Child {
+    std::process::Command::new(assert_cmd::cargo::cargo_bin("localdb"))
+        .env("LOCALDB_CONFIG", dir.path().join("config.yaml"))
+        .env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn localdb")
+}
+
+/// Forward `stream`'s lines to a channel from a background thread.
+fn line_feed(stream: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// One raw HTTP/1.1 request to `addr`; returns `(status, location, body)`.
+fn raw_http(addr: &str, request_head: &str, body: &str) -> (u16, Option<String>, String) {
+    let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+    stream
+        .write_all(
+            format!("{request_head}Host: {addr}\r\nConnection: close\r\n\r\n{body}").as_bytes(),
+        )
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let location = head.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(k, _)| k.eq_ignore_ascii_case("location"))
+            .map(|(_, v)| v.trim().to_string())
+    });
+    (status, location, body.to_string())
+}
+
+/// A real login with stdin piped and left open: the pipe is never read,
+/// and the browser's redirect on the loopback listener completes the login
+/// with no keystroke.
+///
+/// The pipe carries a valid-looking redirect URL for this very attempt —
+/// an OAuth denial with the right `state`. Read as a paste, it would end
+/// the login with exit 6; the login succeeding proves the result came from
+/// the callback.
+#[test]
+fn login_with_piped_stdin_completes_through_the_callback_alone() {
+    let dir = TempDir::new().unwrap();
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!(
+            "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      \
+             provider: fake\n      model: bge-small-en-v1.5\nserver:\n  auth: required\n  port: 0\n",
+            data_dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+
+    let mut serve = spawn_piped(&dir, &["--json", "serve"]);
+    let announced: serde_json::Value = {
+        let stdout = serve.stdout.take().unwrap();
+        serde_json::Deserializer::from_reader(BufReader::new(stdout))
+            .into_iter::<serde_json::Value>()
+            .next()
+            .expect("serve must announce itself")
+            .expect("the announcement is JSON")
+    };
+    let base_url = announced["url"].as_str().unwrap().to_string();
+    let daemon_addr = base_url.trim_start_matches("http://").to_string();
+    let setup_code = announced["setup_code"].as_str().unwrap().to_string();
+
+    let mut login = spawn_piped(
+        &dir,
+        &["login", "--url", &base_url, "--no-browser", "--json"],
+    );
+    let mut stdin = login.stdin.take().unwrap();
+    let stderr = line_feed(login.stderr.take().unwrap());
+    let mut collected = String::new();
+    let authorize_url = loop {
+        let line = stderr
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("no authorize URL was printed: {collected}"));
+        collected.push_str(&line);
+        collected.push('\n');
+        if line.contains("/authorize?") {
+            break url::Url::parse(line.trim()).unwrap();
+        }
+    };
+    let params: std::collections::HashMap<String, String> =
+        authorize_url.query_pairs().into_owned().collect();
+    let redirect_uri = &params["redirect_uri"];
+
+    stdin
+        .write_all(
+            format!(
+                "{redirect_uri}?error=access_denied&state={}\n",
+                params["state"]
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+
+    // The consent form, as the browser submits it with the setup code.
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(params.iter().filter(|(k, _)| k.as_str() != "credential"))
+        .append_pair("credential", &setup_code)
+        .finish();
+    let (status, location, body) = raw_http(
+        &daemon_addr,
+        &format!(
+            "POST /authorize HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n",
+            form.len()
+        ),
+        &form,
+    );
+    assert_eq!(status, 303, "consent must redirect: {body}");
+    let location = url::Url::parse(&location.expect("a redirect Location")).unwrap();
+    assert!(
+        location.as_str().starts_with(redirect_uri.as_str()),
+        "{location}"
+    );
+
+    // The browser follows the redirect to the loopback listener.
+    let listener_addr = format!(
+        "{}:{}",
+        location.host_str().unwrap(),
+        location.port().unwrap()
+    );
+    let target = format!("{}?{}", location.path(), location.query().unwrap());
+    let (status, _, body) = raw_http(&listener_addr, &format!("GET {target} HTTP/1.1\r\n"), "");
+    assert_eq!(status, 200, "the listener must accept the callback: {body}");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exit = loop {
+        if let Some(exit) = login.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "login must exit after the callback"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    while let Ok(line) = stderr.recv_timeout(Duration::from_millis(200)) {
+        collected.push_str(&line);
+        collected.push('\n');
+    }
+    let mut stdout = String::new();
+    login
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    drop(stdin);
+    serve.kill().ok();
+    serve.wait().ok();
+
+    assert_eq!(
+        exit.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {collected}"
+    );
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(result["role"], "admin", "{result}");
+    assert!(
+        collected.contains("Waiting for the browser"),
+        "piped stdin means no paste prompt: {collected}"
+    );
+    assert!(
+        !collected.contains("access_denied"),
+        "the piped denial must never have been read: {collected}"
     );
 }
