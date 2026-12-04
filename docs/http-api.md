@@ -87,7 +87,7 @@ incomplete, `localdb serve` prints a setup-code block to stdout right after the 
 daemon listening on http://127.0.0.1:7700
 
 One-time setup code: ldb_...
-Run: localdb login --url http://127.0.0.1:7700 --setup-code ldb_...
+Run: localdb login --url http://127.0.0.1:7700 and paste the setup code on the browser consent page.
 This code works once and changes on restart.
 ```
 
@@ -98,11 +98,13 @@ while setup is outstanding:
 { "status": "listening", "url": "http://127.0.0.1:7700", "setup_code": "ldb_..." }
 ```
 
-Paste it into the browser consent page (or use `localdb login --setup-code <code>`). Interrupted
-authorization can be retried with the same code and reuses the pending admin. The first
-authenticated protected request completes setup and disables the code. Restarting incomplete setup
-prints a replacement code; an established admin never reopens setup merely because credentials were
-lost. Existing `--direct-db` recovery remains available to operators.
+Run `localdb login --url <addr>`, which opens the consent page, and paste the code into its
+credential field. The code is never passed on a command line or in a URL. A GUI that launches its
+own daemon reads `setup_code` from `serve --json` and offers to copy it. Interrupted authorization
+can be retried with the same code and reuses the pending admin. The first authenticated protected
+request completes setup and disables the code. Restarting incomplete setup prints a replacement
+code; an established admin never reopens setup merely because credentials were lost. Existing
+`--direct-db` recovery remains available to operators.
 
 A `POST /v1/invites` response's `consent_url` points at `GET /join?invite=<token>`, a standalone
 page for a browser invitee with no OAuth client and no CLI — it ends in a show-once API key (`open`

@@ -42,7 +42,7 @@ fn bearer_secret_trims_whitespace() {
     assert_eq!(bearer_secret(&headers), Some("ldb_abc123"));
 }
 
-/// The OAuth consent page, the OOB success page, and the `/join` page all
+/// The OAuth consent page and the `/join` page both
 /// render attacker-controlled values into HTML; framing one in a hidden
 /// iframe must not be possible, so every response this middleware wraps
 /// carries both the modern and legacy clickjacking defenses alongside the

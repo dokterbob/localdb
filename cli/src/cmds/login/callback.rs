@@ -1,6 +1,5 @@
-//! The ephemeral loopback callback listener `localdb login` opens for the
-//! browser-driven OAuth2 authorization-code flow (`login.rs`'s
-//! `perform_login`).
+//! The ephemeral loopback callback listener the first-party login flow
+//! opens (`flow::perform_login`).
 //!
 //! A single deadline bounds the *whole* exchange, not just the initial
 //! `accept()`: anyone on the machine can connect to this loopback port
@@ -10,18 +9,21 @@
 //! gets its own short read deadline rather than a share of whatever time
 //! remains overall, so one connection that stays open and silent cannot
 //! hold up the accept loop while the real browser callback is still on its
-//! way. Anything that doesn't parse, times out on its own deadline, or
-//! doesn't carry the expected `state` is discarded and accepting continues;
-//! the first connection whose `state` matches wins, and everything else is
-//! dropped without affecting the outcome. Each read is also bounded in
+//! way. Each request target is validated exactly like a pasted redirect URL
+//! (`localdb_core::auth::parse_authorization_response`: same path, the
+//! expected `state`, exactly one `code` or an `error`). Anything that
+//! doesn't parse, times out on its own deadline, or fails that validation is
+//! discarded and accepting continues; the first valid callback wins, and
+//! everything else is dropped without affecting the outcome. Each read is also bounded in
 //! size (not just time): a connection that never sends a request
 //! terminator, or sends an oversized one, is dropped rather than buffered
 //! without limit. The number of connections handled at once is bounded too,
 //! so a flood of local connections can't grow the task set without limit.
 
-use std::collections::HashMap;
-
-use localdb_core::Error;
+use localdb_core::{
+    auth::{parse_authorization_response, PasteError, PastedAuth},
+    Error,
+};
 
 /// Upper bound on the request line (`GET /callback?... HTTP/1.1`): generous
 /// for any real authorization-code callback, which carries only a handful
@@ -53,19 +55,19 @@ const PER_CONNECTION_READ_TIMEOUT: std::time::Duration = std::time::Duration::fr
 const MAX_IN_FLIGHT_CONNECTIONS: usize = 16;
 
 /// Accept connections on `listener`, handling each concurrently with a
-/// short deadline of its own, until one carries a `state` parameter equal
-/// to `expected_state`, or the overall `deadline` elapses — whichever comes
-/// first. Returns the callback's `code` parameter (possibly empty; the
-/// caller rejects that). A connection whose request doesn't parse, is
-/// oversized, times out, or carries no (or the wrong) `state` is discarded
-/// and accepting continues with whatever time remains.
+/// short deadline of its own, until one carries a valid authorization
+/// response for `redirect_uri`/`expected_state`, or the overall `deadline`
+/// elapses — whichever comes first. Returns the callback's `code`. A
+/// connection whose request doesn't parse, is oversized, times out, or
+/// fails validation is discarded and accepting continues with whatever time
+/// remains.
 ///
-/// A callback that *does* match `expected_state` but carries an `error`
-/// parameter (the user denied consent, or the daemon rejected the request)
-/// is terminal: it is the real callback, so there is nothing to keep
-/// waiting for.
+/// A valid callback that carries an OAuth `error` (the user denied consent,
+/// or the daemon rejected the request) is terminal: it is the real
+/// callback, so there is nothing to keep waiting for.
 pub(super) async fn wait_for_callback(
     listener: tokio::net::TcpListener,
+    redirect_uri: &str,
     expected_state: &str,
     deadline: std::time::Duration,
 ) -> Result<String, Error> {
@@ -74,8 +76,7 @@ pub(super) async fn wait_for_callback(
         message: "timed out waiting for the browser to complete login".to_string(),
     };
 
-    let mut in_flight: tokio::task::JoinSet<Result<HashMap<String, String>, Error>> =
-        tokio::task::JoinSet::new();
+    let mut in_flight: tokio::task::JoinSet<Option<PastedAuth>> = tokio::task::JoinSet::new();
 
     loop {
         if tokio::time::Instant::now() >= deadline_at {
@@ -92,38 +93,31 @@ pub(super) async fn wait_for_callback(
                 };
                 let remaining = deadline_at.saturating_duration_since(tokio::time::Instant::now());
                 let per_connection_deadline = PER_CONNECTION_READ_TIMEOUT.min(remaining);
+                let redirect_uri = redirect_uri.to_string();
+                let expected_state = expected_state.to_string();
                 in_flight.spawn(async move {
-                    match tokio::time::timeout(
+                    let target = tokio::time::timeout(
                         per_connection_deadline,
-                        read_callback_request(&mut stream),
+                        read_request_target(&mut stream),
                     )
                     .await
-                    {
-                        Ok(result) => result,
-                        Err(_) => Err(Error::InvalidRequest {
-                            message: "callback connection did not send a complete request \
-                                      within its read deadline"
-                                .to_string(),
-                        }),
-                    }
+                    .ok()?
+                    .ok()?;
+                    let outcome = validate_target(&target, &redirect_uri, &expected_state);
+                    write_response(&mut stream, &outcome).await;
+                    outcome.ok()
                 });
             }
             joined = in_flight.join_next(), if !in_flight.is_empty() => {
-                let params = match joined {
-                    Some(Ok(Ok(params))) => params,
-                    // Malformed, oversized, too-slow, or panicked: not the
-                    // real callback — discard and keep listening.
-                    Some(Ok(Err(_))) | Some(Err(_)) | None => continue,
-                };
-                if params.get("state").map(String::as_str) != Some(expected_state) {
-                    continue;
+                match joined {
+                    Some(Ok(Some(PastedAuth::Code(code)))) => return Ok(code),
+                    Some(Ok(Some(denied @ PastedAuth::Denied { .. }))) => {
+                        return Err(Error::Unauthorized { message: denied.to_string() });
+                    }
+                    // Malformed, oversized, too-slow, invalid, or panicked:
+                    // not the real callback — discard and keep listening.
+                    _ => continue,
                 }
-                if let Some(err) = params.get("error") {
-                    return Err(Error::Unauthorized {
-                        message: format!("authorization failed: {err}"),
-                    });
-                }
-                return Ok(params.get("code").cloned().unwrap_or_default());
             }
             () = tokio::time::sleep_until(deadline_at) => {
                 return Err(timed_out());
@@ -132,17 +126,27 @@ pub(super) async fn wait_for_callback(
     }
 }
 
-/// Read one HTTP request off `stream` (request line + headers, body
-/// ignored — the callback carries everything in the query string), reply
-/// with a minimal "you can close this window" page, and return the parsed
-/// query parameters.
-async fn read_callback_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Result<HashMap<String, String>, Error> {
-    use tokio::io::{AsyncWriteExt, BufReader};
+/// Resolve a request target (`/callback?code=...&state=...`) against
+/// `redirect_uri` and validate it as an authorization response. A target
+/// that resolves to another host, port or path fails the redirect check.
+fn validate_target(
+    target: &str,
+    redirect_uri: &str,
+    expected_state: &str,
+) -> Result<PastedAuth, PasteError> {
+    let full = url::Url::parse(redirect_uri)
+        .and_then(|base| base.join(target))
+        .map_err(|_| PasteError::MalformedUrl)?;
+    parse_authorization_response(full.as_str(), redirect_uri, expected_state)
+}
 
-    let (read_half, mut write_half) = stream.split();
-    let mut reader = BufReader::new(read_half);
+/// Read one HTTP request's head off `stream` (request line + headers, body
+/// ignored — the callback carries everything in the query string) and
+/// return its request target.
+async fn read_request_target(stream: &mut tokio::net::TcpStream) -> Result<String, Error> {
+    use tokio::io::BufReader;
+
+    let mut reader = BufReader::new(stream);
 
     let request_line = read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES).await?;
 
@@ -162,22 +166,43 @@ async fn read_callback_request(
         }
     }
 
-    let path_and_query = request_line.split_whitespace().nth(1).unwrap_or("");
-    let query = path_and_query.split_once('?').map(|x| x.1).unwrap_or("");
-    let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
-        .into_owned()
-        .collect();
+    Ok(request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_string())
+}
 
-    let body = "<html><body>Login complete &mdash; you can close this window.</body></html>";
+/// Answer the browser with a minimal page matching the validation outcome.
+/// Best-effort: the outcome is decided by validation, not by whether this
+/// write succeeds.
+async fn write_response(
+    stream: &mut tokio::net::TcpStream,
+    outcome: &Result<PastedAuth, PasteError>,
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let (status, message) = match outcome {
+        Ok(PastedAuth::Code(_)) => (
+            "200 OK",
+            "Sign-in received &mdash; you can close this window and return to localdb.",
+        ),
+        Ok(PastedAuth::Denied { .. }) => (
+            "200 OK",
+            "Sign-in was not completed. Return to localdb for details.",
+        ),
+        Err(_) => (
+            "400 Bad Request",
+            "This is not the sign-in response localdb is waiting for.",
+        ),
+    };
+    let body = format!("<html><body>{message}</body></html>");
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
-        body
     );
-    let _ = write_half.write_all(response.as_bytes()).await;
-    let _ = write_half.shutdown().await;
-
-    Ok(params)
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
 }
 
 /// Read a single line (through the terminating `\n`, inclusive), bounded to

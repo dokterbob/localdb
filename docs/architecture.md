@@ -224,15 +224,16 @@ for the full decision matrix.
 
 **Bootstrap.** The first `localdb serve` with auth enforced and no admin yet mints a one-time setup
 code. Presentation is the CLI's job, not the daemon's: `localdb serve` prints it to stdout right
-after the `daemon listening on http://…` line, alongside the ready-to-run
-`localdb login --url http://<addr> --setup-code <code>`, and `serve --json` carries it as the
-`setup_code` field of the `listening` object. Paste the code into the browser consent page
-`/authorize` opens, or pass it via `localdb login --setup-code <code>`, to create the first admin
-account. A singleton `pending_bootstrap` record keeps interrupted onboarding recoverable until an
-issued admin credential authenticates a protected request. Retrying reuses the same admin; restart
-rotates the in-memory setup code. Established accounts do not reopen setup. Minting the code lives
-in the shared auth service, independent of terminal, browser, or future native UI presentation —
-only how it's shown is the CLI's choice.
+after the `daemon listening on http://…` line, with the next step (run
+`localdb login --url http://<addr>` and paste the code on the browser consent page), and
+`serve --json` carries it as the `setup_code` field of the `listening` object. Paste the code into
+the credential field of the consent page `/authorize` opens to create the first admin account. The
+code is only ever typed or pasted there — no CLI flag takes it and no URL carries it. A singleton
+`pending_bootstrap` record keeps interrupted onboarding recoverable until an issued admin credential
+authenticates a protected request. Retrying reuses the same admin; restart rotates the in-memory
+setup code. Established accounts do not reopen setup. Minting the code lives in the shared auth
+service, independent of terminal, browser, or future native UI presentation — only how it's shown is
+the CLI's choice.
 
 **Bearer tokens.** Opaque `ldb_`-prefixed secrets, shown once at issuance, stored only as a blake3
 hash. A login session mints an access token (1h) and a refresh token (30d) sharing one rotation
@@ -254,6 +255,18 @@ a compromised _admin_ session, review users, keys and invites as well. API keys
 **OAuth2 authorization-code + PKCE (S256)** is the flow behind `GET/POST /authorize` (an inline-HTML
 consent page) and `POST /token`. `POST /revoke` implements RFC 7009 (always `200`, even for an
 unknown token).
+
+**First-party login.** `localdb login` and native GUIs share one flow on the built-in `localdb-cli`
+client, which has no `oauth_clients` row and so is never counted or removed by limits on registered
+clients. The client binds a loopback listener, shows the authorize URL and opens the system browser,
+then takes the first valid result from either the browser's redirect to the listener or the user
+pasting the redirect URL (or the bare code). One pure validator in `core::auth`
+(`parse_pasted_authorization` / `parse_authorization_response`) checks both: a URL must match the
+loopback redirect exactly and carry the attempt's `state` and exactly one `code` or `error`; a bare
+code is accepted as-is, bound to the attempt by PKCE. A GUI offers a copy-link button and a "Paste
+redirect URL or code" field over the same validator. There is no out-of-band
+(`urn:ietf:wg:oauth:2.0:oob`) redirect. See
+[specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §3.1.
 
 **Zero-config MCP client onboarding (RFC 9728 + 8414 + 7591).** A stock MCP client (Claude Code and
 similar) pointed at `http://host:port/mcp` with no static header can onboard with no manual

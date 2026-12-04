@@ -415,13 +415,14 @@ fn user_and_key_subcommands_are_registered() {
 
 #[test]
 fn login_and_logout_subcommands_are_registered_with_expected_flags() {
+    use predicates::prelude::PredicateBooleanExt as _;
     cmd()
         .args(["login", "--help"])
         .assert()
         .success()
         .stdout(predicates::str::contains("--url"))
-        .stdout(predicates::str::contains("--setup-code"))
-        .stdout(predicates::str::contains("--no-browser"));
+        .stdout(predicates::str::contains("--no-browser"))
+        .stdout(predicates::str::contains("--setup-code").not());
     cmd()
         .args(["logout", "--help"])
         .assert()

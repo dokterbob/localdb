@@ -11,6 +11,7 @@
 //! enforce it).
 
 mod client;
+mod paste;
 mod principal;
 mod service;
 mod store;
@@ -21,9 +22,9 @@ pub use client::{
     registration_redirect_uris_within_bounds, validate_redirect_uri,
     validate_registration_redirect_uri, validate_registration_request, RegistrationError,
     LOCALDB_CLI_CLIENT_ID, MAX_REGISTRATION_CLIENT_NAME_LEN, MAX_REGISTRATION_REDIRECT_URIS,
-    MAX_REGISTRATION_REDIRECT_URI_LEN, OOB_REDIRECT_URI, SUPPORTED_GRANT_TYPES,
-    SUPPORTED_RESPONSE_TYPES,
+    MAX_REGISTRATION_REDIRECT_URI_LEN, SUPPORTED_GRANT_TYPES, SUPPORTED_RESPONSE_TYPES,
 };
+pub use paste::{parse_authorization_response, parse_pasted_authorization, PasteError, PastedAuth};
 pub use principal::{Principal, Role, SessionOrigin, StoreAccess};
 pub use service::{
     AuthService, IssuedAuthCode, IssuedInvite, IssuedToken, PollOutcome, RedeemOutcome,

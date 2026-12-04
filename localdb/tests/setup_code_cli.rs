@@ -285,7 +285,7 @@ fn serve_human_mode_prints_setup_code_block_with_next_step() {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(line) => {
                 collected.push_str(&line);
-                if collected.contains("--setup-code") {
+                if collected.contains("changes on restart") {
                     break;
                 }
             }
@@ -298,7 +298,16 @@ fn serve_human_mode_prints_setup_code_block_with_next_step() {
     child.wait().ok();
 
     assert!(
-        collected.contains("--setup-code"),
-        "human-mode serve must print a ready-to-run `localdb login --setup-code` command: {collected}"
+        collected.contains("One-time setup code: ldb_"),
+        "human-mode serve must print the setup code: {collected}"
+    );
+    assert!(
+        collected.contains("Run: localdb login --url http://")
+            && collected.contains("paste the setup code on the browser consent page"),
+        "human-mode serve must say how to use the code: {collected}"
+    );
+    assert!(
+        !collected.contains("--setup-code"),
+        "the setup code is never passed on a command line: {collected}"
     );
 }

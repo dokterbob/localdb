@@ -253,25 +253,35 @@ async fn full_auth_code_pkce_flow_happy_path() {
 }
 
 // ---------------------------------------------------------------------
-// `urn:ietf:wg:oauth:2.0:oob` (`localdb login --no-browser`)
+// No out-of-band redirect, no setup code in a URL
 // ---------------------------------------------------------------------
 
-/// The OOB success page must offer exactly one selectable `<code>` element —
-/// the issued authorization code — so a double-click-to-select habit never
-/// grabs the `localdb login --no-browser` command mention instead (U2).
+const OOB_REDIRECT: &str = "urn:ietf:wg:oauth:2.0:oob";
+
+/// The out-of-band sentinel is not a redirect URI any client may use: a
+/// first-party client that cannot receive the redirect has the user paste
+/// it back, still against its loopback URI.
 #[tokio::test]
-async fn oob_success_page_has_exactly_one_selectable_code() {
+async fn authorize_rejects_the_oob_redirect() {
     let (_dir, state, app) = make_enforced_app().await;
     let secret = seed_admin_with_key(&state, "oob-user").await;
-    let (verifier, challenge) = localdb_core::auth::generate_pkce_pair();
+    let (_verifier, challenge) = localdb_core::auth::generate_pkce_pair();
+
+    let resp = get(app.clone(), &authorize_query("s", &challenge, OOB_REDIRECT)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_string(resp.into_body()).await;
+    assert!(
+        !body.contains("<form"),
+        "an OOB authorize request must not get a consent form: {body}"
+    );
 
     let resp = post_form(
-        app.clone(),
+        app,
         "/authorize",
         &[
             ("response_type", "code"),
             ("client_id", CLIENT_ID),
-            ("redirect_uri", localdb_core::auth::OOB_REDIRECT_URI),
+            ("redirect_uri", OOB_REDIRECT),
             ("state", "s"),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
@@ -279,53 +289,66 @@ async fn oob_success_page_has_exactly_one_selectable_code() {
         ],
     )
     .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        resp.headers().get("location").is_none(),
+        "no code may be issued for an OOB redirect"
+    );
+    let body = body_string(resp.into_body()).await;
+    assert!(!body.contains("ldb_"), "no code may be rendered: {body}");
+}
+
+#[tokio::test]
+async fn register_rejects_the_oob_redirect() {
+    let (_dir, _state, app) = make_enforced_app().await;
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "redirect_uris": [OOB_REDIRECT] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(resp.into_body()).await;
+    assert_eq!(body["error"], "invalid_redirect_uri");
+}
+
+/// A setup code is only ever typed into the consent form. A `setup_code`
+/// query parameter is ignored: the rendered credential field stays empty
+/// and the value appears nowhere in the page.
+#[tokio::test]
+async fn authorize_ignores_a_setup_code_query_parameter() {
+    let (_dir, _state, app) = make_enforced_app().await;
+    let (_verifier, challenge) = localdb_core::auth::generate_pkce_pair();
+    let uri = format!(
+        "{}&setup_code=ldb_must_not_be_echoed",
+        authorize_query("s", &challenge, REDIRECT_URI)
+    );
+
+    let resp = get(app, &uri).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp.into_body()).await;
-
-    assert_eq!(
-        body.matches("<code").count(),
-        1,
-        "exactly one <code element must exist: {body}"
+    assert!(
+        body.contains(r#"name="credential""#),
+        "the consent form must still offer the credential field: {body}"
     );
-
-    let code_tag_start = body
-        .find("<code")
-        .expect("body must contain a <code element");
-    let code_tag_end = body[code_tag_start..]
-        .find('>')
-        .map(|i| code_tag_start + i)
-        .expect("<code tag must close");
-    assert_eq!(
-        &body[code_tag_start..=code_tag_end],
-        "<code id=\"authorization-code\">",
-        "the first (and only) <code must be the authorization code: {body}"
+    assert!(
+        !body.contains("ldb_must_not_be_echoed"),
+        "a setup code in the URL must never be rendered into the page: {body}"
     );
-
-    let code_text_start = code_tag_end + 1;
-    let code_text_end = body[code_text_start..]
-        .find("</code>")
-        .map(|i| code_text_start + i)
-        .expect("<code element must close");
-    let code = &body[code_text_start..code_text_end];
-
-    let token_resp = post_form(
-        app,
-        "/token",
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", localdb_core::auth::OOB_REDIRECT_URI),
-            ("client_id", CLIENT_ID),
-            ("code_verifier", &verifier),
-        ],
-    )
-    .await;
-    assert_eq!(token_resp.status(), StatusCode::OK);
-    let token_body = json_body(token_resp.into_body()).await;
-    assert!(token_body["access_token"]
-        .as_str()
-        .unwrap()
-        .starts_with("ldb_"));
+    let field_start = body.find(r#"name="credential""#).unwrap();
+    let field_end = field_start + body[field_start..].find('>').unwrap();
+    assert!(
+        !body[field_start..field_end].contains("value="),
+        "the credential field must carry no value: {}",
+        &body[field_start..field_end]
+    );
 }
 
 #[tokio::test]

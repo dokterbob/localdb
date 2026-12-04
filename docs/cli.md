@@ -441,28 +441,37 @@ Usage: localdb login [OPTIONS]
 
 Options:
       --url <URL>              Daemon base URL (default: auto-detected running daemon)
-      --setup-code <SETUP_CODE>
-                                Pre-fill the consent form's one-time setup code (bootstrap);
-                                the form still requires an explicit submit
-      --no-browser              Don't try to open a browser; print the URL and read a pasted
-                                 code from stdin instead
+      --no-browser             Don't open a browser automatically. The sign-in URL is always
+                               printed; open it anywhere, then paste the address the browser ends
+                               on (or the code) back here if it cannot reach this machine
       --invite <INVITE>         Redeem an invite token instead of an interactive login
       --name <NAME>             The requested user name for --invite (default: the OS login
                                  name)
 ```
 
-Without `--invite`, drives the browser OAuth2 authorization-code + PKCE flow: opens a browser at the
-daemon's `/authorize` consent page, receives the resulting code on a local loopback listener, and
-exchanges it for an access + refresh token pair at `/token`, caching both in `credentials.json`.
-`--no-browser` skips opening a browser and instead prints a URL to visit (and a paste prompt) to
-**stderr** and reads the resulting code back from stdin (useful over SSH/headless) — `--json`
-guarantees stdout carries nothing but the final JSON result, even in this interactive mode.
-`--invite` conflicts with both `--setup-code` and `--no-browser` (exit 2): it takes a wholly
-separate, browser-free path, so neither flag has anything to apply to.
+Without `--invite`, drives the OAuth2 authorization-code + PKCE flow: prints the daemon's
+`/authorize` sign-in URL to **stderr**, opens it in a browser, and starts a local loopback listener
+for the browser's redirect. Login completes from whichever valid result arrives first:
+
+- the browser's redirect reaching the listener (the usual case — nothing to type), or
+- a paste at the terminal prompt: when the browser runs on another machine (SSH, headless), its
+  redirect to `127.0.0.1` cannot load; copy the full address it ends on, or just the code, and paste
+  it. An invalid paste (a URL for another login attempt, a truncated URL) is explained and the
+  prompt repeats while the listener stays live.
+
+The resulting code is exchanged for an access + refresh token pair at `/token`, and both are cached
+in `credentials.json`. `--no-browser` only skips opening the browser; the URL is printed either way.
+The prompt reads only from a terminal: with stdin piped or redirected, login completes through the
+listener alone. `--json` guarantees stdout carries nothing but the final JSON result.
+
+On a fresh daemon, the one-time setup code `localdb serve` prints is pasted into the consent page's
+credential field — there is no flag for it, so it never lands in shell history or a URL
+(`--setup-code` is a usage error, exit 2). `--invite` conflicts with `--no-browser` (exit 2): it
+takes a wholly separate, browser-free path.
 
 Before either path starts, `login` checks that `credentials.json` can be loaded for a write: a
 missing file is fine (the first login creates it), but an unreadable or malformed one fails
-immediately with a message naming the file (exit 2), before the browser/OOB flow or the invite
+immediately with a message naming the file (exit 2), before the browser flow or the invite
 redemption begins. Without this check, a malformed file would only surface at the very end, after
 the flow had already consumed a one-time authorization code, a bootstrap setup code, or an invite's
 single use.
@@ -1822,12 +1831,13 @@ admin exists yet, a setup-code block follows the announce line:
 
 ```
 One-time setup code: ldb_...
-Run: localdb login --url http://127.0.0.1:7700 --setup-code ldb_...
+Run: localdb login --url http://127.0.0.1:7700 and paste the setup code on the browser consent page.
 This code works once and changes on restart.
 ```
 
 `--json` carries the same code as a `setup_code` field on the `listening` object, present only while
-setup is outstanding: `{"status":"listening","url":"http://127.0.0.1:7700","setup_code":"ldb_..."}`.
+setup is outstanding: `{"status":"listening","url":"http://127.0.0.1:7700","setup_code":"ldb_..."}`
+— a GUI that launches its own daemon reads it there and offers to copy it.
 
 Also creates a Unix socket at `<data_dir>/daemon.sock` that CLI commands use to detect the daemon.
 
