@@ -13,18 +13,11 @@
 //! lookup against the `oauth_clients` table, layered on top at
 //! `AuthService::is_known_client`/`validate_client_redirect_uri`.
 
-/// The built-in CLI client ID (`localdb login`), always recognized.
+/// The built-in first-party client ID, used by `localdb login` and by any
+/// native GUI that drives the same login flow. Always recognized, with no
+/// `oauth_clients` row behind it, so no limit on dynamically registered
+/// clients ever counts or removes it.
 pub const LOCALDB_CLI_CLIENT_ID: &str = "localdb-cli";
-
-/// The `urn:ietf:wg:oauth:2.0:oob` "out of band" redirect sentinel: the
-/// `localdb-cli` no-browser fallback (`localdb login --no-browser`) uses
-/// this instead of a loopback URL when it cannot host a callback listener
-/// story locally is preferred but a listener is unavailable, or the caller
-/// explicitly asked to skip opening a browser. `server/src/auth/oauth.rs`
-/// recognizes it specially: instead of a 302 redirect, the consent page
-/// renders the resulting code for the user to copy/paste, which
-/// `localdb login --no-browser` then reads back from stdin.
-pub const OOB_REDIRECT_URI: &str = "urn:ietf:wg:oauth:2.0:oob";
 
 /// Is `client_id` a client this server recognizes?
 ///
@@ -43,16 +36,18 @@ pub fn is_known_client(client_id: &str) -> bool {
 /// `http://127.0.0.1:<port>/<path>` or `http://localhost:<port>/<path>`
 /// (port required, any value; path optional, any value) is accepted — the
 /// CLI binds a fresh ephemeral port per login attempt, so the exact port
-/// can't be pre-registered. It also accepts the literal
-/// [`OOB_REDIRECT_URI`] sentinel for the no-browser fallback. Every other
-/// `client_id` is rejected here; a registered client (`POST /register`) is
+/// can't be pre-registered. Nothing else is accepted: there is no
+/// out-of-band (`urn:ietf:wg:oauth:2.0:oob`) redirect — a client that
+/// cannot receive the redirect has the user paste it back instead
+/// ([`super::parse_pasted_authorization`]). Every other `client_id` is
+/// rejected here; a registered client (`POST /register`) is
 /// validated separately, against its own stored `redirect_uris`, at
 /// `AuthService::validate_client_redirect_uri`.
 pub fn validate_redirect_uri(client_id: &str, redirect_uri: &str) -> bool {
     if client_id != LOCALDB_CLI_CLIENT_ID {
         return false;
     }
-    redirect_uri == OOB_REDIRECT_URI || is_loopback_redirect(redirect_uri)
+    is_loopback_redirect(redirect_uri)
 }
 
 /// Validate a redirect_uri presented at Dynamic Client Registration time

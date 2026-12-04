@@ -502,27 +502,20 @@ fn short_store_flag_after_subcommand() {
     }
 }
 
-/// `--invite` drives an entirely separate, browser-free redemption path
-/// (`cli::cmds::login::perform_invite_login`) — combining it with either
-/// `--setup-code` or `--no-browser` (both of which only make sense for the
-/// interactive OAuth flow) must be rejected at the clap level (exit 2),
-/// never silently ignored.
+/// The setup code is only ever entered on the browser consent page, never
+/// in argv: `--setup-code` is not a flag, so passing it is a usage error
+/// (exit 2).
 #[test]
-fn login_invite_conflicts_with_setup_code() {
-    let result = Cli::try_parse_from([
-        "localdb",
-        "login",
-        "--invite",
-        "ldb_token",
-        "--setup-code",
-        "ldb_setup",
-    ]);
-    assert!(
-        result.is_err(),
-        "--invite and --setup-code together must be rejected"
-    );
+fn login_setup_code_flag_does_not_exist() {
+    let error = Cli::try_parse_from(["localdb", "login", "--setup-code", "ldb_setup"])
+        .expect_err("--setup-code must be rejected");
+    assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
 }
 
+/// `--invite` drives an entirely separate, browser-free redemption path
+/// (`cli::cmds::login::perform_invite_login`) — combining it with
+/// `--no-browser`, which only makes sense for the interactive OAuth flow,
+/// must be rejected at the clap level (exit 2), never silently ignored.
 #[test]
 fn login_invite_conflicts_with_no_browser() {
     let result = Cli::try_parse_from(["localdb", "login", "--invite", "ldb_token", "--no-browser"]);

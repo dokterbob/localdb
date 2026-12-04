@@ -21,10 +21,10 @@ use localdb_core::{auth::mint_secret, Error};
 use crate::state::AppState;
 
 /// Shared inline CSS for every rendered auth-flow HTML page: the OAuth
-/// consent page, its OOB (`--no-browser`) success page, and the standalone
-/// `/join` page (plus their waiting/joined variants) — one page style so the
-/// small set of elements they use (forms, buttons, inline `<code>` secrets,
-/// store lists) looks consistent regardless of which page renders them.
+/// consent page and the standalone `/join` page (plus their waiting/joined
+/// variants) — one page style so the small set of elements they use (forms,
+/// buttons, inline `<code>` secrets, store lists) looks consistent
+/// regardless of which page renders them.
 const PAGE_STYLE: &str = r#"
 body { font-family: -apple-system, system-ui, sans-serif; max-width: 420px; margin: 48px auto; padding: 0 16px; color: #1a1a1a; }
 h1 { font-size: 1.25rem; }
@@ -34,7 +34,7 @@ button { margin-top: 20px; padding: 8px 20px; font-size: 1rem; }
 .error { color: #b00020; }
 .hint { color: #666; font-size: 0.85rem; }
 ul { padding-left: 20px; }
-code, #authorization-code { font-size: 1.05rem; user-select: all; background: #f0f0f0; padding: 4px 8px; display: inline-block; margin-top: 8px; word-break: break-all; }
+code { font-size: 1.05rem; user-select: all; background: #f0f0f0; padding: 4px 8px; display: inline-block; margin-top: 8px; word-break: break-all; }
 "#;
 
 /// Wrap `body` in the shared minimal (dependency-free, inline-CSS) HTML

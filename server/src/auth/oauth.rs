@@ -39,9 +39,6 @@ pub struct AuthorizeQuery {
     pub state: Option<String>,
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<String>,
-    /// Pre-fills the consent form's credential field (D3b bootstrap UX) —
-    /// the form still requires an explicit submit.
-    pub setup_code: Option<String>,
     /// An invite token (`/authorize?invite=<token>`, the URL `POST
     /// /v1/invites` hands back) — switches the rendered form to the invite
     /// -redemption variant (a "your name" field instead of a
@@ -219,6 +216,9 @@ pub(super) fn escape_html(s: &str) -> String {
 /// interpolated value is HTML-escaped. The hidden fields round-trip the
 /// full set of OAuth params the POST handler re-validates.
 ///
+/// The credential field never carries a value: a setup code or API key is
+/// only ever typed or pasted into it, so neither travels in a URL.
+///
 /// `invite_token`, when present (`/authorize?invite=<token>`), switches
 /// the credential field for an invite-redemption variant: a hidden `invite`
 /// field carrying the token plus a "your name" text input, rather than the
@@ -226,7 +226,6 @@ pub(super) fn escape_html(s: &str) -> String {
 /// here, there is nothing else to type.
 fn render_consent_page(
     params: &ValidParams,
-    credential_prefill: &str,
     invite_token: Option<&str>,
     error: Option<&str>,
 ) -> Html<String> {
@@ -248,14 +247,10 @@ fn render_consent_page(
 <p class="hint">You were invited to join this localdb instance. Choose a name to continue.</p>"#
             )
         }
-        None => {
-            let credential_prefill = escape_html(credential_prefill);
-            format!(
-                r#"<label>One-time setup code (first run) or existing API key
-<input type="password" name="credential" value="{credential_prefill}" autofocus></label>
+        None => r#"<label>One-time setup code (first run) or existing API key
+<input type="password" name="credential" autocomplete="off" autofocus></label>
 <p class="hint">New installs: paste the setup code printed by <code>localdb serve</code>. Otherwise, use an API key from <code>localdb key create</code>.</p>"#
-            )
-        }
+            .to_string(),
     };
 
     super::page_shell(
@@ -291,7 +286,7 @@ fn render_request_submitted_page(
     request_id: &str,
     request_secret: &str,
 ) -> Html<String> {
-    let page = render_consent_page(params, "", None, None).0;
+    let page = render_consent_page(params, None, None).0;
     let poll_url = escape_html(&format!("v1/invites/requests/{request_id}/poll"));
     let body = format!(
         "<body data-request-id=\"{}\" data-request-secret=\"{}\" data-poll-url=\"{}\" \
@@ -340,15 +335,14 @@ pub async fn get_authorize(
         Ok(p) => p,
         Err(e) => return oauth_error_page(e),
     };
-    let prefill = query.setup_code.unwrap_or_default();
-    render_consent_page(&params, &prefill, query.invite.as_deref(), None).into_response()
+    render_consent_page(&params, query.invite.as_deref(), None).into_response()
 }
 
 /// `POST /authorize` — validates the credential (setup code or API key),
 /// issues a single-use authorization code, and redirects to `redirect_uri`
-/// with `code` + the untouched `state` (or, for the `urn:ietf:wg:oauth:2.0:oob`
-/// no-browser sentinel, renders the code inline for copy/paste instead of
-/// redirecting — see `localdb_core::auth::OOB_REDIRECT_URI`).
+/// with `code` + the untouched `state`. Every redirect goes to a validated
+/// URI; a first-party client whose loopback listener the browser cannot
+/// reach has the user paste the redirect URL back instead.
 pub async fn post_authorize(
     State(state): State<AppState>,
     Form(form): Form<AuthorizeForm>,
@@ -379,15 +373,13 @@ pub async fn post_authorize(
 
     let credential = form.credential.unwrap_or_default();
     if credential.trim().is_empty() {
-        return render_consent_page(&params, "", None, Some("Enter a setup code or API key."))
+        return render_consent_page(&params, None, Some("Enter a setup code or API key."))
             .into_response();
     }
 
     let (user_id, origin) = match resolve_credential(&state, credential.trim()).await {
         Ok(resolved) => resolved,
-        Err(message) => {
-            return render_consent_page(&params, "", None, Some(&message)).into_response()
-        }
+        Err(message) => return render_consent_page(&params, None, Some(&message)).into_response(),
     };
 
     issue_code_and_continue(&state, &params, &user_id, origin).await
@@ -410,7 +402,7 @@ async fn handle_invite_authorize(
     requested_name: &str,
 ) -> Response {
     if requested_name.is_empty() {
-        return render_consent_page(params, "", Some(invite_token), Some("Enter your name."))
+        return render_consent_page(params, Some(invite_token), Some("Enter your name."))
             .into_response();
     }
     // `redeem_invite_for_authorize`, not the plain `redeem_invite` +
@@ -444,15 +436,15 @@ async fn handle_invite_authorize(
         Ok(AuthorizeInviteOutcome::UnknownClient) => {
             oauth_error_page(OAuthError::new("unauthorized_client", "unknown client_id"))
         }
-        Err(e) => render_consent_page(params, "", Some(invite_token), Some(&e.to_string()))
-            .into_response(),
+        Err(e) => {
+            render_consent_page(params, Some(invite_token), Some(&e.to_string())).into_response()
+        }
     }
 }
 
 /// Shared tail of `post_authorize`'s credential and invite branches: mint a
-/// single-use authorization code for `user_id` and either redirect to
-/// `redirect_uri` with it, or (the `--no-browser` oob sentinel) render it
-/// inline for copy/paste.
+/// single-use authorization code for `user_id` and redirect to
+/// `redirect_uri` with it.
 ///
 /// `minted_by_family` is the authorizing credential's own session ancestry
 /// (resolved by `resolve_credential`, or `None` for an invite redemption),
@@ -485,16 +477,8 @@ async fn issue_code_and_continue(
 
 /// Shared tail of `issue_code_and_continue` and the invite branch
 /// (`handle_invite_authorize`), once an authorization code already exists:
-/// redirect to `redirect_uri` with it, or (the `--no-browser` oob sentinel)
-/// render it inline for copy/paste.
+/// redirect to `redirect_uri` with it.
 fn continue_with_code(params: &ValidParams, issued: auth::IssuedAuthCode) -> Response {
-    if params.redirect_uri == auth::OOB_REDIRECT_URI {
-        // No listener to redirect to (`localdb login --no-browser`): render
-        // the code inline for the operator to copy and paste back into the
-        // CLI's stdin prompt, rather than a 302 with nowhere to land.
-        return render_oob_success_page(&issued.secret).into_response();
-    }
-
     let redirect_to = append_query(
         &params.redirect_uri,
         &[
@@ -503,21 +487,6 @@ fn continue_with_code(params: &ValidParams, issued: auth::IssuedAuthCode) -> Res
         ],
     );
     Redirect::to(&redirect_to).into_response()
-}
-
-/// The `localdb login --no-browser` success page: the code is displayed
-/// (escaped) for the operator to copy and paste back into the CLI's stdin
-/// prompt, since there is no listener to redirect to.
-fn render_oob_success_page(code: &str) -> Html<String> {
-    super::page_shell(
-        "localdb login code",
-        &format!(
-            r#"<h1>Authorization complete</h1>
-<p>Copy this code and paste it back into the terminal running <kbd>localdb login --no-browser</kbd>:</p>
-<p><code id="authorization-code">{}</code></p>"#,
-            escape_html(code)
-        ),
-    )
 }
 
 /// Resolve a presented consent-form credential to a user id and its session

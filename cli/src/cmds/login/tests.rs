@@ -11,7 +11,7 @@ use tempfile::TempDir;
 /// Build a real, in-process enforced daemon router on an ephemeral TCP
 /// port, returning its base URL and `AppState` (so tests can seed
 /// users/setup codes through the same live database the router serves).
-async fn spawn_test_daemon() -> (TempDir, AppState, String) {
+pub(super) async fn spawn_test_daemon() -> (TempDir, AppState, String) {
     let dir = TempDir::new().unwrap();
     let mut yaml_config = RawConfig {
         version: 1,
@@ -63,7 +63,7 @@ async fn spawn_test_daemon() -> (TempDir, AppState, String) {
     (dir, state, base_url)
 }
 
-fn ctx_for(dir: &TempDir) -> CliContext {
+pub(super) fn ctx_for(dir: &TempDir) -> CliContext {
     CliContext {
         config: Some(dir.path().join("config.yaml")),
         json: false,
@@ -81,7 +81,7 @@ fn ctx_for(dir: &TempDir) -> CliContext {
 /// response lands on our own ephemeral loopback listener exactly as a
 /// real browser's navigation would — no mocking of the OAuth flow
 /// itself, just of the "open a browser window" step.
-fn fake_browser_opener(credential: String) -> impl Fn(&str) -> bool {
+pub(super) fn fake_browser_opener(credential: String) -> impl Fn(&str) -> bool + Send + 'static {
     move |authorize_url: &str| {
         let authorize_url = authorize_url.to_string();
         let credential = credential.clone();
@@ -123,9 +123,9 @@ async fn perform_login_happy_path_persists_credentials() {
     let result = perform_login(
         &ctx,
         &base_url,
-        None,
         false,
         opener,
+        None,
         std::time::Duration::from_secs(10),
     )
     .await;
@@ -148,9 +148,9 @@ async fn perform_login_wrong_credential_fails() {
     let result = perform_login(
         &ctx,
         &base_url,
-        None,
         false,
         opener,
+        None,
         std::time::Duration::from_millis(500),
     )
     .await;
@@ -174,9 +174,9 @@ async fn logout_clears_cached_entry_and_revokes() {
     perform_login(
         &ctx,
         &base_url,
-        None,
         false,
         opener,
+        None,
         std::time::Duration::from_secs(45),
     )
     .await
@@ -216,9 +216,9 @@ async fn perform_login_fails_preflight_on_malformed_credentials_file_without_ope
     let result = perform_login(
         &ctx,
         &base_url,
-        None,
         false,
         opener,
+        None,
         std::time::Duration::from_millis(50),
     )
     .await;
@@ -324,9 +324,9 @@ async fn perform_login_with_a_missing_credentials_file_proceeds() {
     let result = perform_login(
         &ctx,
         &base_url,
-        None,
         false,
         opener,
+        None,
         std::time::Duration::from_secs(10),
     )
     .await;
@@ -335,27 +335,6 @@ async fn perform_login_with_a_missing_credentials_file_proceeds() {
         "a missing credentials file must not block login: {:?}",
         result.err()
     );
-}
-
-#[tokio::test]
-async fn no_browser_setup_code_bootstrap_via_stdin_paste_placeholder() {
-    // The oob (`--no-browser`) path reads the pasted code from stdin,
-    // which isn't practical to drive in an automated unit test without
-    // reassigning process stdin. The listener-based flow above already
-    // exercises the full HTTP round trip (authorize -> token exchange
-    // -> credentials.json); this test instead exercises the oob URL
-    // construction directly, which is the part specific to
-    // `--no-browser` and doesn't require stdin.
-    let url = build_authorize_url(
-        "http://127.0.0.1:7700",
-        localdb_core::auth::OOB_REDIRECT_URI,
-        "state1",
-        "challenge1",
-        Some("ldb_setup"),
-    );
-    assert!(url.contains("redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob"));
-    assert!(url.contains("setup_code=ldb_setup"));
-    assert!(url.contains("state=state1"));
 }
 
 // -----------------------------------------------------------------
@@ -700,7 +679,7 @@ async fn poll_until_decided_sends_the_secret_in_the_json_body_not_the_url() {
     );
     assert!(
         !uri.contains("ldb_topsecret"),
-        "the secret must never appear in the URI: {uri}"
+        "the secret must never appear in the URI"
     );
     assert!(
         uri.contains("req%20id"),
@@ -946,9 +925,9 @@ async fn login_bearer_is_used_for_identity_not_an_unrelated_env_api_key() {
     let bearer = perform_login(
         &ctx,
         &base_url,
-        None,
         false,
         opener,
+        None,
         std::time::Duration::from_secs(10),
     )
     .await
@@ -961,38 +940,6 @@ async fn login_bearer_is_used_for_identity_not_an_unrelated_env_api_key() {
         "identity must reflect the bearer login just obtained, not ctx.api_key"
     );
     assert_eq!(result.role.as_deref(), Some("admin"));
-}
-
-// -----------------------------------------------------------------
-// `/token` error classification (5xx must not report as Unauthorized)
-// -----------------------------------------------------------------
-
-#[test]
-fn classify_token_error_5xx_is_not_unauthorized() {
-    for status in [500, 502, 503] {
-        let error = classify_token_error(
-            reqwest::StatusCode::from_u16(status).unwrap(),
-            "boom".to_string(),
-        );
-        assert!(
-            !matches!(error, Error::Unauthorized { .. }),
-            "a {status} /token response must not classify as Unauthorized: {error:?}"
-        );
-    }
-}
-
-#[test]
-fn classify_token_error_4xx_oauth_errors_are_unauthorized() {
-    for status in [400, 401] {
-        let error = classify_token_error(
-            reqwest::StatusCode::from_u16(status).unwrap(),
-            "invalid_grant".to_string(),
-        );
-        assert!(
-            matches!(error, Error::Unauthorized { .. }),
-            "a {status} /token response must classify as Unauthorized: {error:?}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -1024,4 +971,182 @@ async fn failed_logout_keeps_cache_for_retry() {
     server.abort();
     assert!(revoke_and_remove(&path, &base).await.is_err());
     assert!(crate::credentials::lookup_entry(&path, &base).is_some());
+}
+
+// -----------------------------------------------------------------
+// Paste: the redirect URL or bare code typed back into the prompt
+// -----------------------------------------------------------------
+
+/// A fake "browser" that submits the consent form but does not follow the
+/// redirect — as when the loopback listener is unreachable from where the
+/// browser runs. The resulting redirect URL (`Location`), or just its code
+/// when `bare_code`, is sent as pasted lines, after any `junk` lines.
+fn browser_that_cannot_reach_the_listener(
+    credential: String,
+    junk: Vec<String>,
+    bare_code: bool,
+    paste_tx: tokio::sync::mpsc::UnboundedSender<String>,
+) -> impl Fn(&str) -> bool + Send + 'static {
+    move |authorize_url: &str| {
+        let authorize_url = authorize_url.to_string();
+        let credential = credential.clone();
+        let junk = junk.clone();
+        let paste_tx = paste_tx.clone();
+        tokio::spawn(async move {
+            let parsed = reqwest::Url::parse(&authorize_url).unwrap();
+            let mut pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+            pairs.push(("credential".to_string(), credential));
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let base = format!(
+                "{}://{}:{}",
+                parsed.scheme(),
+                parsed.host_str().unwrap(),
+                parsed.port().unwrap()
+            );
+            let resp = client
+                .post(format!("{base}/authorize"))
+                .form(&pairs)
+                .send()
+                .await
+                .unwrap();
+            let location = resp.headers()["location"].to_str().unwrap().to_string();
+            for line in junk {
+                paste_tx.send(line).unwrap();
+            }
+            let pasted = if bare_code {
+                let url = reqwest::Url::parse(&location).unwrap();
+                let code = url
+                    .query_pairs()
+                    .find(|(k, _)| k == "code")
+                    .unwrap()
+                    .1
+                    .into_owned();
+                format!("  {code}  \n")
+            } else {
+                format!("{location}\n")
+            };
+            paste_tx.send(pasted).unwrap();
+        });
+        true
+    }
+}
+
+async fn assert_paste_login_succeeds(bare_code: bool, junk: Vec<String>) {
+    let (dir, state, base_url) = spawn_test_daemon().await;
+    let user = state
+        .auth()
+        .create_user("paster", Role::Admin)
+        .await
+        .unwrap();
+    let api_key = state.auth().issue_api_key(&user.id).await.unwrap().secret;
+    let ctx = ctx_for(&dir);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let opener = browser_that_cannot_reach_the_listener(api_key, junk, bare_code, tx);
+    let bearer = perform_login(
+        &ctx,
+        &base_url,
+        false,
+        opener,
+        Some(rx),
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .expect("a pasted redirect must complete the login");
+
+    let result = build_login_result(&ctx, &base_url, &bearer).await;
+    assert_eq!(result.name.as_deref(), Some("paster"));
+    let credentials_file = crate::credentials::credentials_path(&dir.path().join("config.yaml"));
+    let entry = crate::credentials::lookup_entry(&credentials_file, &base_url)
+        .expect("credentials.json must have an entry after a pasted login");
+    assert_eq!(entry.access_token.as_deref(), Some(bearer.as_str()));
+}
+
+#[tokio::test]
+async fn perform_login_completes_from_a_pasted_redirect_url() {
+    assert_paste_login_succeeds(false, vec![]).await;
+}
+
+#[tokio::test]
+async fn perform_login_completes_from_a_pasted_bare_code() {
+    assert_paste_login_succeeds(true, vec![]).await;
+}
+
+/// Invalid pastes are reported and the wait continues; the first valid
+/// paste still completes the login.
+#[tokio::test]
+async fn perform_login_survives_invalid_pastes_before_a_valid_one() {
+    assert_paste_login_succeeds(
+        false,
+        vec![
+            "\n".to_string(),
+            "/callback?code=not-a-url\n".to_string(),
+            "http://127.0.0.1:1/callback?code=x&state=y\n".to_string(),
+        ],
+    )
+    .await;
+}
+
+/// With a paste source open but silent, the browser's callback alone
+/// completes the login — no keystroke needed.
+#[tokio::test]
+async fn perform_login_callback_wins_while_the_paste_source_stays_open() {
+    let (dir, state, base_url) = spawn_test_daemon().await;
+    let user = state
+        .auth()
+        .create_user("clicker", Role::Admin)
+        .await
+        .unwrap();
+    let api_key = state.auth().issue_api_key(&user.id).await.unwrap().secret;
+    let ctx = ctx_for(&dir);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tx.send("not a valid paste?code=\n".to_string()).unwrap();
+    let result = perform_login(
+        &ctx,
+        &base_url,
+        false,
+        fake_browser_opener(api_key),
+        Some(rx),
+        std::time::Duration::from_secs(30),
+    )
+    .await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    drop(tx);
+}
+
+/// `--no-browser` never calls the opener; the listener still waits out its
+/// deadline for a callback or a paste.
+#[tokio::test]
+async fn perform_login_no_browser_never_calls_the_opener() {
+    let (dir, _state, base_url) = spawn_test_daemon().await;
+    let ctx = ctx_for(&dir);
+
+    let opener_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let opener_called_clone = opener_called.clone();
+    let opener = move |_: &str| {
+        opener_called_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        true
+    };
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = perform_login(
+        &ctx,
+        &base_url,
+        true,
+        opener,
+        Some(rx),
+        std::time::Duration::from_millis(200),
+    )
+    .await;
+    assert!(
+        !opener_called.load(std::sync::atomic::Ordering::SeqCst),
+        "--no-browser must never open a browser"
+    );
+    assert!(
+        result.is_err(),
+        "with no callback and nothing pasted, login waits out its deadline"
+    );
 }

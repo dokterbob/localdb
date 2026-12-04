@@ -409,8 +409,7 @@ async fn validate_authorize_params_rejects_registered_client_mismatched_redirect
 }
 
 /// The shared page shell (see `server::auth::page_shell`) must carry a
-/// viewport meta tag so the consent page (and the OOB success page, which
-/// shares it) render usably on a phone screen.
+/// viewport meta tag so the consent page renders usably on a phone screen.
 #[test]
 fn consent_page_has_a_viewport_meta_tag() {
     let params = ValidParams {
@@ -419,15 +418,7 @@ fn consent_page_has_a_viewport_meta_tag() {
         state: "xyz".to_string(),
         code_challenge: "c".to_string(),
     };
-    let html = render_consent_page(&params, "", None, None).0;
-    assert!(
-        html.contains(r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#)
-    );
-}
-
-#[test]
-fn oob_success_page_has_a_viewport_meta_tag() {
-    let html = render_oob_success_page("abc123").0;
+    let html = render_consent_page(&params, None, None).0;
     assert!(
         html.contains(r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#)
     );
@@ -441,7 +432,7 @@ fn consent_page_escapes_hostile_state_and_client_id() {
         state: "\"><script>alert(2)</script>".to_string(),
         code_challenge: "c".to_string(),
     };
-    let html = render_consent_page(&params, "", None, None).0;
+    let html = render_consent_page(&params, None, None).0;
     assert!(
         !html.contains("<script>"),
         "raw script tag must never appear: {html}"

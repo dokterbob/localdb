@@ -584,8 +584,12 @@ impl<S: AuthStore> AuthService<S> {
     /// exception; a registered client gets **exact match only** against its
     /// own stored `redirect_uris` — no loopback exception, since a registered
     /// client's redirect is a fixed, pre-declared value (specs/05-surfaces.md
-    /// §3.1). An unknown `client_id` returns `Ok(false)`, matching
-    /// `is_known_client`'s "unknown" case rather than an error.
+    /// §3.1). A stored redirect must also still pass the registration policy
+    /// (`client::validate_registration_redirect_uri`): a row persisted under
+    /// an older, looser policy (the out-of-band `urn:ietf:wg:oauth:2.0:oob`
+    /// sentinel, say) authorizes nothing. An unknown `client_id` returns
+    /// `Ok(false)`, matching `is_known_client`'s "unknown" case rather than an
+    /// error.
     pub async fn validate_client_redirect_uri(
         &self,
         client_id: &str,
@@ -595,7 +599,8 @@ impl<S: AuthStore> AuthService<S> {
             return Ok(client::validate_redirect_uri(client_id, redirect_uri));
         }
         match self.store.find_oauth_client(client_id).await? {
-            Some(row) => Ok(row.redirect_uris.iter().any(|u| u == redirect_uri)),
+            Some(row) => Ok(row.redirect_uris.iter().any(|u| u == redirect_uri)
+                && client::validate_registration_redirect_uri(redirect_uri)),
             None => Ok(false),
         }
     }
@@ -693,8 +698,11 @@ impl<S: AuthStore> AuthService<S> {
     ///
     /// Checks, in order: the code is known, unconsumed, unexpired, and that
     /// `client_id` + `redirect_uri` exactly match what was bound at issue
-    /// time, then verifies `code_verifier` against the stored S256
-    /// challenge. On success the code is atomically marked consumed
+    /// time, that the redirect still passes the client's redirect policy
+    /// ([`Self::validate_client_redirect_uri`] — a code persisted under an
+    /// older, looser policy, such as one bound to the out-of-band sentinel,
+    /// is not redeemable), then verifies `code_verifier` against the stored
+    /// S256 challenge. On success the code is atomically marked consumed
     /// (`AuthStore::consume_auth_code` is a single "consume iff unconsumed"
     /// UPDATE, so a concurrent second redemption attempt always loses the
     /// race and fails here even if it passed every earlier check) and the
@@ -744,6 +752,14 @@ impl<S: AuthStore> AuthService<S> {
         if row.redirect_uri != redirect_uri {
             return Err(Error::Unauthorized {
                 message: "redirect_uri does not match the authorization code".to_string(),
+            });
+        }
+        if !self
+            .validate_client_redirect_uri(&row.client_id, &row.redirect_uri)
+            .await?
+        {
+            return Err(Error::Unauthorized {
+                message: "the authorization code's redirect_uri is not allowed".to_string(),
             });
         }
         if !verify_pkce_s256(code_verifier, &row.code_challenge) {

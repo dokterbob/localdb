@@ -1,5 +1,7 @@
 use super::*;
 
+const OOB_REDIRECT: &str = "urn:ietf:wg:oauth:2.0:oob";
+
 #[test]
 fn known_client_is_localdb_cli_only() {
     assert!(is_known_client(LOCALDB_CLI_CLIENT_ID));
@@ -43,12 +45,11 @@ fn any_port_is_accepted() {
     ));
 }
 
+/// There is no out-of-band redirect: a client that cannot receive the
+/// redirect has the user paste it back, still against a loopback URI.
 #[test]
-fn oob_sentinel_is_valid_for_localdb_cli() {
-    assert!(validate_redirect_uri(
-        LOCALDB_CLI_CLIENT_ID,
-        OOB_REDIRECT_URI
-    ));
+fn oob_sentinel_is_rejected_for_localdb_cli() {
+    assert!(!validate_redirect_uri(LOCALDB_CLI_CLIENT_ID, OOB_REDIRECT));
 }
 
 #[test]
@@ -144,9 +145,7 @@ fn registration_rejects_empty_https_host() {
 
 #[test]
 fn registration_rejects_oob_sentinel() {
-    // The OOB sentinel is a localdb-cli-only fallback, not a valid
-    // registration redirect for a general public client.
-    assert!(!validate_registration_redirect_uri(OOB_REDIRECT_URI));
+    assert!(!validate_registration_redirect_uri(OOB_REDIRECT));
 }
 
 // -----------------------------------------------------------------

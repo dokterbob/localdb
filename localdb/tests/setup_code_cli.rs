@@ -125,7 +125,8 @@ fn complete_setup_with_code(addr: &str, setup_code: &str) {
     );
     assert_eq!(
         authorize.status, 303,
-        "the setup code must authorize successfully: {authorize:?}"
+        "the setup code must authorize successfully (status {})",
+        authorize.status
     );
     let location = authorize
         .headers
@@ -154,7 +155,8 @@ fn complete_setup_with_code(addr: &str, setup_code: &str) {
     );
     assert_eq!(
         token.status, 200,
-        "the issued authorization code must exchange for a token: {token:?}"
+        "the issued authorization code must exchange for a token (status {})",
+        token.status
     );
     let token_body: serde_json::Value = serde_json::from_str(&token.body).unwrap();
     assert!(
@@ -162,7 +164,7 @@ fn complete_setup_with_code(addr: &str, setup_code: &str) {
             .as_str()
             .unwrap()
             .starts_with("ldb_"),
-        "token response must carry an ldb_-prefixed access token: {token_body}"
+        "token response must carry an ldb_-prefixed access token"
     );
 }
 
@@ -285,7 +287,7 @@ fn serve_human_mode_prints_setup_code_block_with_next_step() {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(line) => {
                 collected.push_str(&line);
-                if collected.contains("--setup-code") {
+                if collected.contains("changes on restart") {
                     break;
                 }
             }
@@ -298,7 +300,16 @@ fn serve_human_mode_prints_setup_code_block_with_next_step() {
     child.wait().ok();
 
     assert!(
-        collected.contains("--setup-code"),
-        "human-mode serve must print a ready-to-run `localdb login --setup-code` command: {collected}"
+        collected.contains("One-time setup code: ldb_"),
+        "human-mode serve must print the setup code: {collected}"
+    );
+    assert!(
+        collected.contains("Run: localdb login --url http://")
+            && collected.contains("paste the setup code on the browser consent page"),
+        "human-mode serve must say how to use the code: {collected}"
+    );
+    assert!(
+        !collected.contains("--setup-code"),
+        "the setup code is never passed on a command line: {collected}"
     );
 }

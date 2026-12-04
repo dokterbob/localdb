@@ -1,17 +1,17 @@
 //! `localdb login` / `logout` (specs/05-surfaces.md §2, §3.1).
 //!
-//! `login` drives the OAuth2 authorization-code + PKCE flow
-//! (`localdb_core::auth::generate_pkce_pair`/`OOB_REDIRECT_URI`) against a
-//! running daemon's `/authorize` + `/token` routes and caches the resulting
-//! access/refresh token pair in `credentials.json`
+//! `login` drives the first-party OAuth2 authorization-code + PKCE flow
+//! (`flow`) against a running daemon's `/authorize` + `/token` routes and
+//! caches the resulting access/refresh token pair in `credentials.json`
 //! (`crate::credentials::write_entry`). `logout` revokes the cached tokens
 //! (`/revoke`, best-effort) and clears the cached entry.
 //!
 //! No domain logic lives here (specs/01-architecture.md §1) — this module
 //! is thin HTTP-client orchestration: PKCE/state generation is
-//! `core::auth::generate_pkce_pair`, the auth-code state machine and
-//! redirect-uri policy are `server`/`core::auth`, this just drives the HTTP
-//! round trips a browser would.
+//! `core::auth::generate_pkce_pair`, validating a pasted or received
+//! authorization response is `core::auth::parse_pasted_authorization`, the
+//! auth-code state machine and redirect-uri policy are `server`/`core::auth`;
+//! this just drives the HTTP round trips a browser would.
 
 use localdb_core::{
     config::loader::{load_config, LoadOptions},
@@ -29,40 +29,38 @@ use crate::{
 };
 
 mod callback;
+mod flow;
 
-const CLIENT_ID: &str = "localdb-cli";
+use flow::perform_login;
 
-/// `localdb login [--url <base>] [--setup-code <code>] [--no-browser]
-/// [--invite <token>] [--name <name>]`
+const CLIENT_ID: &str = localdb_core::auth::LOCALDB_CLI_CLIENT_ID;
+
+/// `localdb login [--url <base>] [--no-browser] [--invite <token>]
+/// [--name <name>]`
 ///
 /// `--invite` takes an entirely different, browser-free path
 /// (`perform_invite_login`) — see its doc comment for why direct redemption
 /// is primary over forwarding to the `/authorize?invite=` consent page.
-#[allow(clippy::too_many_arguments)]
 pub fn run_login(
     ctx: &CliContext,
     url: Option<&str>,
-    setup_code: Option<&str>,
     no_browser: bool,
     invite: Option<&str>,
     name: Option<&str>,
 ) {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    rt.block_on(run_login_async(
-        ctx, url, setup_code, no_browser, invite, name,
-    ));
+    rt.block_on(run_login_async(ctx, url, no_browser, invite, name));
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_login_async(
     ctx: &CliContext,
     url: Option<&str>,
-    setup_code: Option<&str>,
     no_browser: bool,
     invite: Option<&str>,
     name: Option<&str>,
 ) {
-    // Run the credentials-file preflight before resolving the base URL:
+    // Run the credentials-file preflight (the file, if present, is readable
+    // and parses) before resolving the base URL:
     // `resolve_login_base_url` can itself fail (`Error::DaemonUnreachable`
     // when no `--url` was given and no daemon is reachable) or have a side
     // effect (cleaning up stale discovery files), and a malformed
@@ -92,14 +90,12 @@ pub(crate) async fn run_login_async(
         return;
     }
 
-    let opener = |u: &str| webbrowser::open(u).is_ok();
-
     match perform_login(
         ctx,
         &base_url,
-        setup_code,
-        no_browser,
-        opener,
+        no_browser || !flow::browser_auto_open_allowed(),
+        flow::open_system_browser,
+        flow::terminal_paste_lines(),
         std::time::Duration::from_secs(300),
     )
     .await
@@ -226,16 +222,18 @@ async fn fetch_identity(base_url: &str, bearer: &str) -> Result<(String, String)
     Ok((name, role))
 }
 
-/// Resolve `credentials.json`'s path for `ctx` and confirm it can be
-/// loaded for a write: a missing file is fine (the first write creates
-/// it), but an unreadable or malformed one fails here, before either login
-/// flow (browser/OOB or `--invite`) starts. Both flows have an irreversible
-/// side effect ahead of their final write — the browser/OOB flow consumes a
-/// single-use authorization code (and, for the first admin, a one-time
-/// bootstrap setup code), the invite flow consumes an invite's one-time
-/// use — so finding out the file is unusable only at that final write burns
-/// a credential that can never be un-consumed. The returned error never
-/// quotes the file's contents (see `credentials::describe_parse_error`).
+/// Resolve `credentials.json`'s path for `ctx` and check that the file, if
+/// present, is readable and parses: a missing file is fine (the first write
+/// creates it), but an unreadable or malformed one fails here, before
+/// either login flow (browser or `--invite`) starts. Both flows have an
+/// irreversible side effect ahead of their final write — the browser flow
+/// consumes a single-use authorization code (and, for the first admin, a
+/// one-time bootstrap setup code), the invite flow consumes an invite's
+/// one-time use — so finding out the file is malformed only at that final
+/// write burns a credential that can never be un-consumed. Nothing here
+/// checks that the file or its directory is writable, so the final write
+/// can still fail. The returned error never quotes the file's contents (see
+/// `credentials::describe_parse_error`).
 fn credentials_file_ready(ctx: &CliContext) -> Result<std::path::PathBuf, Error> {
     let config_file = resolved_config_file(ctx).ok_or_else(|| Error::InvalidConfig {
         message: "cannot resolve the config file path to write credentials.json".to_string(),
@@ -712,208 +710,6 @@ async fn resolve_login_base_url(ctx: &CliContext, url: Option<&str>) -> String {
     match probe_daemon(&config_loader.paths.data_dir, ctx.daemon_url.as_deref()) {
         DaemonState::Running { base_url } => base_url,
         DaemonState::NotRunning => exit_err(&Error::DaemonUnreachable, ctx.json),
-    }
-}
-
-/// Drive the authorization-code + PKCE flow end to end, returning the
-/// access token it just obtained (and persisted) so the caller can use
-/// that exact bearer for an immediate follow-up request, such as the
-/// identity lookup in `report_login_success`, instead of re-resolving a
-/// bearer from `ctx`/`credentials.json`, which could pick a different
-/// credential (e.g. an `LOCALDB_API_KEY` left in the environment).
-/// `open_browser` is injected so tests can substitute a fake "browser" (an
-/// HTTP client that submits the consent form) instead of actually
-/// launching one; production code passes `|u| webbrowser::open(u).is_ok()`.
-/// `callback_timeout` bounds how long we wait for the loopback callback
-/// (production: 5 minutes for a human to click through; tests use a much
-/// shorter bound so a never-arriving callback — e.g. a rejected credential
-/// — fails fast instead of stalling the suite).
-async fn perform_login(
-    ctx: &CliContext,
-    base_url: &str,
-    setup_code: Option<&str>,
-    no_browser: bool,
-    open_browser: impl Fn(&str) -> bool,
-    callback_timeout: std::time::Duration,
-) -> Result<String, Error> {
-    let credentials_file = credentials_file_ready(ctx)?;
-
-    let (verifier, challenge) = localdb_core::auth::generate_pkce_pair();
-    let (csrf_state, _) = localdb_core::auth::generate_pkce_pair();
-
-    let (redirect_uri, code) = if no_browser {
-        let redirect_uri = localdb_core::auth::OOB_REDIRECT_URI.to_string();
-        let authorize_url =
-            build_authorize_url(base_url, &redirect_uri, &csrf_state, &challenge, setup_code);
-        // Instructions and the paste prompt go to stderr, never stdout:
-        // `--json` guarantees stdout is pure JSON, and these apply
-        // regardless of `--json` since they are not part of the result.
-        eprintln!(
-            "Open this URL in a browser to authorize `localdb login`:\n\n  {authorize_url}\n"
-        );
-        eprint!("Paste the code shown after authorizing: ");
-        let _ = std::io::Write::flush(&mut std::io::stderr());
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .map_err(|e| Error::Internal {
-                message: format!("failed to read the pasted code from stdin: {e}"),
-                correlation_id: "login_stdin".to_string(),
-            })?;
-        (redirect_uri, line.trim().to_string())
-    } else {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| Error::Internal {
-                message: format!("cannot bind a local callback listener: {e}"),
-                correlation_id: "login_listener_bind".to_string(),
-            })?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| Error::Internal {
-                message: format!("cannot read the local callback listener's address: {e}"),
-                correlation_id: "login_listener_addr".to_string(),
-            })?
-            .port();
-        let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-        let authorize_url =
-            build_authorize_url(base_url, &redirect_uri, &csrf_state, &challenge, setup_code);
-
-        if !open_browser(&authorize_url) {
-            eprintln!(
-                "Could not open a browser automatically. On a remote or headless session, \
-                 re-run with --no-browser. Otherwise open this URL on this machine:\n\n  \
-                 {authorize_url}\n"
-            );
-        }
-
-        // `callback::wait_for_callback` enforces the `state` match itself —
-        // it only ever returns once a callback carrying exactly
-        // `csrf_state` arrives (or the deadline passes), so there is
-        // nothing left for this function to re-check.
-        let code = callback::wait_for_callback(listener, &csrf_state, callback_timeout).await?;
-        (redirect_uri, code)
-    };
-
-    if code.is_empty() {
-        return Err(Error::InvalidRequest {
-            message: "no authorization code was received".to_string(),
-        });
-    }
-
-    let (access_token, refresh_token, expires_in) =
-        exchange_code_for_tokens(base_url, &code, &redirect_uri, &verifier).await?;
-
-    let entry = CredentialEntry {
-        secret: None,
-        access_token: Some(access_token.clone()),
-        refresh_token,
-        access_expires_at: Some(localdb_core::auth::rfc3339_from_now(expires_in)),
-    };
-    write_credential(&credentials_file, base_url, entry)
-        .await
-        .map_err(|e| Error::Internal {
-            message: format!("failed to write credentials.json: {e}"),
-            correlation_id: "login_persist_write".to_string(),
-        })?;
-
-    Ok(access_token)
-}
-
-fn build_authorize_url(
-    base_url: &str,
-    redirect_uri: &str,
-    state: &str,
-    challenge: &str,
-    setup_code: Option<&str>,
-) -> String {
-    let mut pairs = vec![
-        ("response_type", "code"),
-        ("client_id", CLIENT_ID),
-        ("redirect_uri", redirect_uri),
-        ("state", state),
-        ("code_challenge", challenge),
-        ("code_challenge_method", "S256"),
-    ];
-    if let Some(sc) = setup_code {
-        pairs.push(("setup_code", sc));
-    }
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(pairs)
-        .finish();
-    format!("{base_url}/authorize?{query}")
-}
-
-async fn exchange_code_for_tokens(
-    base_url: &str,
-    code: &str,
-    redirect_uri: &str,
-    verifier: &str,
-) -> Result<(String, Option<String>, i64), Error> {
-    let client = build_http_client(std::time::Duration::from_secs(30))?;
-    let resp = client
-        .post(format!("{base_url}/token"))
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("client_id", CLIENT_ID),
-            ("code_verifier", verifier),
-        ])
-        .send()
-        .await
-        .map_err(|_| Error::DaemonUnreachable)?;
-
-    let status = resp.status();
-    let json: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
-    if !status.is_success() {
-        let msg = json
-            .get("error_description")
-            .and_then(|v| v.as_str())
-            .or_else(|| json.get("error").and_then(|v| v.as_str()))
-            .unwrap_or("token exchange failed")
-            .to_string();
-        return Err(classify_token_error(status, msg));
-    }
-
-    let access_token = json
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::Internal {
-            message: "token response is missing access_token".to_string(),
-            correlation_id: "login_token_response".to_string(),
-        })?
-        .to_string();
-    let refresh_token = json
-        .get("refresh_token")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let expires_in = json
-        .get("expires_in")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(3600);
-
-    Ok((access_token, refresh_token, expires_in))
-}
-
-/// Classify an unsuccessful `/token` response by HTTP status, rather than
-/// collapsing every failure into `Unauthorized`: a `5xx` means the daemon
-/// itself broke while handling the exchange — the caller's credentials were
-/// never actually judged — so it is reported as an internal failure, not a
-/// rejected login. Every other status (RFC 6749's `/token` errors —
-/// `invalid_grant`, `invalid_client`, etc. — are all `4xx`) is a genuine
-/// authentication failure.
-fn classify_token_error(status: reqwest::StatusCode, message: String) -> Error {
-    if status.is_server_error() {
-        Error::Internal {
-            message: format!(
-                "daemon's /token endpoint returned {}: {message}",
-                status.as_u16()
-            ),
-            correlation_id: "login_token_server_error".to_string(),
-        }
-    } else {
-        Error::Unauthorized { message }
     }
 }
 
