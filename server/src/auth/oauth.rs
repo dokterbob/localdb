@@ -22,7 +22,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use localdb_core::auth::{self, RedeemOutcome};
+use localdb_core::auth::{self, AuthorizeInviteOutcome};
 use localdb_core::Error as CoreError;
 
 use crate::state::AppState;
@@ -66,6 +66,14 @@ pub struct AuthorizeForm {
     pub invite: Option<String>,
     /// The requester's chosen user name, required alongside `invite`.
     pub requested_name: Option<String>,
+    /// Set by the hidden form a closed-invite waiting page submits from its
+    /// "Continue sign-in" button (`render_request_submitted_page`). It changes
+    /// nothing but how a client that is gone is reported, whether it was
+    /// unknown from the start or evicted partway through the request: the
+    /// requester already holds a saved API key, so `post_authorize` answers
+    /// with [`render_expired_client_page`] rather than an OAuth error (see
+    /// `authorize_error_page`).
+    pub invite_continue: Option<String>,
 }
 
 /// The subset of `/authorize` params needed once validated: known-good
@@ -273,14 +281,21 @@ fn render_consent_page(
     )
 }
 
-/// The browser uses the same collection endpoint as CLI login, then resumes
-/// the original authorization with the new credential (no second invite
-/// redemption). `data-poll-url` is a relative path, built from this route's
-/// own prefix rather than parsed out of it client-side, so it keeps working
-/// behind any path prefix the daemon is mounted under. `data-on-approve`
-/// tells the shared script in `invite_wait.html` to resume this OAuth form
-/// on approval, rather than display the collected key the way the
-/// standalone join page's own waiting page does (`super::join`).
+/// The browser uses the same collection endpoint as CLI login, then lets the
+/// user resume the original authorization with the new credential (no
+/// second invite redemption). `data-poll-url` is a relative path, built from
+/// this route's own prefix rather than parsed out of it client-side, so it
+/// keeps working behind any path prefix the daemon is mounted under.
+///
+/// `data-on-approve="submit"` tells the shared script in `invite_wait.html`
+/// to show the collected key once, as the standalone join page's waiting
+/// page does (`super::join`), and to put it into this page's hidden
+/// authorization form, which only the user's own "Continue sign-in" click
+/// submits — never the script. Approval can take hours, long enough for the
+/// requesting app's sign-in (its loopback listener, its PKCE verifier, or
+/// its dynamically registered client) to be gone, so the key is shown before
+/// anything that can fail. The form carries an `invite_continue` marker so
+/// that a client removed meanwhile gets [`render_expired_client_page`].
 fn render_request_submitted_page(
     params: &ValidParams,
     request_id: &str,
@@ -297,9 +312,36 @@ fn render_request_submitted_page(
     );
     Html(
         page.replace("<body>", &body)
-            .replace("<form method=", "<form hidden method=")
+            .replace(
+                "<form method=",
+                "<form hidden id=\"authorize-form\" method=",
+            )
+            .replace(
+                "</form>",
+                "<input type=\"hidden\" name=\"invite_continue\" value=\"1\">\n</form>",
+            )
             .replace("</body>", include_str!("invite_wait.html")),
     )
+}
+
+/// What a "Continue sign-in" submission from a closed-invite waiting page
+/// gets when its client is no longer registered (evicted under the
+/// registration cap, or pruned as unused while approval was pending). The
+/// requester already saved the approved key, so this tells them how to use
+/// it rather than showing a bare `unauthorized_client`. It never redirects:
+/// the submitted `redirect_uri` belongs to no known client and is unvalidated.
+fn render_expired_client_page() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        super::page_shell(
+            "Sign-in expired",
+            r#"<h1>Your app's sign-in expired</h1>
+<p>Your app's sign-in expired or was removed before it could finish.</p>
+<p>Start sign-in again in your app, and paste the API key you saved on the consent page it opens.</p>
+<p class="hint">Your access is approved: the saved key is all you need, and no administrator has to approve it again.</p>"#,
+        ),
+    )
+        .into_response()
 }
 
 fn oauth_error_page(err: OAuthError) -> Response {
@@ -347,6 +389,7 @@ pub async fn post_authorize(
     State(state): State<AppState>,
     Form(form): Form<AuthorizeForm>,
 ) -> Response {
+    let invite_continue = is_invite_continue(&form);
     let params = match validate_authorize_params(
         state.auth(),
         form.response_type.as_deref(),
@@ -359,7 +402,15 @@ pub async fn post_authorize(
     .await
     {
         Ok(p) => p,
-        Err(e) => return oauth_error_page(e),
+        Err(e) => {
+            return authorize_error_page(
+                state.auth(),
+                form.client_id.as_deref(),
+                invite_continue,
+                e,
+            )
+            .await
+        }
     };
 
     // An invite token takes an entirely different path — it identifies
@@ -382,7 +433,48 @@ pub async fn post_authorize(
         Err(message) => return render_consent_page(&params, None, Some(&message)).into_response(),
     };
 
-    issue_code_and_continue(&state, &params, &user_id, origin).await
+    match issue_code_and_continue(state.auth(), &params, &user_id, origin).await {
+        Ok(response) => response,
+        Err(e) => {
+            authorize_error_page(state.auth(), Some(&params.client_id), invite_continue, e).await
+        }
+    }
+}
+
+/// The page a failed `POST /authorize` answers with. A "Continue sign-in"
+/// submission (`invite_continue`) whose client is gone gets
+/// [`render_expired_client_page`] instead of `err`: the client was unknown
+/// at the first lookup (`unauthorized_client`), or a concurrent
+/// registration evicted it after that lookup, so redirect validation or the
+/// authorization-code insert failed — a second lookup tells those apart
+/// from a failure for a client that still exists, which keeps `err`, as
+/// does every unmarked submission. A lookup that itself fails keeps `err`.
+async fn authorize_error_page<S: localdb_core::auth::AuthStore>(
+    auth: &localdb_core::auth::AuthService<S>,
+    client_id: Option<&str>,
+    invite_continue: bool,
+    err: OAuthError,
+) -> Response {
+    if !invite_continue {
+        return oauth_error_page(err);
+    }
+    let gone = err.code == "unauthorized_client"
+        || match client_id.filter(|id| !id.is_empty()) {
+            Some(id) => matches!(auth.is_known_client(id).await, Ok(false)),
+            None => false,
+        };
+    if gone {
+        return render_expired_client_page();
+    }
+    oauth_error_page(err)
+}
+
+/// Whether `form` was submitted by a closed-invite waiting page's "Continue
+/// sign-in" button (see `AuthorizeForm::invite_continue`).
+fn is_invite_continue(form: &AuthorizeForm) -> bool {
+    form.invite_continue
+        .as_deref()
+        .is_some_and(|v| !v.is_empty())
 }
 
 /// Handle a consent-page submission that carries an invite token rather
@@ -405,41 +497,58 @@ async fn handle_invite_authorize(
         return render_consent_page(params, Some(invite_token), Some("Enter your name."))
             .into_response();
     }
+    // `redeem_invite_for_authorize`, not the plain `redeem_invite` +
+    // `issue_code_and_continue` pair `resolve_credential`'s branch uses: an
+    // `open`-mode redemption's mint and its first authorization code must
+    // commit as one transaction, or a registration that evicts
+    // `params.client_id` between this call starting and the code insert
+    // could burn the invite's use and create a user for an authorization
+    // that can never complete. See `AuthService::
+    // redeem_invite_for_authorize`'s doc comment.
     match state
         .auth()
-        .redeem_invite(invite_token, requested_name)
+        .redeem_invite_for_authorize(
+            invite_token,
+            requested_name,
+            &params.client_id,
+            &params.redirect_uri,
+            &params.code_challenge,
+        )
         .await
     {
-        Ok(RedeemOutcome::Open { user, .. }) => {
-            // An invite mints a fresh, untainted user — no session ancestry.
-            issue_code_and_continue(state, params, &user.id, None).await
-        }
-        Ok(RedeemOutcome::Closed {
+        Ok(AuthorizeInviteOutcome::Issued { issued, .. }) => continue_with_code(params, *issued),
+        Ok(AuthorizeInviteOutcome::Closed {
             request_id,
             request_secret,
         }) => render_request_submitted_page(params, &request_id, &request_secret).into_response(),
+        // `client_id` vanished between `validate_authorize_params`'s check
+        // and this commit — the same error an unknown client gets there,
+        // not the consent-form inline error the other failures below use:
+        // this isn't something retrying with a different name fixes.
+        Ok(AuthorizeInviteOutcome::UnknownClient) => {
+            oauth_error_page(OAuthError::new("unauthorized_client", "unknown client_id"))
+        }
         Err(e) => {
             render_consent_page(params, Some(invite_token), Some(&e.to_string())).into_response()
         }
     }
 }
 
-/// Shared tail of `post_authorize`'s credential and invite branches: mint a
-/// single-use authorization code for `user_id` and redirect to
-/// `redirect_uri` with it.
+/// Tail of `post_authorize`'s credential branch: mint a single-use
+/// authorization code for `user_id` and redirect to `redirect_uri` with it.
+/// A failed insert comes back as `Err` so `post_authorize` can report it
+/// through `authorize_error_page`.
 ///
 /// `minted_by_family` is the authorizing credential's own session ancestry
-/// (resolved by `resolve_credential`, or `None` for an invite redemption),
-/// carried onto the code so the session it ultimately mints
+/// (resolved by `resolve_credential`), carried onto the code so the session it ultimately mints
 /// (`issue_token_pair`) inherits it too.
-async fn issue_code_and_continue(
-    state: &AppState,
+async fn issue_code_and_continue<S: localdb_core::auth::AuthStore>(
+    auth: &localdb_core::auth::AuthService<S>,
     params: &ValidParams,
     user_id: &str,
     minted_by_family: Option<String>,
-) -> Response {
-    let issued = match state
-        .auth()
+) -> Result<Response, OAuthError> {
+    let issued = auth
         .issue_auth_code(
             &params.client_id,
             user_id,
@@ -448,13 +557,14 @@ async fn issue_code_and_continue(
             minted_by_family,
         )
         .await
-    {
-        Ok(issued) => issued,
-        Err(e) => {
-            return oauth_error_page(OAuthError::new("server_error", e.to_string()));
-        }
-    };
+        .map_err(|e| OAuthError::new("server_error", e.to_string()))?;
+    Ok(continue_with_code(params, issued))
+}
 
+/// Shared tail of `issue_code_and_continue` and the invite branch
+/// (`handle_invite_authorize`), once an authorization code already exists:
+/// redirect to `redirect_uri` with it.
+fn continue_with_code(params: &ValidParams, issued: auth::IssuedAuthCode) -> Response {
     let redirect_to = append_query(
         &params.redirect_uri,
         &[

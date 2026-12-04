@@ -834,7 +834,7 @@ async fn consent_page_closed_invite_shows_request_submitted_page() {
     let html = body_string(resp.into_body()).await;
     assert!(html.contains("Waiting for an administrator"));
     assert!(html.contains("data-request-secret="));
-    assert!(html.contains("form.submit()"));
+    assert!(html.contains(r#"form="authorize-form""#));
     assert!(html.contains(r#"data-on-approve="submit""#));
     assert!(html.contains("data-poll-url="));
     let poll_url = html

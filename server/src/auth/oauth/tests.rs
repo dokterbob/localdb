@@ -1,6 +1,15 @@
 use super::*;
-use localdb_core::auth::{AuthService, FakeAuthStore};
+use localdb_core::auth::{AuthService, FakeAuthStore, RegistrationPolicy};
 use std::sync::Arc;
+
+/// A permissive policy for tests that aren't exercising the registration
+/// cap/TTL behavior themselves.
+fn test_registration_policy() -> RegistrationPolicy {
+    RegistrationPolicy::Limited {
+        max_dynamic_clients: 1000,
+        unused_client_ttl_secs: 86400,
+    }
+}
 
 /// A fresh in-memory `AuthService` — recognizes the built-in
 /// `localdb-cli` client purely (no DB row needed) plus whatever
@@ -350,6 +359,7 @@ async fn validate_authorize_params_accepts_registered_client_exact_redirect() {
             None,
             None,
             None,
+            &test_registration_policy(),
         )
         .await
         .unwrap();
@@ -377,6 +387,7 @@ async fn validate_authorize_params_rejects_registered_client_mismatched_redirect
             None,
             None,
             None,
+            &test_registration_policy(),
         )
         .await
         .unwrap();
@@ -437,4 +448,148 @@ fn append_query_preserves_existing_query_string() {
     assert!(out.contains("foo=bar"));
     assert!(out.contains("code=abc"));
     assert!(out.contains("state=xyz"));
+}
+
+// -----------------------------------------------------------------
+// A "Continue sign-in" submission whose client a concurrent
+// registration evicts after the first lookup gets the expired-client
+// page, whichever later step fails. `FakeAuthStore::
+// evict_oauth_client_after_finds` removes the client at a chosen
+// lookup; each test then runs the step that would fail and hands its
+// real error to `authorize_error_page`, as `post_authorize` does.
+// -----------------------------------------------------------------
+
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const REGISTERED_REDIRECT: &str = "https://app.example.com/cb";
+
+async fn register_test_client(auth: &AuthService<FakeAuthStore>) -> String {
+    auth.register_client(
+        vec![REGISTERED_REDIRECT.to_string()],
+        None,
+        None,
+        None,
+        None,
+        &test_registration_policy(),
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn validate_for(
+    auth: &AuthService<FakeAuthStore>,
+    client_id: &str,
+    redirect_uri: &str,
+) -> Result<ValidParams, OAuthError> {
+    validate_authorize_params(
+        auth,
+        Some("code"),
+        Some(client_id),
+        Some(redirect_uri),
+        Some("xyz"),
+        Some(CHALLENGE),
+        Some("S256"),
+    )
+    .await
+}
+
+async fn response_body_text(resp: Response) -> String {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// The response is the expired-client page, never a redirect.
+async fn assert_expired_client_page(resp: Response) {
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(resp.headers().get("location").is_none());
+    let html = response_body_text(resp).await;
+    assert!(html.contains("Your app's sign-in expired"), "{html}");
+}
+
+/// The response is the ordinary OAuth error page for `code`.
+async fn assert_oauth_error_page(resp: Response, code: &str) {
+    let html = response_body_text(resp).await;
+    assert!(html.contains("Authorization error"), "{html}");
+    assert!(html.contains(&format!("<code>{code}</code>")), "{html}");
+}
+
+#[tokio::test]
+async fn continued_sign_in_evicted_before_redirect_validation_gets_the_expired_page() {
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 1).await;
+
+    let err = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_request");
+
+    assert_expired_client_page(authorize_error_page(&auth, Some(&client_id), true, err).await)
+        .await;
+}
+
+#[tokio::test]
+async fn continued_sign_in_evicted_before_code_issuance_gets_the_expired_page() {
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 2).await;
+
+    let params = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap();
+    let Err(err) = issue_code_and_continue(&auth, &params, "user-1", None).await else {
+        panic!("issuing a code for an evicted client must fail");
+    };
+    assert_eq!(err.code, "server_error");
+
+    assert_expired_client_page(authorize_error_page(&auth, Some(&client_id), true, err).await)
+        .await;
+}
+
+#[tokio::test]
+async fn an_unmarked_submission_keeps_the_error_when_its_client_is_evicted() {
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 1).await;
+    let err = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap_err();
+    assert_oauth_error_page(
+        authorize_error_page(&auth, Some(&client_id), false, err).await,
+        "invalid_request",
+    )
+    .await;
+
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 2).await;
+    let params = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap();
+    let Err(err) = issue_code_and_continue(&auth, &params, "user-1", None).await else {
+        panic!("issuing a code for an evicted client must fail");
+    };
+    assert_oauth_error_page(
+        authorize_error_page(&auth, Some(&client_id), false, err).await,
+        "server_error",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_continued_sign_in_whose_client_still_exists_keeps_the_error() {
+    let auth = fake_auth();
+    let client_id = register_test_client(&auth).await;
+    let err = validate_for(&auth, &client_id, "https://app.example.com/other")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_request");
+
+    assert_oauth_error_page(
+        authorize_error_page(&auth, Some(&client_id), true, err).await,
+        "invalid_request",
+    )
+    .await;
 }
