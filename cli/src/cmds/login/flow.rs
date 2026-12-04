@@ -133,7 +133,8 @@ fn in_terminal_foreground() -> bool {
 /// other Unix systems only in a graphical session (see
 /// [`graphical_session`]): without one no graphical browser can start, and
 /// `xdg-open` could only fail or start a text-mode browser, which cannot
-/// reach this terminal (see `xdg_open_command`) and so could not be used.
+/// reach this terminal through inherited standard streams or `/dev/tty`
+/// (see `xdg_open_command`) and so could not be used.
 pub(super) fn browser_auto_open_allowed() -> bool {
     if !cfg!(unix) || cfg!(target_os = "macos") {
         return true;
