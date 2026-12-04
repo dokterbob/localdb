@@ -121,7 +121,11 @@ async fn authorize_rejects_the_oob_redirect() {
         "no code may be issued for an OOB redirect"
     );
     let body = body_string(resp.into_body()).await;
-    assert!(!body.contains("ldb_"), "no code may be rendered: {body}");
+    assert!(
+        !body.contains("ldb_"),
+        "no code may be rendered (body len {})",
+        body.len()
+    );
 }
 
 #[tokio::test]
@@ -252,5 +256,8 @@ async fn token_rejects_a_stored_oob_authorization_code() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let body = json_body(resp.into_body()).await;
     assert_eq!(body["error"], "invalid_grant");
-    assert!(body.get("access_token").is_none(), "{body}");
+    assert!(
+        body.get("access_token").is_none(),
+        "an error response must carry no access token"
+    );
 }

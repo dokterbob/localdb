@@ -151,9 +151,13 @@ fn pkce_rejects_invalid_verifier_even_with_matching_digest() {
 
 #[test]
 fn every_minted_secret_has_the_minted_syntax() {
-    for _ in 0..256 {
+    for i in 0..256 {
         let secret = mint_secret().secret;
-        assert!(has_minted_secret_syntax(&secret), "{secret}");
+        assert!(
+            has_minted_secret_syntax(&secret),
+            "minted secret #{i} (len {})",
+            secret.len()
+        );
     }
     // The all-zero and all-one bodies are the extremes of the encoding.
     assert!(has_minted_secret_syntax(&format!(
@@ -170,7 +174,7 @@ fn every_minted_secret_has_the_minted_syntax() {
 fn near_misses_do_not_have_the_minted_syntax() {
     let secret = mint_secret().secret;
     let body = &secret[TOKEN_PREFIX.len()..];
-    for candidate in [
+    for (i, candidate) in [
         String::new(),
         TOKEN_PREFIX.to_string(),
         // truncated, or one character too many
@@ -186,7 +190,14 @@ fn near_misses_do_not_have_the_minted_syntax() {
         format!("{TOKEN_PREFIX}{}B", &body[..MINTED_SECRET_BODY_LEN - 1]),
         // a truncated redirect URL
         "/callback?state=abc".to_string(),
-    ] {
-        assert!(!has_minted_secret_syntax(&candidate), "{candidate:?}");
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            !has_minted_secret_syntax(candidate),
+            "near-miss case {i} (len {})",
+            candidate.len()
+        );
     }
 }

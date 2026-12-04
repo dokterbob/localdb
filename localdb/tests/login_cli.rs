@@ -146,11 +146,11 @@ fn login_prints_the_sign_in_url_to_stderr_and_nothing_to_stdout() {
     assert!(
         pairs["redirect_uri"].starts_with("http://127.0.0.1:")
             && pairs["redirect_uri"].ends_with("/callback"),
-        "the redirect must be the loopback listener, never an out-of-band sentinel: {url}"
+        "the redirect must be the loopback listener, never an out-of-band sentinel"
     );
     assert!(
         !pairs.contains_key("setup_code"),
-        "the setup code never travels in a URL: {url}"
+        "the setup code never travels in a URL"
     );
 }
 
@@ -359,11 +359,16 @@ fn login_with_piped_stdin_completes_through_the_callback_alone() {
         ),
         &form,
     );
-    assert_eq!(status, 303, "consent must redirect: {body}");
+    assert_eq!(
+        status,
+        303,
+        "consent must redirect (body len {})",
+        body.len()
+    );
     let location = url::Url::parse(&location.expect("a redirect Location")).unwrap();
     assert!(
         location.as_str().starts_with(redirect_uri.as_str()),
-        "{location}"
+        "the consent redirect must target the loopback listener"
     );
 
     // The browser follows the redirect to the loopback listener.
@@ -374,7 +379,12 @@ fn login_with_piped_stdin_completes_through_the_callback_alone() {
     );
     let target = format!("{}?{}", location.path(), location.query().unwrap());
     let (status, _, body) = raw_http(&listener_addr, &format!("GET {target} HTTP/1.1\r\n"), "");
-    assert_eq!(status, 200, "the listener must accept the callback: {body}");
+    assert_eq!(
+        status,
+        200,
+        "the listener must accept the callback (body len {})",
+        body.len()
+    );
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let exit = loop {

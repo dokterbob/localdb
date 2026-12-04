@@ -894,7 +894,10 @@ fn the_authorize_url_carries_no_setup_code_and_a_loopback_redirect() {
     assert_eq!(pairs["state"], "state1");
     assert_eq!(pairs["code_challenge"], "challenge1");
     assert_eq!(pairs["code_challenge_method"], "S256");
-    assert!(!pairs.contains_key("setup_code"), "{url}");
+    assert!(
+        !pairs.contains_key("setup_code"),
+        "the setup code must not travel in the authorize URL"
+    );
 }
 
 // -----------------------------------------------------------------

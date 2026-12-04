@@ -620,8 +620,7 @@ async fn only_the_first_valid_callback_is_published() {
         assert!(received.at >= before && received.at <= answered_at.unwrap());
         assert!(
             matches!(received.auth, PastedAuth::Code(ref c) if c == "first"),
-            "{:?}",
-            received.auth
+            "the first callback must publish the first code"
         );
         assert!(
             matches!(

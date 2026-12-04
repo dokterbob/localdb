@@ -678,7 +678,7 @@ async fn poll_until_decided_sends_the_secret_in_the_json_body_not_the_url() {
     );
     assert!(
         !uri.contains("ldb_topsecret"),
-        "the secret must never appear in the URI: {uri}"
+        "the secret must never appear in the URI"
     );
     assert!(
         uri.contains("req%20id"),

@@ -219,7 +219,7 @@ fn a_bare_code_is_trimmed_and_accepted_without_a_state_check() {
 #[test]
 fn bare_input_without_the_code_syntax_is_rejected() {
     let code = crate::auth::mint_secret().secret;
-    for input in [
+    for (i, input) in [
         "/callback?state=expected-state".to_string(),
         "/callback".to_string(),
         "127.0.0.1:53124/callb".to_string(),
@@ -229,8 +229,16 @@ fn bare_input_without_the_code_syntax_is_rejected() {
         format!("{code}x"),
         format!("\"{code}\""),
         "a code with spaces".to_string(),
-    ] {
-        assert_eq!(parse(&input), Err(PasteError::NotACode), "{input:?}");
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            parse(input),
+            Err(PasteError::NotACode),
+            "case {i} (len {})",
+            input.len()
+        );
     }
 }
 
