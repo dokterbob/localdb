@@ -362,10 +362,25 @@ async fn perform_invite_login(
 }
 
 /// Upper bound on how long a single `Retry-After`-driven wait may stretch
-/// this poll loop, regardless of what value the header carries — a
-/// hostile or merely broken daemon must not be able to stall `login`
-/// indefinitely with one absurd value (e.g. `Retry-After: 315360000`).
+/// a login (the invite poll loop, or a rate-limited `/token` exchange),
+/// regardless of what value the header carries — a hostile or merely broken
+/// daemon must not be able to stall `login` indefinitely with one absurd
+/// value (e.g. `Retry-After: 315360000`).
 const MAX_RATE_LIMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long to wait before resending a request the daemon's per-address
+/// rate limiter answered with `429`: its `Retry-After` (`retry_after`),
+/// never less than `floor` — so a `Retry-After: 0` or a missing header
+/// cannot turn the retry into a hot loop — and never more than
+/// [`MAX_RATE_LIMIT_WAIT`]. `floor` must not exceed `MAX_RATE_LIMIT_WAIT`.
+fn rate_limit_wait(
+    retry_after: Option<std::time::Duration>,
+    floor: std::time::Duration,
+) -> std::time::Duration {
+    retry_after
+        .unwrap_or(floor)
+        .clamp(floor, MAX_RATE_LIMIT_WAIT)
+}
 
 /// How many consecutive `429`s this loop tolerates before giving up.
 /// Waiting for a human's approval is legitimately open-ended, so this loop
@@ -585,13 +600,9 @@ fn next_poll_step(
     if new_count >= MAX_CONSECUTIVE_RATE_LIMITS {
         return PollStep::GiveUp;
     }
-    // The minimum is `poll_interval` itself (never busy-loop faster than
-    // this login would poll anyway, even on `Retry-After: 0` or a missing
-    // header); the maximum is `MAX_RATE_LIMIT_WAIT` (never one absurd value
-    // away from a login that looks hung).
-    let wait = retry_after
-        .unwrap_or(poll_interval)
-        .clamp(poll_interval, MAX_RATE_LIMIT_WAIT);
+    // The floor is `poll_interval` itself: never poll faster than this
+    // login would poll anyway.
+    let wait = rate_limit_wait(retry_after, poll_interval);
     PollStep::WaitAndRetry { wait, new_count }
 }
 

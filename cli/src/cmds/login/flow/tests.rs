@@ -834,9 +834,15 @@ async fn a_browser_opener_that_never_returns_does_not_block_the_login() {
 async fn an_unknown_code_is_an_invalid_grant() {
     let (_dir, _state, base_url) = spawn_test_daemon().await;
     let (verifier, _) = localdb_core::auth::generate_pkce_pair();
-    let result =
-        exchange_code_for_tokens(&base_url, &code(), "http://127.0.0.1:1/callback", &verifier)
-            .await;
+    let deadline_at = tokio::time::Instant::now() + Duration::from_secs(30);
+    let result = exchange_code_for_tokens(
+        &base_url,
+        &code(),
+        "http://127.0.0.1:1/callback",
+        &verifier,
+        deadline_at,
+    )
+    .await;
     assert!(
         matches!(result, Err(ExchangeError::InvalidGrant(_))),
         "{result:?}"

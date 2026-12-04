@@ -680,16 +680,21 @@ the attempt. A code is exchanged at `/token` with the original loopback redirect
 and the client ID, one exchange at a time. A pasted code (bare or in a URL) that `/token` rejects
 with `400 invalid_grant` does not end the attempt: the reason is shown, the prompt repeats, and the
 listener, the paste source, the verifier and the original deadline carry on — a wrong paste never
-costs the real code. Any other exchange failure (a network error, a `5xx`, any other answer) ends
-the attempt, since the daemon may already have consumed the code; so does any failure to redeem a
-code that arrived on the listener. The credential is persisted once, after the exchange that
-succeeds. The losing source is dropped, so success needs no keystroke. The whole wait is bounded (5
-minutes), counted from the start of the flow, after the credentials-file preflight. The deadline is
-checked before an exchange starts, never during one: an exchange starts only for a result that
-arrived before the deadline (a callback when the listener validated it, a paste when the flow reads
-it), and an exchange already under way runs to completion. So a callback queued during a pasted
-code's exchange is redeemed if that exchange fails with `invalid_grant`, even once the deadline has
-passed, while a paste read after the deadline starts nothing.
+costs the real code. A `429` is not a failure either: the daemon's per-address rate limiter (below)
+answers it before the `/token` handler runs, so the code is still unredeemed, and the same exchange
+is sent again after `Retry-After`, clamped to between 1s and 60s (the clamp the invite poll uses),
+as long as that wait ends before the deadline; a wait that would end past it ends the attempt as
+`rate_limited` (exit 5) at once. Any other exchange failure (a network error, a `5xx`, any other
+answer) ends the attempt, since the daemon may already have consumed the code; so does any failure
+to redeem a code that arrived on the listener. The credential is persisted once, after the exchange
+that succeeds. The losing source is dropped, so success needs no keystroke. The whole wait is
+bounded (5 minutes), counted from the start of the flow, after the credentials-file preflight. The
+deadline is checked before an exchange starts, never during one: an exchange starts only for a
+result that arrived before the deadline (a callback when the listener validated it, a paste when the
+flow reads it), and an exchange already under way runs to completion — save that a rate-limited
+exchange is resent only while its wait ends before the deadline. So a callback queued during a
+pasted code's exchange is redeemed if that exchange fails with `invalid_grant`, even once the
+deadline has passed, while a paste read after the deadline starts nothing.
 
 Opening the browser never blocks the flow: the opener runs detached and is never awaited. The
 opener's output never reaches stdout. On macOS and Windows the CLI opens the system browser through
@@ -768,10 +773,13 @@ overflow.
 `/revoke`, `/register`, `/v1/invites/redeem`, and `/v1/invites/requests/{id}/poll` share a
 per-client-address token-bucket limiter (`governor`, the same crate `fetch::http::limiter` uses for
 outbound pacing, independently implemented here so `server` does not pick up `fetch`'s outgoing-HTTP
-machinery just for this) — default 5 requests/second sustained, burst 20, comfortably above the
-CLI's 1s invite-poll interval (`cli::cmds::login::poll_until_decided`) even with several logins
-sharing one IP behind NAT. The `/.well-known/*` discovery documents are never limited — they are
-static and a client needs them before it can attempt any of the routes above.
+machinery just for this) — default 5 requests/second sustained, burst 20. Everyone behind one
+address (NAT) shares that bucket: the CLI's 1s invite poll (`cli::cmds::login::poll_until_decided`)
+spends 1 request/second per waiting login, so five concurrent waiters already use the whole
+sustained rate and a sixth drains the burst within 20s; the browser waiting pages poll every 3s (a
+third of a request/second, so fifteen waiters fit), and every poller backs off on a `429` instead of
+failing. The `/.well-known/*` discovery documents are never limited — they are static and a client
+needs them before it can attempt any of the routes above.
 
 **Client address resolution (`server::auth::trusted_proxy`):** resolution produces one of three
 cases (`trusted_proxy::ClientAddr`), and only the first is ever exempt from the rate limit as a
@@ -824,9 +832,13 @@ above is rate-limited, including a trusted loopback proxy's own fallback address
 `slow_down`, RFC 8628 §3.5's device-flow "poll too fast" code — this token endpoint only ever serves
 authorization-code and refresh grants, never device flow, so it must not emit a code it otherwise
 never sends), every other limited route uses the daemon's standard `{"code", "message"}` error shape
-(`server::error::ErrorResponse`) with `code: "rate_limited"`. The CLI's invite-approval poll
+(`server::error::ErrorResponse`) with `code: "rate_limited"`. The limiter rejects before the route's
+handler runs, so a limited request has no effect at all. The CLI's invite-approval poll
 (`poll_until_decided`) treats a `429` as "sleep `Retry-After`, clamped to a sane range, and keep
-polling" — not a failure, unless it recurs too many times in a row (see §2's CLI behavior table).
+polling" — not a failure, unless it recurs too many times in a row (see §2's CLI behavior table);
+the CLI's `/token` exchange resends the same code after the same clamped wait, within the login's
+deadline (§3.1, "First-party login"); and the browser waiting pages (§3.1.1) wait `Retry-After`,
+clamped to between their 3s poll interval and 60s, and keep polling.
 
 **Keyed-state housekeeping:** every [`PRUNE_EVERY_N_CHECKS`-th][prune-every-n-checks] check runs
 governor's `retain_recent`/`shrink_to_fit` inline on the request path (mirrors
@@ -943,8 +955,27 @@ request alongside the invite token, and renders an invite-redemption variant of 
 "your name" field instead of the setup-code/API-key credential field). Submitting it redeems the
 invite: `open` mode continues OAuth as the newly created user; `closed` mode retains the request
 secret and original OAuth parameters in the waiting page. JavaScript polls the existing collection
-endpoint and resumes authorization after approval. Denial ends the wait; request errors offer an
+endpoint every 3s (backing off on a `429`, above). Denial ends the wait; request errors offer an
 explicit retry. OAuth and invite responses disable caching and referrers.
+
+Approval is a human action and can take hours, by which time the requesting app's sign-in may be
+gone: its loopback listener closed, its PKCE verifier discarded, or its dynamically registered
+client evicted under the registration cap or pruned as unused (no code has been issued to it while
+the request waits, above). So on approval the waiting page collects the new API key once and shows
+it, with a Copy button, before anything that can fail: the key is the user's fallback if the app's
+sign-in has expired — they start sign-in again in the app and paste the key on the consent page it
+opens. The page never submits by itself. An "I've saved this key" checkbox enables a **Continue
+sign-in** button, which submits the original authorization request (the retained OAuth parameters,
+the key as the credential, and an `invite_continue` marker field) to `POST /authorize`; a client
+that still exists then gets its code and redirect as usual. A client that no longer exists is
+rejected before any form field is acted on, as any unknown client is; for a submission carrying the
+marker that rejection is a `400` HTML page saying the app's sign-in expired or was removed and to
+start sign-in again in the app and paste the saved key — never a redirect, since the submitted
+`redirect_uri` belongs to no known client. Without the marker, an unknown client still gets the bare
+`unauthorized_client` error page. A second collection discloses nothing (`collected`), and a wrong
+request secret is refused without disclosing the request's state. First-party clients never see this
+page: `localdb login --invite` redeems and polls the JSON endpoints natively
+(`perform_invite_login`, below).
 
 `open` mode's redemption here (`AuthService::redeem_invite_for_authorize`) is deliberately not the
 plain `redeem_invite` this page's other branches use: the mint and the first authorization code
@@ -954,7 +985,8 @@ that evicts `client_id` (the dynamic-client cap, above) between this page's own 
 and the mint's commit would otherwise burn the invite's use and create a user for an authorization
 that can never complete. If `client_id` is gone by commit time, nothing is committed and the page
 shows the same `unauthorized_client` error an unknown client gets at validation time. `closed` mode
-is unaffected — no code is issued until an admin approves, so there is nothing to race.
+issues no code until an admin approves, so there is nothing to race here; a client lost while the
+request waits is handled by the waiting page's Continue step above.
 
 The CLI's `login --invite` redeems and polls the same JSON endpoints directly. Redemption and
 polling preserve server error codes; only explicit successful `pending` responses keep polling.

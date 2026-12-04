@@ -23,7 +23,10 @@ use localdb_core::{
     Error,
 };
 
-use super::{callback, credentials_file_ready, write_credential, CLIENT_ID};
+use super::{
+    callback, credentials_file_ready, rate_limit_wait, retry_after_duration, write_credential,
+    CLIENT_ID,
+};
 use crate::{credentials::CredentialEntry, daemon_client::build_http_client};
 
 /// Lines a user pastes into the login prompt. `None` from `recv` means the
@@ -298,7 +301,10 @@ pub(super) async fn perform_login(
         |code| {
             let redirect_uri = redirect_uri.clone();
             let verifier = verifier.clone();
-            async move { exchange_code_for_tokens(base_url, &code, &redirect_uri, &verifier).await }
+            async move {
+                exchange_code_for_tokens(base_url, &code, &redirect_uri, &verifier, deadline_at)
+                    .await
+            }
         },
     )
     .await?;
@@ -620,30 +626,58 @@ pub(super) fn build_authorize_url(
     format!("{base_url}/authorize?{query}")
 }
 
+/// The shortest wait before resending a `/token` exchange the daemon's rate
+/// limiter refused, whatever its `Retry-After` says.
+const TOKEN_RETRY_FLOOR: Duration = Duration::from_secs(1);
+
 /// Redeem `code` at `/token`. A `400` whose `error` is `invalid_grant` is
 /// [`ExchangeError::InvalidGrant`]; every other failure is
 /// [`ExchangeError::Failed`], classified by [`classify_token_error`]. The
 /// daemon's `error_description` is rendered through
 /// [`escape_control_chars`] before it reaches the terminal.
+///
+/// A `429` comes from the daemon's per-address rate limiter, which answers
+/// before the `/token` handler runs, so the code is still unredeemed: the
+/// same exchange is sent again after [`rate_limit_wait`] (its `Retry-After`,
+/// at least [`TOKEN_RETRY_FLOOR`]), for as long as that wait ends before
+/// `deadline_at`. A wait that would end past it gives up with
+/// `Error::RateLimited` instead.
 pub(super) async fn exchange_code_for_tokens(
     base_url: &str,
     code: &str,
     redirect_uri: &str,
     verifier: &str,
+    deadline_at: tokio::time::Instant,
 ) -> Result<(String, Option<String>, i64), ExchangeError> {
     let client = build_http_client(Duration::from_secs(30)).map_err(ExchangeError::Failed)?;
-    let resp = client
-        .post(format!("{base_url}/token"))
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("client_id", CLIENT_ID),
-            ("code_verifier", verifier),
-        ])
-        .send()
-        .await
-        .map_err(|_| ExchangeError::Failed(Error::DaemonUnreachable))?;
+    let resp = loop {
+        let resp = client
+            .post(format!("{base_url}/token"))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", CLIENT_ID),
+                ("code_verifier", verifier),
+            ])
+            .send()
+            .await
+            .map_err(|_| ExchangeError::Failed(Error::DaemonUnreachable))?;
+        if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            break resp;
+        }
+        // The body of a `429` is never read: a proxy that stalls it must
+        // not hold up the retry.
+        let wait = rate_limit_wait(retry_after_duration(resp.headers()), TOKEN_RETRY_FLOOR);
+        if tokio::time::Instant::now() + wait > deadline_at {
+            return Err(ExchangeError::Failed(Error::RateLimited {
+                message: "the daemon is rate-limiting sign-in requests from this address; \
+                          retry login later"
+                    .to_string(),
+            }));
+        }
+        tokio::time::sleep(wait).await;
+    };
 
     let status = resp.status();
     let json: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);

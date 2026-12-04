@@ -2,9 +2,14 @@
 //! — the pure decision logic `poll_until_decided` uses to handle a `429`
 //! while polling for invite approval. These run with no socket and no
 //! clock, so they are deterministic regardless of machine load or how busy
-//! the test binary's runtime is.
+//! the test binary's runtime is. The `/token` retry tests at the end are
+//! the exception: they drive `flow::exchange_code_for_tokens` (and one full
+//! `perform_login`) against a stand-in `/token` on a loopback socket.
 
 use super::*;
+use axum::response::IntoResponse;
+use flow::{exchange_code_for_tokens, perform_login, ExchangeError};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn retry_after_duration_parses_a_plain_integer_header() {
@@ -352,5 +357,191 @@ async fn retry_after_is_clamped_through_the_loop_not_just_in_next_poll_step() {
         missing,
         vec![poll_interval],
         "a missing Retry-After must fall back to the poll interval before poll_loop sleeps it"
+    );
+}
+
+// -----------------------------------------------------------------------
+// A rate-limited `/token` exchange in the browser login
+// (`flow::exchange_code_for_tokens`): the daemon's limiter answers before
+// the `/token` handler runs, so the same code is sent again once the wait
+// is over, within the login's deadline.
+// -----------------------------------------------------------------------
+
+const ACCESS_AFTER_RETRY: &str = "ldb_access-after-retry";
+
+#[test]
+fn rate_limit_wait_clamps_retry_after_between_the_floor_and_the_cap() {
+    let floor = std::time::Duration::from_secs(1);
+    let secs = std::time::Duration::from_secs;
+    assert_eq!(rate_limit_wait(None, floor), floor);
+    assert_eq!(rate_limit_wait(Some(secs(0)), floor), floor);
+    assert_eq!(rate_limit_wait(Some(secs(7)), floor), secs(7));
+    assert_eq!(
+        rate_limit_wait(Some(secs(315_360_000)), floor),
+        MAX_RATE_LIMIT_WAIT
+    );
+}
+
+/// A stand-in daemon whose `/token` answers `429` with `Retry-After:
+/// retry_after` for the first `rate_limited` requests, then issues a token
+/// pair. Returns its base URL and the `code` of every request, in order.
+async fn rate_limited_token_endpoint(
+    rate_limited: usize,
+    retry_after: &'static str,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let codes = Arc::new(Mutex::new(Vec::new()));
+    let recorded = codes.clone();
+    let app = axum::Router::new().route(
+        "/token",
+        axum::routing::post(
+            move |axum::Form(form): axum::Form<std::collections::HashMap<String, String>>| {
+                let recorded = recorded.clone();
+                async move {
+                    let mut codes = recorded.lock().unwrap();
+                    codes.push(form.get("code").cloned().unwrap_or_default());
+                    if codes.len() <= rate_limited {
+                        return (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", retry_after)],
+                        )
+                            .into_response();
+                    }
+                    axum::Json(serde_json::json!({
+                        "access_token": ACCESS_AFTER_RETRY,
+                        "refresh_token": "ldb_refresh-after-retry",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                    }))
+                    .into_response()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (base_url, codes)
+}
+
+#[tokio::test]
+async fn a_rate_limited_token_exchange_is_retried_with_the_same_code() {
+    let (base_url, codes) = rate_limited_token_endpoint(1, "0").await;
+    let code = localdb_core::auth::mint_secret().secret;
+    let deadline_at = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    let result = exchange_code_for_tokens(
+        &base_url,
+        &code,
+        "http://127.0.0.1:1/callback",
+        "verifier",
+        deadline_at,
+    )
+    .await;
+
+    let (access_token, _, _) = result.expect("the exchange after the 429 must succeed");
+    assert!(
+        access_token == ACCESS_AFTER_RETRY,
+        "the retried exchange's token is returned"
+    );
+    let codes = codes.lock().unwrap();
+    assert_eq!(codes.len(), 2, "one 429, then one successful exchange");
+    assert!(
+        codes.iter().all(|sent| *sent == code),
+        "the retry must send the same, still-unredeemed code"
+    );
+}
+
+#[tokio::test]
+async fn a_token_retry_that_would_end_past_the_deadline_gives_up_at_once() {
+    let (base_url, codes) = rate_limited_token_endpoint(usize::MAX, "30").await;
+    let deadline_at = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        exchange_code_for_tokens(
+            &base_url,
+            "unused-code",
+            "http://127.0.0.1:1/callback",
+            "verifier",
+            deadline_at,
+        ),
+    )
+    .await
+    .expect("a wait past the deadline must not be slept");
+
+    assert!(
+        matches!(
+            result,
+            Err(ExchangeError::Failed(Error::RateLimited { .. }))
+        ),
+        "a 429 whose wait outlasts the login must end it as rate_limited"
+    );
+    assert!(tokio::time::Instant::now() < deadline_at);
+    assert_eq!(codes.lock().unwrap().len(), 1, "no retry is sent");
+}
+
+/// End to end: the browser's callback delivers a code, `/token` refuses the
+/// first exchange with a 429, and the retried exchange completes the login,
+/// persisting the credential it returned.
+#[tokio::test]
+async fn perform_login_survives_a_rate_limited_token_exchange() {
+    let (base_url, codes) = rate_limited_token_endpoint(1, "1").await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let ctx = super::tests::ctx_for(&dir);
+    let code = localdb_core::auth::mint_secret().secret;
+    let callback_code = code.clone();
+    // The "browser" skips the consent page and lands on the loopback
+    // callback with a code, as the daemon's redirect would.
+    let opener = move |authorize_url: &str| {
+        let parsed = reqwest::Url::parse(authorize_url).unwrap();
+        let param = |key: &str| {
+            parsed
+                .query_pairs()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.into_owned())
+                .unwrap()
+        };
+        let mut callback = reqwest::Url::parse(&param("redirect_uri")).unwrap();
+        callback
+            .query_pairs_mut()
+            .append_pair("code", &callback_code)
+            .append_pair("state", &param("state"));
+        tokio::spawn(async move {
+            let _ = reqwest::get(callback).await;
+        });
+        true
+    };
+
+    let result = perform_login(
+        &ctx,
+        &base_url,
+        false,
+        opener,
+        None,
+        std::time::Duration::from_secs(20),
+    )
+    .await;
+
+    let bearer = result.expect("the login must survive one rate-limited exchange");
+    assert!(
+        bearer == ACCESS_AFTER_RETRY,
+        "the retried exchange's token is returned"
+    );
+    {
+        let codes = codes.lock().unwrap();
+        assert_eq!(codes.len(), 2, "one 429, then one successful exchange");
+        assert!(
+            codes.iter().all(|sent| *sent == code),
+            "both exchanges carry the callback's code"
+        );
+    }
+    let credentials_file = crate::credentials::credentials_path(&dir.path().join("config.yaml"));
+    let entry = crate::credentials::lookup_entry(&credentials_file, &base_url)
+        .expect("credentials.json must have an entry for the daemon's base URL");
+    assert!(
+        entry.access_token.as_deref() == Some(ACCESS_AFTER_RETRY),
+        "the persisted credential is the one the retried exchange returned"
     );
 }

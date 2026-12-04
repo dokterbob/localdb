@@ -141,7 +141,10 @@ impl<S: AuthStore> AuthService<S> {
     /// `redeem_invite` call followed by a separate `issue_auth_code` call
     /// leaves open — see that store method's doc comment. A `closed`-mode
     /// redemption behaves exactly like `redeem_invite`: no code is issued
-    /// until an admin later approves the request.
+    /// until an admin later approves the request, so the client can be
+    /// evicted or pruned while the request waits. The consent page's waiting
+    /// page therefore shows the approved key before the user continues the
+    /// authorization (`server::auth::oauth::render_request_submitted_page`).
     ///
     /// `client_id`/`redirect_uri`/`code_challenge` are the same
     /// `/authorize` parameters `AuthService::issue_auth_code` would

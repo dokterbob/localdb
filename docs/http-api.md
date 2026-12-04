@@ -111,9 +111,18 @@ code; an established admin never reopens setup merely because credentials were l
 A `POST /v1/invites` response's `consent_url` points at `GET /join?invite=<token>`, a standalone
 page for a browser invitee with no OAuth client and no CLI — it ends in a show-once API key (`open`
 mode) or a waiting page (`closed` mode). Closed-invite onboarding, from either `/join` or the OAuth
-consent page (`GET /authorize?invite=<token>`), waits for approval, collects the credential, and
-either displays it (`/join`) or resumes the original OAuth flow (`/authorize`). It requires
-JavaScript; no CLI operation is needed by the invited user. OAuth and invite responses use
+consent page (`GET /authorize?invite=<token>`), waits for approval (polling every 3 seconds),
+collects the new API key once and shows it, with a Copy button. On `/join` that is the end. On
+`/authorize` the page also offers to finish the original sign-in, but never by itself: approval can
+take hours, and by then the requesting app's sign-in may have expired (its local listener closed, or
+its registered client evicted or pruned, see the abuse limits below), so the key is the fallback —
+start sign-in again in the app and paste the key on the consent page. Ticking "I've saved this key"
+enables **Continue sign-in**, which submits the original authorization with the key. If the app's
+client is gone by then, `/authorize` answers with a page saying the app's sign-in expired or was
+removed and to start sign-in again in the app and paste the saved key, rather than an
+`unauthorized_client` error; it never redirects to the unknown client's `redirect_uri`. The pages
+require JavaScript; no CLI operation is needed by the invited user. `localdb login --invite` never
+sees these pages: it redeems and polls the JSON endpoints directly. OAuth and invite responses use
 `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 **Route table:**
@@ -146,13 +155,19 @@ client behind a reverse proxy shares the proxy's address, same as always. A genu
 keyed on its /64 network prefix, not the full address. Over the limit: `429` with `Retry-After`
 (seconds); `/token` and `/register` both keep their existing OAuth-style
 `{"error", "error_description"}` body with `error: "temporarily_unavailable"`, every other route
-uses the standard `{"code": "rate_limited", "message": "..."}` shape below. `POST /register` also
-enforces a separate cap on how many dynamically registered clients may exist at once (default 1000,
-the built-in `localdb-cli` client never counts toward it) — once that cap is still reached after
-pruning clients that are both unused and past `unused_client_ttl_secs` (default 24h, must be between
-1 second and 10 years), the oldest remaining unused client is evicted to make room; only once every
-slot is held by a client with a completed authorization does registration get refused the same way:
-`429`, `Retry-After`, `{"error": "temporarily_unavailable", ...}`. See
+uses the standard `{"code": "rate_limited", "message": "..."}` shape below. A limited request never
+reaches its route, so a `429` from `/token` leaves the authorization code unredeemed:
+`localdb login` resends the same exchange after `Retry-After` (at least 1 second, at most 60) while
+its sign-in deadline allows. The waiting pages above likewise wait `Retry-After` (between 3 and 60
+seconds) and keep polling. Everyone behind one address (NAT) shares a bucket: at the defaults, five
+`localdb login --invite` polls (one a second each) use the whole sustained rate, while fifteen
+browser waiting pages fit. `POST /register` also enforces a separate cap on how many dynamically
+registered clients may exist at once (default 1000, the built-in `localdb-cli` client never counts
+toward it) — once that cap is still reached after pruning clients that are both unused and past
+`unused_client_ttl_secs` (default 24h, must be between 1 second and 10 years), the oldest remaining
+unused client is evicted to make room; only once every slot is held by a client with a completed
+authorization does registration get refused the same way: `429`, `Retry-After`,
+`{"error": "temporarily_unavailable", ...}`. See
 [specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §3.1 and
 [specs/03-config.md](https://github.com/dokterbob/localdb/blob/main/specs/03-config.md) §1 for the
 full behavior and config keys.

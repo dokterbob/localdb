@@ -66,6 +66,13 @@ pub struct AuthorizeForm {
     pub invite: Option<String>,
     /// The requester's chosen user name, required alongside `invite`.
     pub requested_name: Option<String>,
+    /// Set by the hidden form a closed-invite waiting page submits from its
+    /// "Continue sign-in" button (`render_request_submitted_page`). It changes
+    /// nothing but how an unknown client is reported: the requester already
+    /// holds a saved API key, so `post_authorize` answers with
+    /// [`render_expired_client_page`] rather than a bare
+    /// `unauthorized_client`.
+    pub invite_continue: Option<String>,
 }
 
 /// The subset of `/authorize` params needed once validated: known-good
@@ -273,14 +280,21 @@ fn render_consent_page(
     )
 }
 
-/// The browser uses the same collection endpoint as CLI login, then resumes
-/// the original authorization with the new credential (no second invite
-/// redemption). `data-poll-url` is a relative path, built from this route's
-/// own prefix rather than parsed out of it client-side, so it keeps working
-/// behind any path prefix the daemon is mounted under. `data-on-approve`
-/// tells the shared script in `invite_wait.html` to resume this OAuth form
-/// on approval, rather than display the collected key the way the
-/// standalone join page's own waiting page does (`super::join`).
+/// The browser uses the same collection endpoint as CLI login, then lets the
+/// user resume the original authorization with the new credential (no
+/// second invite redemption). `data-poll-url` is a relative path, built from
+/// this route's own prefix rather than parsed out of it client-side, so it
+/// keeps working behind any path prefix the daemon is mounted under.
+///
+/// `data-on-approve="submit"` tells the shared script in `invite_wait.html`
+/// to show the collected key once, as the standalone join page's waiting
+/// page does (`super::join`), and to put it into this page's hidden
+/// authorization form, which only the user's own "Continue sign-in" click
+/// submits — never the script. Approval can take hours, long enough for the
+/// requesting app's sign-in (its loopback listener, its PKCE verifier, or
+/// its dynamically registered client) to be gone, so the key is shown before
+/// anything that can fail. The form carries an `invite_continue` marker so
+/// that a client removed meanwhile gets [`render_expired_client_page`].
 fn render_request_submitted_page(
     params: &ValidParams,
     request_id: &str,
@@ -297,9 +311,36 @@ fn render_request_submitted_page(
     );
     Html(
         page.replace("<body>", &body)
-            .replace("<form method=", "<form hidden method=")
+            .replace(
+                "<form method=",
+                "<form hidden id=\"authorize-form\" method=",
+            )
+            .replace(
+                "</form>",
+                "<input type=\"hidden\" name=\"invite_continue\" value=\"1\">\n</form>",
+            )
             .replace("</body>", include_str!("invite_wait.html")),
     )
+}
+
+/// What a "Continue sign-in" submission from a closed-invite waiting page
+/// gets when its client is no longer registered (evicted under the
+/// registration cap, or pruned as unused while approval was pending). The
+/// requester already saved the approved key, so this tells them how to use
+/// it rather than showing a bare `unauthorized_client`. It never redirects:
+/// the submitted `redirect_uri` belongs to no known client and is unvalidated.
+fn render_expired_client_page() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        super::page_shell(
+            "Sign-in expired",
+            r#"<h1>Your app's sign-in expired</h1>
+<p>Your app's sign-in expired or was removed before it could finish.</p>
+<p>Start sign-in again in your app, and paste the API key you saved on the consent page it opens.</p>
+<p class="hint">Your access is approved: the saved key is all you need, and no administrator has to approve it again.</p>"#,
+        ),
+    )
+        .into_response()
 }
 
 fn oauth_error_page(err: OAuthError) -> Response {
@@ -359,6 +400,9 @@ pub async fn post_authorize(
     .await
     {
         Ok(p) => p,
+        Err(e) if e.code == "unauthorized_client" && is_invite_continue(&form) => {
+            return render_expired_client_page();
+        }
         Err(e) => return oauth_error_page(e),
     };
 
@@ -383,6 +427,14 @@ pub async fn post_authorize(
     };
 
     issue_code_and_continue(&state, &params, &user_id, origin).await
+}
+
+/// Whether `form` was submitted by a closed-invite waiting page's "Continue
+/// sign-in" button (see `AuthorizeForm::invite_continue`).
+fn is_invite_continue(form: &AuthorizeForm) -> bool {
+    form.invite_continue
+        .as_deref()
+        .is_some_and(|v| !v.is_empty())
 }
 
 /// Handle a consent-page submission that carries an invite token rather

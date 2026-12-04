@@ -96,9 +96,9 @@ fn render_joined_page(name: &str, api_key: &str, grants: &[String]) -> Html<Stri
 /// The waiting page for a `closed`-mode invite: the same polling mechanics as
 /// the OAuth consent page's own waiting page
 /// (`oauth::render_request_submitted_page`), but `data-on-approve="show"`
-/// tells the shared script in `invite_wait.html` to display the collected
-/// API key here instead of submitting a hidden OAuth form — there is no
-/// OAuth flow to resume. `data-poll-url` is a relative path, so it keeps
+/// tells the shared script in `invite_wait.html` only to display the
+/// collected API key here, without offering to continue an OAuth sign-in —
+/// there is no OAuth flow to resume. `data-poll-url` is a relative path, so it keeps
 /// working behind any path prefix the daemon is mounted under.
 fn render_join_wait_page(request_id: &str, request_secret: &str) -> Html<String> {
     let page = page_shell("Join localdb", "<h1>Join localdb</h1>").0;

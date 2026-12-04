@@ -78,6 +78,14 @@ pub(crate) async fn make_app_with_mode_and_public_url(
 pub(crate) async fn make_app_with_abuse_limits(
     abuse_limits: localdb_core::config::schema::AbuseLimitsConfig,
 ) -> (TempDir, AppState, Router) {
+    make_app_with_mode_and_abuse_limits(AuthMode::Open, abuse_limits).await
+}
+
+/// Like `make_app_with_abuse_limits`, with an explicit auth mode.
+pub(crate) async fn make_app_with_mode_and_abuse_limits(
+    mode: AuthMode,
+    abuse_limits: localdb_core::config::schema::AbuseLimitsConfig,
+) -> (TempDir, AppState, Router) {
     let dir = tempfile::tempdir().expect("tempdir is created for isolated server API test");
     let queue = JobQueue::new();
     let mut yaml_config = fake_yaml_config();
@@ -88,7 +96,7 @@ pub(crate) async fn make_app_with_abuse_limits(
         dir.path().join("models"),
         queue.clone(),
         UrlRefreshScheduler::new(queue),
-        AuthMode::Open,
+        mode,
     )
     .await
     .expect("fake daemon state should open a temp libsql database");
