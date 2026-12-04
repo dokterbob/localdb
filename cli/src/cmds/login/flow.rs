@@ -630,6 +630,14 @@ pub(super) fn build_authorize_url(
 /// limiter refused, whatever its `Retry-After` says.
 const TOKEN_RETRY_FLOOR: Duration = Duration::from_secs(1);
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Test-only signal, notified once a rate-limited `/token` exchange has
+    /// passed its pre-sleep deadline check and created its backoff sleep, so
+    /// a paused-clock test can jump the clock while that sleep is pending.
+    pub(super) static TOKEN_RETRY_SLEEPING: std::sync::Arc<tokio::sync::Notify>;
+}
+
 /// Redeem `code` at `/token`. A `400` whose `error` is `invalid_grant` is
 /// [`ExchangeError::InvalidGrant`]; every other failure is
 /// [`ExchangeError::Failed`], classified by [`classify_token_error`]. The
@@ -672,7 +680,10 @@ pub(super) async fn exchange_code_for_tokens(
         if tokio::time::Instant::now() + wait > deadline_at {
             return Err(token_rate_limited());
         }
-        tokio::time::sleep(wait).await;
+        let sleep = tokio::time::sleep(wait);
+        #[cfg(test)]
+        let _ = TOKEN_RETRY_SLEEPING.try_with(|sleeping| sleeping.notify_one());
+        sleep.await;
         // The sleep can overrun (a suspended machine, a stalled runtime): a
         // wake-up at or past the deadline gives up rather than resend.
         if tokio::time::Instant::now() >= deadline_at {

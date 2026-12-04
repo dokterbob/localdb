@@ -539,9 +539,9 @@ async fn continued_sign_in_evicted_before_code_issuance_gets_the_expired_page() 
     let params = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
         .await
         .unwrap();
-    let err = issue_code_and_continue(&auth, &params, "user-1", None)
-        .await
-        .unwrap_err();
+    let Err(err) = issue_code_and_continue(&auth, &params, "user-1", None).await else {
+        panic!("issuing a code for an evicted client must fail");
+    };
     assert_eq!(err.code, "server_error");
 
     assert_expired_client_page(authorize_error_page(&auth, Some(&client_id), true, err).await)
@@ -568,9 +568,9 @@ async fn an_unmarked_submission_keeps_the_error_when_its_client_is_evicted() {
     let params = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
         .await
         .unwrap();
-    let err = issue_code_and_continue(&auth, &params, "user-1", None)
-        .await
-        .unwrap_err();
+    let Err(err) = issue_code_and_continue(&auth, &params, "user-1", None).await else {
+        panic!("issuing a code for an evicted client must fail");
+    };
     assert_oauth_error_page(
         authorize_error_page(&auth, Some(&client_id), false, err).await,
         "server_error",

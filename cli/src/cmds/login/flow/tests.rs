@@ -315,7 +315,10 @@ async fn an_invalid_grant_paste_then_a_good_callback() {
     send_callback(&addr, &format!("code=good&state={STATE}")).await;
 
     assert_eq!(finish(handle).await.unwrap(), "good");
-    assert_eq!(*redeemed.lock().unwrap(), vec![wrong, "good".to_string()]);
+    assert!(
+        *redeemed.lock().unwrap() == vec![wrong, "good".to_string()],
+        "the pasted code is redeemed first, then the callback's"
+    );
     let prompts = prompts.joined();
     assert!(prompts.contains("unknown code"), "{prompts}");
     assert!(prompts.contains(REPASTE_PROMPT), "{prompts}");

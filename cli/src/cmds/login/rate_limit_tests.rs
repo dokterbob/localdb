@@ -484,26 +484,34 @@ async fn a_token_retry_that_would_end_past_the_deadline_gives_up_at_once() {
 
 /// A backoff sleep that wakes at or past the deadline gives up without
 /// resending, even though the wait looked like it would end in time. The
-/// paused clock is jumped past the deadline while the exchange sleeps,
-/// standing in for a suspended machine or a stalled runtime.
+/// paused clock is jumped past the deadline only once the exchange has
+/// passed its pre-sleep check and created its backoff sleep, standing in for
+/// a suspended machine or a stalled runtime; only the post-sleep check can
+/// then end the exchange without a resend.
 #[tokio::test(start_paused = true)]
 async fn a_token_retry_that_wakes_past_the_deadline_is_not_sent() {
     let (base_url, codes) = rate_limited_token_endpoint(usize::MAX, "1").await;
     let secs = std::time::Duration::from_secs_f64;
     let deadline_at = tokio::time::Instant::now() + secs(1.5);
+    let sleeping = Arc::new(tokio::sync::Notify::new());
+    let entered_sleep = sleeping.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(secs(0.5)).await;
+        entered_sleep.notified().await;
         tokio::time::advance(secs(2.0)).await;
     });
 
-    let result = exchange_code_for_tokens(
-        &base_url,
-        "unused-code",
-        "http://127.0.0.1:1/callback",
-        "verifier",
-        deadline_at,
-    )
-    .await;
+    let result = flow::TOKEN_RETRY_SLEEPING
+        .scope(
+            sleeping,
+            exchange_code_for_tokens(
+                &base_url,
+                "unused-code",
+                "http://127.0.0.1:1/callback",
+                "verifier",
+                deadline_at,
+            ),
+        )
+        .await;
 
     assert!(
         matches!(

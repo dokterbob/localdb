@@ -111,7 +111,7 @@ impl FakeAuthStore {
     /// Deterministically simulate a concurrent registration evicting client
     /// `id` partway through a request: the next `finds` lookups of `id`
     /// (`find_oauth_client`) still see its row, which is removed right
-    /// after the last of them. `finds = 1` evicts it between
+    /// after the last of them, together with its authorization codes. `finds = 1` evicts it between
     /// `AuthService::is_known_client` and `validate_client_redirect_uri`;
     /// `finds = 2` evicts it after both, before an authorization-code
     /// insert, which then fails as the real foreign key does.
@@ -598,6 +598,9 @@ impl AuthStore for FakeAuthStore {
                 if *remaining == 0 {
                     inner.evict_oauth_client_after_finds = None;
                     inner.oauth_clients.retain(|c| c.id != id);
+                    // `auth_codes.client_id` is `ON DELETE CASCADE` in the
+                    // real schema: the client's codes go with it.
+                    inner.auth_codes.retain(|c| c.client_id != id);
                 }
             }
         }
