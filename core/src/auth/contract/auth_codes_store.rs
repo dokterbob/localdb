@@ -79,6 +79,26 @@ pub async fn consume_already_consumed_code_direct_fails<S: AuthStore>(store: Arc
     );
 }
 
+pub async fn consume_expired_code_direct_is_false<S: AuthStore>(store: Arc<S>) {
+    let code = seed_code(&*store).await;
+    let after_expiry = rfc3339_from_now(601);
+    assert!(code.expires_at < after_expiry);
+    let consumed = store
+        .consume_auth_code(&code.id, &after_expiry)
+        .await
+        .unwrap();
+    assert!(!consumed, "a code past its expiry must not be consumed");
+    let reloaded = store
+        .find_auth_code_by_hash(&code.code_hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        reloaded.consumed_at.is_none(),
+        "a refused consume must not mark the code"
+    );
+}
+
 pub async fn consume_unknown_id_direct_is_false<S: AuthStore>(store: Arc<S>) {
     let consumed = store
         .consume_auth_code("auth-codes-store-unknown-id", &rfc3339_from_now(0))

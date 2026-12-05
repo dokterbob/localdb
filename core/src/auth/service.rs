@@ -823,14 +823,22 @@ impl<S: AuthStore> AuthService<S> {
     /// refers to (an access token, a refresh token — which revokes its
     /// whole rotation family, matching reuse-detection semantics — or an
     /// API key). Returns `true` if something was revoked, `false` if the
-    /// secret was unknown or already revoked. Callers (`POST /revoke`)
-    /// return HTTP 200 either way per RFC 7009 §2.2, which deliberately
-    /// never leaks whether a presented token existed.
+    /// secret was unknown, already revoked, or expired. Callers
+    /// (`POST /revoke`) return HTTP 200 either way per RFC 7009 §2.2, which
+    /// deliberately never leaks whether a presented token existed.
+    ///
+    /// An expired token is no longer a credential (RFC 7009 §2.2 treats it
+    /// as invalid), so it revokes nothing — in particular an expired
+    /// refresh token cannot end the live session its family has since
+    /// rotated into.
     pub async fn revoke_by_secret(&self, secret: &str) -> Result<bool, Error> {
         let hash = hash_secret(secret);
         let Some(token) = self.store.find_token_by_hash(&hash).await? else {
             return Ok(false);
         };
+        if token.expires_at.as_deref().is_some_and(is_expired) {
+            return Ok(false);
+        }
         if token.kind == TokenKind::Refresh {
             if let Some(family) = &token.family_id {
                 let revoked = self.store.revoke_token_family(family).await?;

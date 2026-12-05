@@ -67,14 +67,22 @@ pub const MINTED_SECRET_BODY_LEN: usize = 43;
 /// issued. Authorization codes, access and refresh tokens, API keys and
 /// setup codes all share this shape.
 pub fn has_minted_secret_syntax(candidate: &str) -> bool {
-    let Some(body) = candidate.strip_prefix(TOKEN_PREFIX) else {
-        return false;
-    };
-    let body = body.as_bytes();
+    candidate
+        .strip_prefix(TOKEN_PREFIX)
+        .is_some_and(is_canonical_base64url_32_bytes)
+}
+
+/// Whether `encoded` is the one canonical unpadded base64url encoding of
+/// some 32-byte value: exactly 43 alphabet characters, the last of which
+/// carries no stray bits (32 bytes fill 256 of the 258 bits 43 characters
+/// encode, so the last character's low two bits are zero). Such a string
+/// decodes to exactly 32 bytes and re-encodes to itself.
+fn is_canonical_base64url_32_bytes(encoded: &str) -> bool {
+    let encoded = encoded.as_bytes();
     let index = |c: u8| B64URL_ALPHABET.iter().position(|&a| a == c);
-    body.len() == MINTED_SECRET_BODY_LEN
-        && body.iter().all(|&c| index(c).is_some())
-        && index(body[MINTED_SECRET_BODY_LEN - 1]).is_some_and(|i| i & 0b11 == 0)
+    encoded.len() == MINTED_SECRET_BODY_LEN
+        && encoded.iter().all(|&c| index(c).is_some())
+        && index(encoded[MINTED_SECRET_BODY_LEN - 1]).is_some_and(|i| i & 0b11 == 0)
 }
 
 /// blake3 hex hash of a secret — the only form ever persisted at rest.
@@ -102,12 +110,14 @@ pub fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
     valid_pkce_challenge(challenge) && base64url_encode(&digest) == challenge
 }
 
-/// Unpadded base64url encoding of a 32-byte S256 digest.
+/// Whether `challenge` can be an S256 code challenge: the canonical
+/// unpadded base64url encoding of a 32-byte SHA-256 digest. A 43-character
+/// string whose last character carries stray low bits decodes to the same
+/// bytes as a canonical one but can never equal the encoding
+/// [`verify_pkce_s256`] computes, so it is refused up front rather than
+/// accepted into a flow that could never complete.
 pub fn valid_pkce_challenge(challenge: &str) -> bool {
-    challenge.len() == 43
-        && challenge
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+    is_canonical_base64url_32_bytes(challenge)
 }
 
 /// Generate a fresh PKCE (RFC 7636) verifier/challenge pair: `verifier` is

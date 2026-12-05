@@ -15,7 +15,7 @@
 //! layer.
 
 use axum::{
-    extract::{Form, Query, State},
+    extract::{rejection::FormRejection, Form, Query, State},
     http::StatusCode,
     response::{Html, IntoResponse, Redirect, Response},
     Json,
@@ -747,7 +747,21 @@ struct TokenResponse {
 /// `POST /token` — `authorization_code` (+ `code_verifier`) and
 /// `refresh_token` grants (specs/05-surfaces.md §3.1). RFC 6749 §5.2 JSON
 /// error shape on failure, `400` (`401` for an unrecognized `client_id`).
-pub async fn post_token(State(state): State<AppState>, Form(form): Form<TokenForm>) -> Response {
+pub async fn post_token(
+    State(state): State<AppState>,
+    form: Result<Form<TokenForm>, FormRejection>,
+) -> Response {
+    // An unreadable body (wrong content type, a repeated parameter — RFC
+    // 6749 §3.2 allows each at most once) is `invalid_request` per RFC 6749
+    // §5.2, with a fixed description: the extractor's own message can quote
+    // the request body back.
+    let Ok(Form(form)) = form else {
+        return token_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "the request body must be form-encoded token parameters, each at most once",
+        );
+    };
     match form.grant_type.as_deref() {
         Some("authorization_code") => handle_auth_code_grant(&state, form).await,
         Some("refresh_token") => handle_refresh_grant(&state, form).await,

@@ -17,7 +17,7 @@
 //! same reasoning that keeps `/authorize`/`/token`/`/revoke` public.
 
 use axum::{
-    extract::State,
+    extract::{rejection::JsonRejection, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -187,8 +187,18 @@ fn registration_error_code(err: &RegistrationError) -> &'static str {
 /// cap is still reached after pruning.
 pub async fn post_register(
     State(state): State<AppState>,
-    Json(req): Json<RegisterClientRequest>,
+    body: Result<Json<RegisterClientRequest>, JsonRejection>,
 ) -> Response {
+    // A body that is not a registration-request JSON object is client
+    // metadata this server cannot read: RFC 7591 §3.2.2's
+    // `invalid_client_metadata`, with a fixed description — the extractor's
+    // own message can quote the request body back.
+    let Ok(Json(req)) = body else {
+        return register_error(
+            "invalid_client_metadata",
+            "the request body must be a JSON client-metadata object",
+        );
+    };
     let limits = &state.yaml_config().server.abuse_limits;
     // `enable: false` is the master switch for every limit in this section
     // (its own doc comment) — registration's cap/TTL/eviction included, not
@@ -232,8 +242,11 @@ pub async fn post_register(
         Err(RegisterClientError::CapReached) => return registration_cap_reached_error(),
     };
 
-    let grant_types = req.grant_types.unwrap_or_else(default_grant_types);
-    let response_types = req.response_types.unwrap_or_else(default_response_types);
+    // The effective values, not the request's: every client may use both
+    // grants and the `code` response type whatever subset it asked for
+    // (RFC 7591 §3.2.1 has the server return what it actually registered).
+    let grant_types = default_grant_types();
+    let response_types = default_response_types();
 
     (
         StatusCode::CREATED,

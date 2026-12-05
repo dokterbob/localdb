@@ -71,8 +71,13 @@ pub(crate) async fn consume_auth_code(
     let conn = db.writer().await;
     let n = conn
         .execute(
-            "UPDATE auth_codes SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL",
-            libsql::params![consumed_at.to_string(), id.to_string()],
+            "UPDATE auth_codes SET consumed_at = ?
+             WHERE id = ? AND consumed_at IS NULL AND expires_at >= ?",
+            libsql::params![
+                consumed_at.to_string(),
+                id.to_string(),
+                consumed_at.to_string()
+            ],
         )
         .await
         .map_err(map_libsql_err)?;

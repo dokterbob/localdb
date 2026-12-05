@@ -374,6 +374,35 @@ async fn revoke_by_secret_revokes_whole_refresh_family() {
 }
 
 #[tokio::test]
+async fn revoke_by_secret_with_an_expired_refresh_token_leaves_the_family_live() {
+    let svc = service();
+    let user = svc.create_user("ezra", Role::Admin).await.unwrap();
+    let (live_access, live_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let minted = mint_secret();
+    svc.store
+        .insert_token(&AuthTokenRow {
+            id: new_ulid(),
+            user_id: user.id.clone(),
+            kind: TokenKind::Refresh,
+            secret_hash: minted.hash.clone(),
+            expires_at: Some(rfc3339_from_now(-10)),
+            last_used_at: None,
+            revoked_at: None,
+            created_at: now_rfc3339(),
+            family_id: live_refresh.row.family_id.clone(),
+            rotated_from: None,
+            minted_by_family: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(!svc.revoke_by_secret(&minted.secret).await.unwrap());
+
+    assert!(svc.authenticate(&live_access.secret).await.is_ok());
+    assert!(svc.rotate_refresh_token(&live_refresh.secret).await.is_ok());
+}
+
+#[tokio::test]
 async fn revoke_by_secret_unknown_token_returns_false() {
     let svc = service();
     assert!(!svc.revoke_by_secret("ldb_unknown").await.unwrap());

@@ -238,3 +238,28 @@ fn minted_secret_debug_redacts_the_plaintext() {
     );
     assert!(debug.contains("hash-is-fine"));
 }
+
+#[test]
+fn a_generated_s256_challenge_is_valid() {
+    let (_, challenge) = generate_pkce_pair();
+    assert!(valid_pkce_challenge(&challenge));
+}
+
+#[test]
+fn a_challenge_with_stray_trailing_bits_is_not_valid() {
+    let (_, challenge) = generate_pkce_pair();
+    let last = *challenge.as_bytes().last().unwrap();
+    let index = B64URL_ALPHABET.iter().position(|&c| c == last).unwrap();
+    let stray = B64URL_ALPHABET[index | 0b01] as char;
+    let non_canonical = format!("{}{stray}", &challenge[..challenge.len() - 1]);
+    assert_eq!(non_canonical.len(), 43);
+    assert!(!valid_pkce_challenge(&non_canonical));
+}
+
+#[test]
+fn a_challenge_of_the_wrong_length_or_alphabet_is_not_valid() {
+    let (_, challenge) = generate_pkce_pair();
+    assert!(!valid_pkce_challenge(&challenge[..42]));
+    assert!(!valid_pkce_challenge(&format!("{challenge}A")));
+    assert!(!valid_pkce_challenge(&format!("{}=", &challenge[..42])));
+}

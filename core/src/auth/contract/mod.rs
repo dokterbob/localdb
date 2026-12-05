@@ -538,6 +538,12 @@ macro_rules! auth_store_contract_tests {
             .await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn auth_codes_store_consume_expired_code_direct_is_false() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::auth_codes_store::consume_expired_code_direct_is_false(store)
+                .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn auth_codes_store_consume_unknown_id_direct_is_false() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::auth_codes_store::consume_unknown_id_direct_is_false(store)

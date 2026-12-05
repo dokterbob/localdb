@@ -667,8 +667,18 @@ longer reachable from the sweep. Recovering from a compromised _admin_ session t
 reviewing users, keys and invites (`localdb user list`, `key list`, `invite list`). API keys share
 the same `auth_tokens` table (`kind = 'api_key'`), have no default expiry, and track `last_used_at`.
 OAuth2 authorization-code + PKCE (S256) is the flow behind `/authorize` and `/token`. Verifiers
-require 43–128 ASCII unreserved characters. Refresh-token revocation and replacement tokens commit
-atomically. CLI refresh and cache mutations use one cross-process lock per credentials file.
+require 43–128 ASCII unreserved characters. A `code_challenge` must be the canonical unpadded
+base64url encoding of a 32-byte digest — 43 characters whose last one carries no stray low bits —
+since any other string can never equal the S256 of a verifier. A loopback redirect
+(`http://127.0.0.1:<port>`, `http://localhost:<port>`) must parse as a URL and name a TCP port in
+1–65535. The authorization code's single-use consume re-checks its expiry in the same write, so a
+code that expires while waiting for the database writer is not redeemed. `POST /revoke` with an
+expired token (access, refresh or API key) answers `200` like any other invalid token (RFC 7009
+§2.2) and revokes nothing — an expired refresh token cannot end the family's live session. A
+`/token` request body that cannot be read as form parameters (wrong content type, a parameter
+repeated) is `400` `{"error": "invalid_request"}` with a fixed description that never quotes the
+body. Refresh-token revocation and replacement tokens commit atomically. CLI refresh and cache
+mutations use one cross-process lock per credentials file.
 
 **First-party login:** the `localdb login` CLI and native GUIs share one flow on the built-in
 `localdb-cli` public client. That client is recognized without an `oauth_clients` row, so no limit
@@ -768,7 +778,12 @@ redirect is always the CLI's own loopback listener.
 enforces per-request size caps on registration metadata — at most 5 `redirect_uris`, each at most
 2048 characters, and an optional `client_name` at most 256 characters (`core::auth::client`'s
 `MAX_REGISTRATION_*` constants) — rejected as `400 invalid_client_metadata`/`invalid_redirect_uri`
-(RFC 7591 §3.2.2). These bound a single request's payload, not registration frequency.
+(RFC 7591 §3.2.2). These bound a single request's payload, not registration frequency. A body that
+is not a JSON client-metadata object (wrong content type, malformed JSON, a field of the wrong type)
+is `400 invalid_client_metadata` with a fixed description that never quotes the body. Every
+registered client may use both `authorization_code` and `refresh_token` grants and the `code`
+response type, so the `201` response always lists exactly those as `grant_types`/`response_types` —
+the effective registration — whatever supported subset the request named.
 
 **Registration-count cap, pruning, and eviction (`server.abuse_limits`, §3-config §1):**
 `oauth_clients` keeps at most `max_dynamic_clients` (default 1000) dynamically registered rows at

@@ -522,6 +522,59 @@ async fn register_accepts_explicit_supported_grant_and_response_types() {
     assert_eq!(body["response_types"], serde_json::json!(["code"]));
 }
 
+#[tokio::test]
+async fn register_echoes_the_effective_grant_and_response_types_not_the_requested_subset() {
+    let (_dir, _state, app) = make_enforced_app().await;
+    let resp = post_json(
+        app,
+        "/register",
+        serde_json::json!({
+            "redirect_uris": ["https://app.example.com/cb"],
+            "grant_types": ["authorization_code"],
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let body = json_body(resp.into_body()).await;
+    assert_eq!(
+        body["grant_types"],
+        serde_json::json!(["authorization_code", "refresh_token"])
+    );
+    assert_eq!(body["response_types"], serde_json::json!(["code"]));
+}
+
+#[tokio::test]
+async fn register_with_an_unreadable_body_is_an_rfc_7591_json_error_that_echoes_nothing() {
+    let (_dir, _state, app) = make_enforced_app().await;
+    let resp = post_json(
+        app,
+        "/register",
+        serde_json::json!({ "redirect_uris": "https://echo-marker.example/cb" }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(resp.into_body()).await;
+    assert_eq!(body["error"], "invalid_client_metadata");
+    assert!(!body.to_string().contains("echo-marker"));
+}
+
+#[tokio::test]
+async fn token_with_a_repeated_parameter_is_an_rfc_6749_json_invalid_request() {
+    let (_dir, _state, app) = make_enforced_app().await;
+    let resp = post_form(
+        app,
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("grant_type", "authorization_code"),
+        ],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(resp.into_body()).await;
+    assert_eq!(body["error"], "invalid_request");
+}
+
 // ---------------------------------------------------------------------
 // Full DCR -> code+PKCE -> token flow, as a registered (non-built-in) client
 // ---------------------------------------------------------------------

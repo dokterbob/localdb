@@ -311,8 +311,11 @@ fn unsupported_entry<'a>(requested: &'a [String], supported: &[&str]) -> Option<
 }
 
 /// `http://127.0.0.1:<port>/<anything>` or `http://localhost:<port>/<anything>`,
-/// port required and numeric, path optional: a redirect that delivers the
-/// authorization code to a process on this same machine.
+/// port required, path optional: a redirect that delivers the authorization
+/// code to a process on this same machine. The port must be a real TCP port
+/// (1-65535), and the whole URI must parse as a URL — a code sent to a
+/// redirect no listener can bind would be lost, and for an invite
+/// redemption that also burns the invite's use.
 pub fn is_loopback_redirect(redirect_uri: &str) -> bool {
     let Some(rest) = redirect_uri.strip_prefix("http://") else {
         return false;
@@ -327,7 +330,9 @@ pub fn is_loopback_redirect(redirect_uri: &str) -> bool {
     if host != "127.0.0.1" && host != "localhost" {
         return false;
     }
-    !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+    port.chars().all(|c| c.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
+        && url::Url::parse(redirect_uri).is_ok()
 }
 
 #[cfg(test)]

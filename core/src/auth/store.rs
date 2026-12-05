@@ -395,10 +395,14 @@ pub trait AuthStore: Send + Sync + 'static {
     // ------------------------------------------------------------------
     async fn create_auth_code(&self, code: &AuthCodeRow) -> Result<(), Error>;
     async fn find_auth_code_by_hash(&self, code_hash: &str) -> Result<Option<AuthCodeRow>, Error>;
-    /// Mark the code consumed iff it is not already consumed. Returns
-    /// `true` if this call consumed it, `false` if it was already consumed
-    /// (or unknown) — this is the atomic "consume-once" guard against a
-    /// concurrent-redemption race (see `AuthService::redeem_auth_code`).
+    /// Mark the code consumed iff it is not already consumed and has not
+    /// expired by `consumed_at` (`expires_at >= consumed_at`, the same
+    /// boundary as `token::is_expired`). Returns `true` if this call
+    /// consumed it, `false` if it was already consumed, expired, or unknown
+    /// — this is the atomic "consume-once" guard against a
+    /// concurrent-redemption race (see `AuthService::redeem_auth_code`), and
+    /// it re-checks expiry under the write so a code that expires while the
+    /// caller waits for the writer is never redeemed.
     async fn consume_auth_code(&self, id: &str, consumed_at: &str) -> Result<bool, Error>;
 
     // ------------------------------------------------------------------

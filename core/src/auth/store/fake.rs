@@ -587,7 +587,7 @@ impl AuthStore for FakeAuthStore {
     async fn consume_auth_code(&self, id: &str, consumed_at: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
         match inner.auth_codes.iter_mut().find(|c| c.id == id) {
-            Some(c) if c.consumed_at.is_none() => {
+            Some(c) if c.consumed_at.is_none() && c.expires_at.as_str() >= consumed_at => {
                 c.consumed_at = Some(consumed_at.to_string());
                 Ok(true)
             }
