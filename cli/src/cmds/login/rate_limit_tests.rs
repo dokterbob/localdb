@@ -509,7 +509,7 @@ async fn a_token_retry_that_wakes_past_the_deadline_is_not_sent() {
         tokio::time::advance(past_deadline + secs(1)).await;
     });
 
-    let result = flow::TOKEN_RETRY_SLEEPING
+    let result = RATE_LIMIT_RETRY_SLEEPING
         .scope(
             sleeping,
             exchange_code_for_tokens(

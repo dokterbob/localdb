@@ -4,7 +4,8 @@
 //! (`flow`) against a running daemon's `/authorize` + `/token` routes and
 //! caches the resulting access/refresh token pair in `credentials.json`
 //! (`crate::credentials::write_entry`). `logout` revokes the cached tokens
-//! (`/revoke`, best-effort) and clears the cached entry.
+//! (`/revoke`, waiting out the daemon's rate limiter within a deadline) and
+//! clears the cached entry only once every one is revoked.
 //!
 //! No domain logic lives here (specs/01-architecture.md §1) — this module
 //! is thin HTTP-client orchestration: PKCE/state generation is
@@ -362,7 +363,8 @@ async fn perform_invite_login(
 }
 
 /// Upper bound on how long a single `Retry-After`-driven wait may stretch
-/// a login (the invite poll loop, or a rate-limited `/token` exchange),
+/// a login or logout (the invite poll loop, a rate-limited `/token`
+/// exchange, or a rate-limited `/revoke`),
 /// regardless of what value the header carries — a hostile or merely broken
 /// daemon must not be able to stall `login` indefinitely with one absurd
 /// value (e.g. `Retry-After: 315360000`).
@@ -380,6 +382,58 @@ fn rate_limit_wait(
     retry_after
         .unwrap_or(floor)
         .clamp(floor, MAX_RATE_LIMIT_WAIT)
+}
+
+/// The shortest wait before resending a request the daemon's rate limiter
+/// refused, whatever its `Retry-After` says.
+const RATE_LIMIT_RETRY_FLOOR: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Test-only signal, notified once a rate-limited request has passed
+    /// [`send_until_not_rate_limited`]'s pre-sleep deadline check and
+    /// created its backoff sleep, so a test can pause and jump the clock
+    /// while that sleep is pending.
+    static RATE_LIMIT_RETRY_SLEEPING: std::sync::Arc<tokio::sync::Notify>;
+}
+
+/// Send the request `send` builds until the daemon answers with anything
+/// but `429`, and return that response. The daemon's per-address rate
+/// limiter answers before any handler runs, so a `429`'d request had no
+/// effect and the identical request is sent again after [`rate_limit_wait`]
+/// (its `Retry-After`, at least [`RATE_LIMIT_RETRY_FLOOR`]). A `429`'s body
+/// is never read: a proxy that stalls it must not hold up the retry.
+///
+/// `Ok(None)` means the daemon is still rate-limiting and `deadline_at`
+/// leaves no room for another attempt: either the next wait would end past
+/// it (nothing is slept), or the sleep woke at or past it (a suspended
+/// machine, a stalled runtime) — nothing is resent either way. `Err` is a
+/// transport failure from `send`, returned as-is.
+async fn send_until_not_rate_limited<F, Fut>(
+    mut send: F,
+    deadline_at: tokio::time::Instant,
+) -> Result<Option<reqwest::Response>, reqwest::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+{
+    loop {
+        let resp = send().await?;
+        if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Ok(Some(resp));
+        }
+        let wait = rate_limit_wait(retry_after_duration(resp.headers()), RATE_LIMIT_RETRY_FLOOR);
+        if tokio::time::Instant::now() + wait > deadline_at {
+            return Ok(None);
+        }
+        let sleep = tokio::time::sleep(wait);
+        #[cfg(test)]
+        let _ = RATE_LIMIT_RETRY_SLEEPING.try_with(|sleeping| sleeping.notify_one());
+        sleep.await;
+        if tokio::time::Instant::now() >= deadline_at {
+            return Ok(None);
+        }
+    }
 }
 
 /// How many consecutive `429`s this loop tolerates before giving up.
@@ -670,6 +724,24 @@ pub(crate) async fn run_logout_async(ctx: &CliContext, url: Option<&str>) {
     }
 }
 
+/// The most time logout spends on its `/revoke` requests, rate-limit
+/// backoff included, before giving up with the cache retained. Long enough
+/// to wait out a `Retry-After` for each cached secret under the daemon's
+/// default limits, short enough that a daemon refusing every request still
+/// lets `logout` fail promptly with a retryable error.
+const LOGOUT_REVOKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Revoke every cached secret for `base_url` at `/revoke`, then remove the
+/// cache entry. Any secret that cannot be revoked — a non-success status, a
+/// daemon still rate-limiting at [`LOGOUT_REVOKE_DEADLINE`], or an
+/// unreachable daemon — keeps the whole entry so a later logout can retry.
+///
+/// The refresh token goes first: revoking it revokes its whole rotation
+/// family, the paired access token included, so the session ends with the
+/// first revocation the daemon accepts, and a rate limit hit later in the
+/// logout can only leave an already-dead token unconfirmed — never a live
+/// refresh token. The access token is still sent afterwards, for a session
+/// whose tokens do not share a family.
 async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<bool, Error> {
     let storage_error = |e: std::io::Error| Error::Internal {
         message: format!("credential cache: {e}"),
@@ -680,17 +752,23 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
         .map_err(storage_error)?;
     if let Some(entry) = lock.lookup(base_url) {
         let client = build_http_client(std::time::Duration::from_secs(10))?;
-        for secret in [entry.access_token, entry.refresh_token, entry.secret]
+        let deadline_at = tokio::time::Instant::now() + LOGOUT_REVOKE_DEADLINE;
+        for secret in [entry.refresh_token, entry.access_token, entry.secret]
             .into_iter()
             .flatten()
         {
-            let response = client
-                .post(format!("{base_url}/revoke"))
-                .form(&[("token", secret)])
-                .send()
-                .await
-                .map_err(|_| Error::DaemonUnreachable)?;
-            if !response.status().is_success() {
+            let response = send_until_not_rate_limited(
+                || {
+                    client
+                        .post(format!("{base_url}/revoke"))
+                        .form(&[("token", secret.as_str())])
+                        .send()
+                },
+                deadline_at,
+            )
+            .await
+            .map_err(|_| Error::DaemonUnreachable)?;
+            if !response.is_some_and(|response| response.status().is_success()) {
                 return Err(Error::Internal {
                     message: "logout could not revoke credentials; cache retained, retry logout"
                         .into(),
@@ -724,6 +802,8 @@ async fn resolve_login_base_url(ctx: &CliContext, url: Option<&str>) -> String {
     }
 }
 
+#[cfg(test)]
+mod logout_tests;
 #[cfg(test)]
 mod rate_limit_tests;
 #[cfg(test)]

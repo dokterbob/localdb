@@ -559,9 +559,12 @@ Options:
       --url <URL>  Daemon base URL (default: auto-detected running daemon)
 ```
 
-Calls `POST /revoke` for the cached credentials and removes the entry only after successful
-revocation. A network or server failure returns an error and retains the cache so logout can be
-retried. Logout affects those credentials, not separate sessions on other clients.
+Calls `POST /revoke` for the cached credentials (the refresh token first, which also revokes its
+paired access token) and removes the entry only after successful revocation. A revocation the
+daemon's rate limiter refuses (`429`) is resent after its `Retry-After`, clamped to between 1 and 60
+seconds, for up to 60 seconds in total. A network or server failure, or a rate limit that outlasts
+that deadline, returns an error and retains the cache so logout can be retried. Logout affects those
+credentials, not separate sessions on other clients.
 
 Credential mutations are serialized across CLI processes. Concurrent commands share one token
 refresh, and updates preserve credentials for other servers.

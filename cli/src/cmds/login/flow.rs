@@ -24,8 +24,7 @@ use localdb_core::{
 };
 
 use super::{
-    callback, credentials_file_ready, rate_limit_wait, retry_after_duration, write_credential,
-    CLIENT_ID,
+    callback, credentials_file_ready, send_until_not_rate_limited, write_credential, CLIENT_ID,
 };
 use crate::{credentials::CredentialEntry, daemon_client::build_http_client};
 
@@ -626,18 +625,6 @@ pub(super) fn build_authorize_url(
     format!("{base_url}/authorize?{query}")
 }
 
-/// The shortest wait before resending a `/token` exchange the daemon's rate
-/// limiter refused, whatever its `Retry-After` says.
-const TOKEN_RETRY_FLOOR: Duration = Duration::from_secs(1);
-
-#[cfg(test)]
-tokio::task_local! {
-    /// Test-only signal, notified once a rate-limited `/token` exchange has
-    /// passed its pre-sleep deadline check and created its backoff sleep, so
-    /// a paused-clock test can jump the clock while that sleep is pending.
-    pub(super) static TOKEN_RETRY_SLEEPING: std::sync::Arc<tokio::sync::Notify>;
-}
-
 /// Redeem `code` at `/token`. A `400` whose `error` is `invalid_grant` is
 /// [`ExchangeError::InvalidGrant`]; every other failure is
 /// [`ExchangeError::Failed`], classified by [`classify_token_error`]. The
@@ -646,10 +633,9 @@ tokio::task_local! {
 ///
 /// A `429` comes from the daemon's per-address rate limiter, which answers
 /// before the `/token` handler runs, so the code is still unredeemed: the
-/// same exchange is sent again after [`rate_limit_wait`] (its `Retry-After`,
-/// at least [`TOKEN_RETRY_FLOOR`]), for as long as that wait ends before
-/// `deadline_at`. A wait that would end past it, or a sleep that wakes at or
-/// past it, gives up with `Error::RateLimited` instead, without resending.
+/// same exchange is sent again by [`send_until_not_rate_limited`] for as
+/// long as `deadline_at` allows. Once it gives up, so does the exchange,
+/// with `Error::RateLimited` and without resending.
 pub(super) async fn exchange_code_for_tokens(
     base_url: &str,
     code: &str,
@@ -658,38 +644,24 @@ pub(super) async fn exchange_code_for_tokens(
     deadline_at: tokio::time::Instant,
 ) -> Result<(String, Option<String>, i64), ExchangeError> {
     let client = build_http_client(Duration::from_secs(30)).map_err(ExchangeError::Failed)?;
-    let resp = loop {
-        let resp = client
-            .post(format!("{base_url}/token"))
-            .form(&[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", redirect_uri),
-                ("client_id", CLIENT_ID),
-                ("code_verifier", verifier),
-            ])
-            .send()
-            .await
-            .map_err(|_| ExchangeError::Failed(Error::DaemonUnreachable))?;
-        if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
-            break resp;
-        }
-        // The body of a `429` is never read: a proxy that stalls it must
-        // not hold up the retry.
-        let wait = rate_limit_wait(retry_after_duration(resp.headers()), TOKEN_RETRY_FLOOR);
-        if tokio::time::Instant::now() + wait > deadline_at {
-            return Err(token_rate_limited());
-        }
-        let sleep = tokio::time::sleep(wait);
-        #[cfg(test)]
-        let _ = TOKEN_RETRY_SLEEPING.try_with(|sleeping| sleeping.notify_one());
-        sleep.await;
-        // The sleep can overrun (a suspended machine, a stalled runtime): a
-        // wake-up at or past the deadline gives up rather than resend.
-        if tokio::time::Instant::now() >= deadline_at {
-            return Err(token_rate_limited());
-        }
-    };
+    let resp = send_until_not_rate_limited(
+        || {
+            client
+                .post(format!("{base_url}/token"))
+                .form(&[
+                    ("grant_type", "authorization_code"),
+                    ("code", code),
+                    ("redirect_uri", redirect_uri),
+                    ("client_id", CLIENT_ID),
+                    ("code_verifier", verifier),
+                ])
+                .send()
+        },
+        deadline_at,
+    )
+    .await
+    .map_err(|_| ExchangeError::Failed(Error::DaemonUnreachable))?
+    .ok_or_else(token_rate_limited)?;
 
     let status = resp.status();
     let json: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
