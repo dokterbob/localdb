@@ -291,9 +291,10 @@ pub enum Command {
         /// Redeem an invite token instead of an interactive login
         /// (specs/05-surfaces.md §2): `open`-mode invites complete
         /// immediately; `closed`-mode invites wait and poll until an admin
-        /// approves or denies. Mutually exclusive with `--no-browser` — no
-        /// browser is involved at all.
-        #[arg(long, conflicts_with = "no_browser")]
+        /// approves or denies. `-` reads the token from stdin, which keeps it
+        /// out of argv, where other local users can see it. Mutually
+        /// exclusive with `--no-browser` — no browser is involved at all.
+        #[arg(long, conflicts_with = "no_browser", value_name = "TOKEN|-")]
         invite: Option<String>,
 
         /// The requested user name for `--invite` (default: the OS login

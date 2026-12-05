@@ -19,7 +19,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use localdb_core::{
-    auth::{escape_control_chars, parse_pasted_authorization, PasteError, PastedAuth},
+    auth::{parse_pasted_authorization, PasteError, PastedAuth},
     Error,
 };
 
@@ -628,8 +628,10 @@ pub(super) fn build_authorize_url(
 /// Redeem `code` at `/token`. A `400` whose `error` is `invalid_grant` is
 /// [`ExchangeError::InvalidGrant`]; every other failure is
 /// [`ExchangeError::Failed`], classified by [`classify_token_error`]. The
-/// daemon's `error_description` is rendered through
-/// [`escape_control_chars`] before it reaches the terminal.
+/// message is chosen locally from the OAuth `error` code
+/// ([`token_error_message`]); the response's `error_description` is never
+/// printed, since whatever answers `/token` — a gateway in front of the
+/// daemon included — controls its text.
 ///
 /// A `429` comes from the daemon's per-address rate limiter, which answers
 /// before the `/token` handler runs, so the code is still unredeemed: the
@@ -667,12 +669,7 @@ pub(super) async fn exchange_code_for_tokens(
     let json: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
         let error_code = json.get("error").and_then(|v| v.as_str());
-        let msg = escape_control_chars(
-            json.get("error_description")
-                .and_then(|v| v.as_str())
-                .or(error_code)
-                .unwrap_or("token exchange failed"),
-        );
+        let msg = token_error_message(error_code);
         if status == reqwest::StatusCode::BAD_REQUEST && error_code == Some("invalid_grant") {
             return Err(ExchangeError::InvalidGrant(msg));
         }
@@ -699,6 +696,34 @@ pub(super) async fn exchange_code_for_tokens(
         .unwrap_or(3600);
 
     Ok((access_token, refresh_token, expires_in))
+}
+
+/// The message for a failed `/token` exchange, chosen from its OAuth
+/// `error` code (RFC 6749 §5.2). An unrecognised code is named only when
+/// it has the shape of one — at most 40 lowercase letters, digits or `_` —
+/// so a server-chosen string cannot put arbitrary text on the terminal.
+pub(super) fn token_error_message(error_code: Option<&str>) -> String {
+    let known = match error_code {
+        Some("invalid_grant") => {
+            "the code is wrong, expired, already used, or from another login attempt"
+        }
+        Some("invalid_client") => "the daemon does not recognise this client",
+        Some("invalid_request") => "the daemon rejected the token request as malformed",
+        Some("unauthorized_client" | "unsupported_grant_type") => {
+            "the daemon does not allow this client to sign in this way"
+        }
+        Some(code)
+            if !code.is_empty()
+                && code.len() <= 40
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            return format!("token exchange failed ({code})");
+        }
+        _ => "token exchange failed",
+    };
+    known.to_string()
 }
 
 /// The `/token` exchange gave up on the daemon's rate limiter within the

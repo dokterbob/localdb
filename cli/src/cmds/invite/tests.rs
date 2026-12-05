@@ -154,3 +154,18 @@ async fn approve_and_deny_direct_db_round_trip() {
     let requests = db.auth_store().list_access_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
 }
+
+#[test]
+fn a_requested_name_with_control_characters_is_printed_escaped() {
+    let line = request_line(&serde_json::json!({
+        "id": "01J0000000000000000000000",
+        "requested_name": "mallory\u{1b}[2K\r01J0000000000000000000001 'admin' [approved]",
+        "state": "pending",
+    }));
+    assert!(
+        !line.chars().any(char::is_control),
+        "no raw control character may reach the terminal: {line:?}"
+    );
+    assert!(line.contains(r"\u{1b}[2K\r"), "{line:?}");
+    assert!(line.ends_with("[pending]"), "{line:?}");
+}

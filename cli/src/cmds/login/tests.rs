@@ -225,6 +225,7 @@ async fn failed_logout_keeps_cache_for_retry() {
 }
 
 mod identity;
+mod input;
 mod invite;
 mod paste;
 mod preflight;

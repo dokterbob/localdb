@@ -444,10 +444,14 @@ Options:
       --no-browser             Don't open a browser automatically. The sign-in URL is always
                                printed; open it anywhere, then paste the address the browser ends
                                on (or the code) back here if it cannot reach this machine
-      --invite <INVITE>         Redeem an invite token instead of an interactive login
+      --invite <TOKEN|->        Redeem an invite token instead of an interactive login; `-`
+                                reads it from stdin
       --name <NAME>             The requested user name for --invite (default: the OS login
                                  name)
 ```
+
+`--url` must be an absolute `http`/`https` base URL without a user name or password, query or
+fragment; anything else is a usage error (exit 2) that does not repeat the URL.
 
 Without `--invite`, drives the OAuth2 authorization-code + PKCE flow: prints the daemon's
 `/authorize` sign-in URL to **stderr**, opens it in a browser, and starts a local loopback listener
@@ -469,7 +473,8 @@ the code was never looked at, so login waits the `Retry-After` delay (clamped to
 seconds) and sends the same exchange again, for as long as that wait ends before the login's
 deadline; once it would not, or the wait wakes past the deadline, login exits 5 with `rate_limited`.
 Any other failure of the exchange (the daemon unreachable, a server error) ends the login, because
-the daemon may already have used the code.
+the daemon may already have used the code. A failure is described from the OAuth `error` code alone;
+the response's `error_description` is not printed, since whatever answers `/token` chooses its text.
 
 `--no-browser` only skips opening the browser; the URL is printed either way, and it is the fallback
 whenever no browser opens. The opener's output never reaches stdout. On macOS and Windows it always
@@ -515,9 +520,11 @@ cached credential rather than use it. A cached credential is only ever sent to t
 URL it was stored for — not to another daemon served under a path of the same origin.
 
 With `--invite <token>` (T6): redeems the invite directly against `POST /v1/invites/redeem` — no
-browser round trip. `open`-mode invites persist the redeemed API key immediately; `closed`-mode
-invites print a "waiting for admin approval" message and poll until an admin approves (credential
-persisted) or denies (non-zero exit).
+browser round trip. A command line is visible to other users of the same machine (`ps`), so on a
+shared machine pass `--invite -` and give the token on stdin instead (`login` prompts for it on a
+terminal; `localdb login --invite - < token.txt` works too). `open`-mode invites persist the
+redeemed API key immediately; `closed`-mode invites print a "waiting for admin approval" message and
+poll until an admin approves (credential persisted) or denies (non-zero exit).
 
 On success (either path), `login` looks up the caller's resolved identity via `GET /v1/auth/me`,
 using the bearer the login flow just obtained, and reports it. This lookup is best-effort: the

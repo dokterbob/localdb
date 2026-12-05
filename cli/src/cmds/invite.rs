@@ -12,7 +12,7 @@
 //! force past a running daemon.
 
 use localdb_core::{
-    auth::{AuthStore as _, InviteMode, MAX_RFC3339_DELTA_SECS},
+    auth::{escape_control_chars, AuthStore as _, InviteMode, MAX_RFC3339_DELTA_SECS},
     Error,
 };
 use serde_json::json;
@@ -371,14 +371,23 @@ fn print_requests_list(ctx: &CliContext, requests: Vec<serde_json::Value>) {
         println!("No access requests.");
     } else {
         for r in &requests {
-            println!(
-                "{} '{}' [{}]",
-                r["id"].as_str().unwrap_or("?"),
-                r["requested_name"].as_str().unwrap_or("?"),
-                r["state"].as_str().unwrap_or("?"),
-            );
+            println!("{}", request_line(r));
         }
     }
+}
+
+/// One `invite requests` line. Every field goes through
+/// `escape_control_chars`: the requested name is chosen by whoever redeemed
+/// the invite, and a control character in it must not reach the admin's
+/// terminal raw, where it could rewrite or hide other lines.
+fn request_line(r: &serde_json::Value) -> String {
+    let field = |key: &str| escape_control_chars(r[key].as_str().unwrap_or("?"));
+    format!(
+        "{} '{}' [{}]",
+        field("id"),
+        field("requested_name"),
+        field("state")
+    )
 }
 
 /// `localdb invite approve <request-id>`

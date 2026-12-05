@@ -29,7 +29,7 @@
 //! management lives in `cli/src/cmds/invite.rs`.
 
 use localdb_core::{
-    auth::{AuthStore as _, Role, UserRow},
+    auth::{escape_control_chars, AuthStore as _, Role, UserRow},
     Error,
 };
 use serde_json::json;
@@ -81,14 +81,17 @@ fn print_user_list(ctx: &CliContext, users: &[serde_json::Value]) {
         println!("No users.");
     } else {
         for u in users {
-            println!(
-                "{} [{}] {}",
-                u["name"].as_str().unwrap_or("?"),
-                u["role"].as_str().unwrap_or("?"),
-                u["id"].as_str().unwrap_or("?"),
-            );
+            println!("{}", user_line(u));
         }
     }
+}
+
+/// One `user list` line, every field through `escape_control_chars`: a user
+/// name can come from an invite redemption, and a control character in it
+/// must not reach the admin's terminal raw.
+fn user_line(u: &serde_json::Value) -> String {
+    let field = |key: &str| escape_control_chars(u[key].as_str().unwrap_or("?"));
+    format!("{} [{}] {}", field("name"), field("role"), field("id"))
 }
 
 /// Non-fatal warning for the `--direct-db` escape hatch (see module doc):
@@ -483,9 +486,9 @@ fn print_key_list(ctx: &CliContext, keys: &[serde_json::Value]) {
         } else {
             ""
         };
-        let id = k["id"].as_str().unwrap_or("?");
+        let id = escape_control_chars(k["id"].as_str().unwrap_or("?"));
         if show_owner {
-            let owner = k["user"].as_str().unwrap_or("?");
+            let owner = escape_control_chars(k["user"].as_str().unwrap_or("?"));
             println!("{id} ({owner}){revoked}");
         } else {
             println!("{id}{revoked}");

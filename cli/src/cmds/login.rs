@@ -15,6 +15,7 @@
 //! this just drives the HTTP round trips a browser would.
 
 use localdb_core::{
+    auth::escape_control_chars,
     config::loader::{load_config, LoadOptions},
     Error,
 };
@@ -36,12 +37,13 @@ use flow::perform_login;
 
 const CLIENT_ID: &str = localdb_core::auth::LOCALDB_CLI_CLIENT_ID;
 
-/// `localdb login [--url <base>] [--no-browser] [--invite <token>]
+/// `localdb login [--url <base>] [--no-browser] [--invite <token>|-]
 /// [--name <name>]`
 ///
 /// `--invite` takes an entirely different, browser-free path
 /// (`perform_invite_login`) — see its doc comment for why direct redemption
 /// is primary over forwarding to the `/authorize?invite=` consent page.
+/// `--invite -` reads the token from stdin ([`INVITE_FROM_STDIN`]).
 pub fn run_login(
     ctx: &CliContext,
     url: Option<&str>,
@@ -76,10 +78,19 @@ pub(crate) async fn run_login_async(
     let base_url = resolve_login_base_url(ctx, url).await;
 
     if let Some(token) = invite {
+        let token = if token == INVITE_FROM_STDIN {
+            prompt_for_invite_on_terminal();
+            match read_invite_token(std::io::stdin().lock()) {
+                Ok(token) => token,
+                Err(e) => exit_err(&e, ctx.json),
+            }
+        } else {
+            token.to_string()
+        };
         match perform_invite_login(
             ctx,
             &base_url,
-            token,
+            &token,
             name,
             std::time::Duration::from_secs(1),
         )
@@ -104,6 +115,38 @@ pub(crate) async fn run_login_async(
         Ok(bearer) => report_login_success(ctx, &base_url, &bearer).await,
         Err(e) => exit_err(&e, ctx.json),
     }
+}
+
+/// The `--invite` value that reads the token from stdin instead, so it never
+/// appears in argv, where other local users can see it (`ps`,
+/// `/proc/<pid>/cmdline`).
+const INVITE_FROM_STDIN: &str = "-";
+
+/// Prompt on stderr for the invite token, when stdin is a terminal (a pipe
+/// needs no prompt).
+fn prompt_for_invite_on_terminal() {
+    use std::io::IsTerminal as _;
+    if std::io::stdin().is_terminal() {
+        eprint!("Invite token: ");
+    }
+}
+
+/// Read the invite token from the first line of `reader`, trimmed. An empty
+/// line or no input at all is a usage error (exit 2).
+fn read_invite_token(mut reader: impl std::io::BufRead) -> Result<String, Error> {
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| Error::InvalidRequest {
+            message: format!("cannot read the invite token from stdin: {e}"),
+        })?;
+    let token = line.trim();
+    if token.is_empty() {
+        return Err(Error::InvalidRequest {
+            message: "--invite - expects the invite token on stdin, but none was given".to_string(),
+        });
+    }
+    Ok(token.to_string())
 }
 
 /// Report a completed login: look up the caller's resolved identity via
@@ -182,9 +225,12 @@ fn print_login_result(ctx: &CliContext, result: &LoginResult) {
         }));
     } else {
         match (&result.name, &result.role) {
-            (Some(name), Some(role)) => {
-                println!("Logged in to {} as '{name}' ({role}).", result.base_url)
-            }
+            (Some(name), Some(role)) => println!(
+                "Logged in to {} as '{}' ({}).",
+                result.base_url,
+                escape_control_chars(name),
+                escape_control_chars(role)
+            ),
             _ => println!("Logged in to {}.", result.base_url),
         }
     }
@@ -342,8 +388,9 @@ async fn perform_invite_login(
 
         if !ctx.json {
             println!(
-                "Waiting for admin approval (request id: {request_id})... \
-                 ask an admin to run `localdb invite approve {request_id}`."
+                "Waiting for admin approval (request id: {id})... \
+                 ask an admin to run `localdb invite approve {id}`.",
+                id = escape_control_chars(&request_id)
             );
         }
 
@@ -803,7 +850,10 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
 /// §2).
 async fn resolve_login_base_url(ctx: &CliContext, url: Option<&str>) -> String {
     if let Some(u) = url {
-        return u.trim_end_matches('/').to_string();
+        return match checked_base_url(u) {
+            Ok(base_url) => base_url,
+            Err(e) => exit_err(&e, ctx.json),
+        };
     }
     let options = LoadOptions {
         config_path: ctx.config.clone(),
@@ -817,6 +867,30 @@ async fn resolve_login_base_url(ctx: &CliContext, url: Option<&str>) -> String {
         DaemonState::Running { base_url } => base_url,
         DaemonState::NotRunning => exit_err(&Error::DaemonUnreachable, ctx.json),
     }
+}
+
+/// Check a daemon base URL given to `login`/`logout`, before it is printed,
+/// requested or used as a credentials key, and return it without a trailing
+/// `/`. It must be an absolute `http`/`https` URL with no user info, query
+/// or fragment: user info would put a password on the terminal and in
+/// `credentials.json`, and a query or fragment cannot be part of a base URL
+/// the daemon's routes are appended to. The error does not repeat the URL,
+/// which may hold a password.
+fn checked_base_url(url: &str) -> Result<String, Error> {
+    let invalid = |problem: &str| Error::InvalidRequest {
+        message: format!("--url {problem}; pass the daemon's base URL, e.g. http://127.0.0.1:7700"),
+    };
+    let parsed = url::Url::parse(url).map_err(|_| invalid("is not an absolute URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(invalid("must use http or https"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(invalid("must not contain a user name or password"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(invalid("must not contain a query (?) or fragment (#)"));
+    }
+    Ok(url.trim_end_matches('/').to_string())
 }
 
 #[cfg(test)]

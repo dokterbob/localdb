@@ -1,0 +1,69 @@
+//! What `login` accepts before it contacts anything: the `--url` it is
+//! given, and an invite token read from stdin (`--invite -`).
+
+use super::*;
+
+#[test]
+fn a_plain_base_url_is_accepted_without_its_trailing_slash() {
+    assert_eq!(
+        checked_base_url("https://gw.example/team/").unwrap(),
+        "https://gw.example/team"
+    );
+    assert_eq!(
+        checked_base_url("http://127.0.0.1:7700").unwrap(),
+        "http://127.0.0.1:7700"
+    );
+}
+
+#[test]
+fn a_url_with_user_info_query_or_fragment_is_a_usage_error_that_does_not_echo_it() {
+    for url in [
+        "https://alice:hunter2@gw.example",
+        "https://alice@gw.example",
+        "https://gw.example/?token=hunter2",
+        "https://gw.example/#hunter2",
+        "ftp://gw.example",
+        "gw.example:7700",
+    ] {
+        let error = checked_base_url(url).expect_err(url);
+        assert!(matches!(error, Error::InvalidRequest { .. }), "{url}");
+        assert_eq!(error.exit_code(), 2, "{url}");
+        assert!(
+            !error.to_string().contains("hunter2"),
+            "the error must not repeat the URL"
+        );
+    }
+}
+
+#[test]
+fn the_invite_token_is_the_first_stdin_line_trimmed() {
+    let token = read_invite_token(std::io::Cursor::new("  ldb_invite-token \nignored\n")).unwrap();
+    assert!(token == "ldb_invite-token");
+}
+
+#[test]
+fn an_empty_stdin_is_a_usage_error() {
+    for input in ["", "\n", "   \n"] {
+        let error = read_invite_token(std::io::Cursor::new(input)).unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{input:?}");
+    }
+}
+
+#[test]
+fn a_token_error_is_described_locally_not_by_the_server() {
+    assert!(flow::token_error_message(Some("invalid_grant")).contains("expired"));
+    assert_eq!(
+        flow::token_error_message(Some("temporarily_unavailable")),
+        "token exchange failed (temporarily_unavailable)"
+    );
+    for hostile in [
+        "\u{1b}[2Jgo to evil.example",
+        "Please re-enter your password at x",
+    ] {
+        assert_eq!(
+            flow::token_error_message(Some(hostile)),
+            "token exchange failed"
+        );
+    }
+    assert_eq!(flow::token_error_message(None), "token exchange failed");
+}
