@@ -296,3 +296,34 @@ pub async fn logout_revokes_family_but_not_a_minted_key<S: AuthStore>(store: Arc
         "logout must not revoke a key minted under the session"
     );
 }
+
+/// A refresh token revoked by `/revoke` or logout was never superseded by a
+/// rotation, so presenting it again is a stale credential, not reuse: a
+/// plain `Unauthorized` that leaves a key minted under the session alone
+/// and records no compromise marker for the family.
+pub async fn revoked_but_never_rotated_refresh_token_is_not_reuse<S: AuthStore>(store: Arc<S>) {
+    let svc = AuthService::new(store);
+    let user = make_user(&svc, "tokens-revoked-not-reuse").await;
+    let (_access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let family = refresh.row.family_id.clone().unwrap();
+    let key = svc
+        .issue_api_key_minted_by(&user.id, Some(family.clone()))
+        .await
+        .unwrap();
+    assert!(svc.revoke_by_secret(&refresh.secret).await.unwrap());
+
+    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    assert!(matches!(err, Error::Unauthorized { .. }));
+
+    assert!(
+        svc.authenticate(&key.secret).await.is_ok(),
+        "presenting a revoked, never-rotated refresh token must not sweep its family"
+    );
+    // A compromise marker on the family would refuse this insert.
+    assert!(
+        svc.issue_api_key_minted_by(&user.id, Some(family))
+            .await
+            .is_ok(),
+        "presenting a revoked, never-rotated refresh token must not mark its family compromised"
+    );
+}

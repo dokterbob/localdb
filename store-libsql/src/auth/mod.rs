@@ -129,6 +129,10 @@ impl AuthStore for LibsqlAuthStore {
         tokens::find_token(&self.conn, id).await
     }
 
+    async fn has_rotation_successor(&self, id: &str) -> Result<bool, Error> {
+        tokens::has_rotation_successor_on(&self.conn.reader(), id).await
+    }
+
     async fn revoke_token(&self, id: &str) -> Result<bool, Error> {
         let now = localdb_core::ingestion::now_rfc3339();
         tokens::revoke_token(&self.conn, id, &now).await

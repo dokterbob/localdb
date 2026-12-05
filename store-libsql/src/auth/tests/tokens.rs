@@ -377,7 +377,30 @@ async fn rotate_tokens_wrong_kind_is_ineligible_not_reuse() {
 }
 
 #[tokio::test]
-async fn rotate_tokens_already_revoked_refresh_token_is_already_rotated() {
+async fn rotate_tokens_superseded_refresh_token_is_already_rotated() {
+    let (_dir, _backend, store) = make_store().await;
+    store
+        .create_user(&make_user("u1", "alice", Role::Admin))
+        .await
+        .unwrap();
+    let mut refresh = make_token("t1", "u1", TokenKind::Refresh, "hash-a");
+    refresh.revoked_at = Some(localdb_core::auth::rfc3339_from_now(0));
+    store.insert_token(&refresh).await.unwrap();
+    let mut successor = make_token("t0", "u1", TokenKind::Refresh, "hash-s");
+    successor.rotated_from = Some("t1".to_string());
+    store.insert_token(&successor).await.unwrap();
+
+    let access = make_token("t2", "u1", TokenKind::Access, "hash-b");
+    let new_refresh = make_token("t3", "u1", TokenKind::Refresh, "hash-c");
+    let outcome = store
+        .rotate_tokens("t1", &access, &new_refresh)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RotateOutcome::AlreadyRotated);
+}
+
+#[tokio::test]
+async fn rotate_tokens_revoked_refresh_token_without_successor_is_ineligible() {
     let (_dir, _backend, store) = make_store().await;
     store
         .create_user(&make_user("u1", "alice", Role::Admin))
@@ -393,7 +416,7 @@ async fn rotate_tokens_already_revoked_refresh_token_is_already_rotated() {
         .rotate_tokens("t1", &access, &new_refresh)
         .await
         .unwrap();
-    assert_eq!(outcome, RotateOutcome::AlreadyRotated);
+    assert_eq!(outcome, RotateOutcome::Ineligible);
 }
 
 #[tokio::test]

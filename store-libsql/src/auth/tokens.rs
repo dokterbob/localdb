@@ -96,6 +96,23 @@ pub(crate) async fn find_token(db: &LibsqlDb, id: &str) -> Result<Option<AuthTok
     }
 }
 
+/// Whether any token names `id` as its `rotated_from`: the refresh token
+/// `id` was consumed by a rotation, so presenting it again is reuse rather
+/// than a merely revoked credential.
+pub(super) async fn has_rotation_successor_on(
+    conn: &libsql::Connection,
+    id: &str,
+) -> Result<bool, Error> {
+    let mut rows = conn
+        .query(
+            "SELECT 1 FROM auth_tokens WHERE rotated_from = ? LIMIT 1",
+            [id],
+        )
+        .await
+        .map_err(map_libsql_err)?;
+    Ok(rows.next().await.map_err(map_libsql_err)?.is_some())
+}
+
 pub(crate) async fn revoke_token(db: &LibsqlDb, id: &str, revoked_at: &str) -> Result<bool, Error> {
     let conn = db.writer().await;
     let n = conn

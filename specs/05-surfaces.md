@@ -613,8 +613,10 @@ clients own presentation.
 and stored at rest only as a blake3 hash — never a password anywhere. A login session mints an
 access token (1h) and a refresh token (30d) sharing one rotation family; refresh tokens rotate on
 every use with reuse detection, strictly — a refresh token presented after it has already been
-rotated away revokes the family, with no grace window. An _expired_, wrong-kind, or unknown refresh
-token is a plain `401 unauthorized` instead: not evidence of theft, so it never triggers a
+rotated away revokes the family, with no grace window. Only a _superseded_ refresh token counts as
+reuse: one a rotation replaced (a successor names it as `rotated_from`). An _expired_, wrong-kind,
+or unknown refresh token, or one revoked without being rotated (`POST /revoke`, logout, a family
+revoke), is a plain `401 unauthorized` instead: not evidence of theft, so it never triggers a
 revocation. Presenting an already-rotated (and still unexpired) refresh token revokes the entire
 _compromise closure_ of its family: the family itself (every access token issued alongside it, the
 initial one and every rotated replacement), any API key minted while authenticated by that session
@@ -784,8 +786,10 @@ third of a request/second, so fifteen waiters fit), and every poller backs off o
 failing. `localdb logout` sends one `/revoke` per cached secret and resends a rate-limited one after
 its `Retry-After` (clamped to 1–60s), giving up with the cache retained once its 60s deadline would
 be passed — so a bucket as small as burst 1 still lets a logout finish rather than leave the refresh
-token live. The `/.well-known/*` discovery documents are never limited — they are static and a
-client needs them before it can attempt any of the routes above.
+token live. Each secret is dropped from the cached entry as soon as its revocation succeeds, so a
+logout that fails part-way never leaves an already-revoked refresh token cached. The
+`/.well-known/*` discovery documents are never limited — they are static and a client needs them
+before it can attempt any of the routes above.
 
 **Client address resolution (`server::auth::trusted_proxy`):** resolution produces one of three
 cases (`trusted_proxy::ClientAddr`), and only the first is ever exempt from the rate limit as a

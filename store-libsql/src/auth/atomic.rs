@@ -175,7 +175,9 @@ pub(super) async fn rotate_tokens_at(
 /// Classify why the conditional revoke in `rotate_tokens` affected zero
 /// rows: unknown id / wrong kind / expired is `Ineligible` (not reuse); a
 /// known, not-expired refresh token that is already revoked is
-/// `AlreadyRotated` (reuse).
+/// `AlreadyRotated` (reuse) only if a rotation superseded it — one revoked
+/// by `/revoke`, logout or a family revoke has no successor and is
+/// `Ineligible`.
 async fn classify_rotation_failure(
     conn: &libsql::Connection,
     old_id: &str,
@@ -199,7 +201,11 @@ async fn classify_rotation_failure(
         return Ok(RotateOutcome::Ineligible);
     }
     Ok(if revoked_at.is_some() {
-        RotateOutcome::AlreadyRotated
+        if super::tokens::has_rotation_successor_on(conn, old_id).await? {
+            RotateOutcome::AlreadyRotated
+        } else {
+            RotateOutcome::Ineligible
+        }
     } else {
         // Not expired, right kind, not revoked, yet the UPDATE above
         // affected nothing — shouldn't happen; treat conservatively as no

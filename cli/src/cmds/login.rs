@@ -734,7 +734,10 @@ const LOGOUT_REVOKE_DEADLINE: std::time::Duration = std::time::Duration::from_se
 /// Revoke every cached secret for `base_url` at `/revoke`, then remove the
 /// cache entry. Any secret that cannot be revoked — a non-success status, a
 /// daemon still rate-limiting at [`LOGOUT_REVOKE_DEADLINE`], or an
-/// unreachable daemon — keeps the whole entry so a later logout can retry.
+/// unreachable daemon — keeps the entry so a later logout can retry. Each
+/// secret is dropped from the cached entry as soon as its revocation
+/// succeeds, so a retained entry never holds a refresh token the daemon has
+/// already revoked — a later command presenting it would only fail.
 ///
 /// The refresh token goes first: revoking it revokes its whole rotation
 /// family, the paired access token included, so the session ends with the
@@ -750,13 +753,19 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
     let lock = crate::credentials::CredentialLock::acquire(path)
         .await
         .map_err(storage_error)?;
-    if let Some(entry) = lock.lookup(base_url) {
+    if let Some(mut entry) = lock.lookup(base_url) {
         let client = build_http_client(std::time::Duration::from_secs(10))?;
         let deadline_at = tokio::time::Instant::now() + LOGOUT_REVOKE_DEADLINE;
-        for secret in [entry.refresh_token, entry.access_token, entry.secret]
-            .into_iter()
-            .flatten()
-        {
+        type Slot = fn(&mut CredentialEntry) -> &mut Option<String>;
+        let slots: [Slot; 3] = [
+            |e| &mut e.refresh_token,
+            |e| &mut e.access_token,
+            |e| &mut e.secret,
+        ];
+        for slot in slots {
+            let Some(secret) = slot(&mut entry).clone() else {
+                continue;
+            };
             let response = send_until_not_rate_limited(
                 || {
                     client
@@ -775,6 +784,8 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
                     correlation_id: "logout_revoke".into(),
                 });
             }
+            *slot(&mut entry) = None;
+            lock.write(base_url, entry.clone()).map_err(storage_error)?;
         }
     }
     lock.remove(base_url).map_err(storage_error)

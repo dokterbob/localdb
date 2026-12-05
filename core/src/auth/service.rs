@@ -430,9 +430,11 @@ impl<S: AuthStore> AuthService<S> {
     }
 
     /// Redeem a refresh token for a new access + refresh pair, rotating the
-    /// refresh token (D1). Reuse of an already-rotated (revoked) refresh
+    /// refresh token (D1). Reuse of an already-rotated (superseded) refresh
     /// token revokes its entire family and returns `Unauthorized` — the
-    /// standard mitigation for refresh-token theft.
+    /// standard mitigation for refresh-token theft. A refresh token revoked
+    /// without being rotated (`/revoke`, logout) is a plain `Unauthorized`
+    /// with no family sweep.
     pub async fn rotate_refresh_token(
         &self,
         presented_secret: &str,
@@ -466,11 +468,18 @@ impl<S: AuthStore> AuthService<S> {
         }
 
         if token.revoked_at.is_some() {
+            // Only a refresh token a rotation superseded is evidence of
+            // theft: one revoked by `/revoke`, logout or a family revoke has
+            // no successor, and presenting it is a plain stale credential.
+            if !self.store.has_rotation_successor(&token.id).await? {
+                return Err(Error::Unauthorized {
+                    message: "refresh token has been revoked".to_string(),
+                });
+            }
             // Someone presented a refresh token that was already rotated
-            // away (or explicitly revoked) — treat as theft and burn the
-            // whole family, plus any API key minted under it, so a
-            // stolen session can't be replayed indefinitely or escalated
-            // into a permanent key.
+            // away — treat as theft and burn the whole family, plus any API
+            // key minted under it, so a stolen session can't be replayed
+            // indefinitely or escalated into a permanent key.
             if let Some(family) = &token.family_id {
                 self.store.revoke_compromised_family(family).await?;
             }

@@ -157,6 +157,14 @@ macro_rules! auth_store_contract_tests {
             $crate::auth::contract::tokens::logout_revokes_family_but_not_a_minted_key(store)
                 .await;
         }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn tokens_revoked_but_never_rotated_refresh_token_is_not_reuse() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::tokens::revoked_but_never_rotated_refresh_token_is_not_reuse(
+                store,
+            )
+            .await;
+        }
 
         // -------------------------------------------------------------
         // Tokens — direct store-level cases
@@ -170,6 +178,14 @@ macro_rules! auth_store_contract_tests {
         async fn tokens_store_rotate_already_rotated_refresh_token_direct() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::tokens_store::rotate_already_rotated_refresh_token_direct(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn tokens_store_rotate_revoked_unsuperseded_refresh_token_direct() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::tokens_store::rotate_revoked_unsuperseded_refresh_token_direct(
                 store,
             )
             .await;

@@ -169,3 +169,35 @@ async fn a_failed_revocation_ends_logout_at_once_without_retrying() {
     );
     assert_eq!(tokens.lock().unwrap().len(), 1, "a 500 is not retried");
 }
+
+/// The refresh revocation succeeds and the access revocation fails: logout
+/// fails with the cache retained, but the retained entry no longer holds the
+/// refresh token the daemon already revoked.
+#[tokio::test]
+async fn a_failure_after_the_refresh_revocation_drops_the_refresh_token_from_the_cache() {
+    let (base_url, tokens) = revoke_endpoint(|n| match n {
+        1 => axum::http::StatusCode::OK.into_response(),
+        _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    })
+    .await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = cached_session(&dir, &base_url);
+
+    let result = revoke_and_remove(&path, &base_url).await;
+
+    assert!(
+        is_cache_retained_error(&result),
+        "a 500 on the access revocation must fail the logout with the cache retained"
+    );
+    let entry = crate::credentials::lookup_entry(&path, &base_url)
+        .expect("the entry stays so a later logout can retry");
+    assert!(
+        entry.refresh_token.is_none(),
+        "the already-revoked refresh token must be dropped from the cache"
+    );
+    assert!(
+        entry.access_token.is_some(),
+        "the unrevoked access token stays cached for the retry"
+    );
+    assert_eq!(tokens.lock().unwrap().len(), 2, "refresh, then access");
+}

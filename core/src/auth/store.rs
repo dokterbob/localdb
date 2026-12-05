@@ -70,8 +70,8 @@ pub enum DemoteOutcome {
 /// calling `rotate_tokens` — so in the ordinary path the store only sees a
 /// genuinely eligible row and reports `Rotated`. A non-`Rotated` result
 /// means the row changed between that check and this call: concurrently
-/// rotated (reuse — the caller must revoke the family) or concurrently
-/// expired (not reuse — no revocation). The split matters because the two
+/// rotated (reuse — the caller must revoke the family), or concurrently
+/// expired or revoked without a successor (not reuse — no revocation). The split matters because the two
 /// layers must agree on the expiry boundary: a token expiring in the exact
 /// same second as "now" stays eligible, matching `core::auth::is_expired`'s
 /// own boundary (`expires_at < now`); only a strictly earlier `expires_at`
@@ -80,11 +80,14 @@ pub enum DemoteOutcome {
 pub enum RotateOutcome {
     /// The old refresh token was revoked and both replacements inserted.
     Rotated,
-    /// `old_id` is unknown, not a refresh token, or expired — not evidence
-    /// of reuse; the caller must not revoke anything.
+    /// `old_id` is unknown, not a refresh token, expired, or revoked
+    /// without ever having been rotated (no row names it as
+    /// `rotated_from`) — not evidence of reuse; the caller must not revoke
+    /// anything.
     Ineligible,
-    /// `old_id` names a refresh token that is not expired but is already
-    /// revoked — reuse; the caller must revoke the whole family.
+    /// `old_id` names a refresh token that is not expired, is already
+    /// revoked, and has a rotation successor — reuse of a superseded token;
+    /// the caller must revoke the whole family.
     AlreadyRotated,
 }
 
@@ -359,6 +362,12 @@ pub trait AuthStore: Send + Sync + 'static {
     /// "self or admin" (specs/05-surfaces.md §3.1), where the caller only
     /// has the token's ID, never its secret.
     async fn find_token(&self, id: &str) -> Result<Option<AuthTokenRow>, Error>;
+    /// Whether any token names `id` as its `rotated_from` — i.e. the refresh
+    /// token `id` was consumed by a rotation. Distinguishes reuse of a
+    /// superseded refresh token (a successor exists) from presentation of
+    /// one that was merely revoked (`/revoke`, logout, a family revoke),
+    /// which never creates a successor.
+    async fn has_rotation_successor(&self, id: &str) -> Result<bool, Error>;
     async fn revoke_token(&self, id: &str) -> Result<bool, Error>;
     /// Revoke every token sharing `family_id`. Called on explicit
     /// revocation (`AuthService::revoke_by_secret`'s refresh-token branch,

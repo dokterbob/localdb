@@ -249,7 +249,15 @@ impl AuthStore for FakeAuthStore {
             return Ok(RotateOutcome::Ineligible);
         }
         if row.revoked_at.is_some() {
-            return Ok(RotateOutcome::AlreadyRotated);
+            let superseded = inner
+                .tokens
+                .iter()
+                .any(|t| t.rotated_from.as_deref() == Some(old_id));
+            return Ok(if superseded {
+                RotateOutcome::AlreadyRotated
+            } else {
+                RotateOutcome::Ineligible
+            });
         }
         if inner.poison_next_insert_token {
             inner.poison_next_insert_token = false;
@@ -446,6 +454,16 @@ impl AuthStore for FakeAuthStore {
             .iter()
             .find(|t| t.id == id)
             .cloned())
+    }
+
+    async fn has_rotation_successor(&self, id: &str) -> Result<bool, Error> {
+        Ok(self
+            .inner
+            .read()
+            .await
+            .tokens
+            .iter()
+            .any(|t| t.rotated_from.as_deref() == Some(id)))
     }
 
     async fn revoke_token(&self, id: &str) -> Result<bool, Error> {
