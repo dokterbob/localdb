@@ -363,6 +363,12 @@ pub fn build_router(
             "/v1/invites/requests/{id}/poll",
             post(handlers::poll_access_request),
         )
+        // Inside the rate limiter, so a request it refuses never takes an
+        // in-flight slot.
+        .layer(middleware::from_fn_with_state(
+            auth::request_bounds::RequestBounds::public_auth(),
+            auth::request_bounds::bound_request,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::rate_limit::limit_abuse,

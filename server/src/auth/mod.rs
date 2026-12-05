@@ -13,6 +13,7 @@ pub mod middleware;
 pub mod oauth;
 pub mod rate_limit;
 pub mod register;
+pub mod request_bounds;
 pub mod trusted_proxy;
 
 use axum::{

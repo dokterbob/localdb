@@ -844,6 +844,14 @@ logout that fails part-way never leaves an already-revoked refresh token cached.
 `/.well-known/*` discovery documents are never limited — they are static and a client needs them
 before it can attempt any of the routes above.
 
+**Slow and concurrent requests on the public auth routes (`server::auth::request_bounds`):** the
+rate limiter counts requests, not how long each lasts, so the same rate-limited routes are also
+bounded in time and number. Each request must deliver its whole body within 10s (else `408`) and in
+at most 64 KiB (else `413`) before its handler runs, and at most 64 such requests are served at once
+across those routes — one past the cap is refused at once with `503` and `Retry-After: 1` rather
+than queued. A request the rate limiter refuses never takes a slot. These are fixed constants, not
+configuration.
+
 **Client address resolution (`server::auth::trusted_proxy`):** resolution produces one of three
 cases (`trusted_proxy::ClientAddr`), and only the first is ever exempt from the rate limit as a
 loopback caller:
