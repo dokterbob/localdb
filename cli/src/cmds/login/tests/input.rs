@@ -43,14 +43,22 @@ fn a_url_with_user_info_query_or_fragment_is_a_usage_error_that_does_not_echo_it
 
 #[test]
 fn the_invite_token_is_the_first_stdin_line_trimmed() {
-    let token = read_invite_token(std::io::Cursor::new("  ldb_invite-token \nignored\n")).unwrap();
-    assert!(token == "ldb_invite-token");
+    let token = read_invite_token(std::io::Cursor::new("  ldb_invite-token \nignored\n"))
+        .expect("a token on the first line is read");
+    assert!(
+        token == "ldb_invite-token",
+        "the token is the first line, trimmed"
+    );
 }
 
 #[test]
 fn an_empty_stdin_is_a_usage_error() {
     for input in ["", "\n", "   \n"] {
-        let error = read_invite_token(std::io::Cursor::new(input)).unwrap_err();
+        // `let ... else`, not `unwrap_err`: a wrongly accepted token must
+        // not be printed in the failure message.
+        let Err(error) = read_invite_token(std::io::Cursor::new(input)) else {
+            panic!("an empty stdin must be refused");
+        };
         assert_eq!(error.exit_code(), 2, "{input:?}");
     }
 }

@@ -3,7 +3,10 @@ use super::*;
 #[tokio::test]
 async fn static_bearer_current_returns_the_configured_secret() {
     let source = StaticBearer("ldb_static".to_string());
-    assert_eq!(source.current().await, Some("ldb_static".to_string()));
+    assert!(
+        source.current().await.as_deref() == Some("ldb_static"),
+        "a static bearer always offers its configured secret"
+    );
 }
 
 #[tokio::test]
@@ -45,13 +48,22 @@ async fn retry_token_gives_up_when_no_token_was_sent() {
     // nothing worth retrying — e.g. the initial handshake never had a
     // bearer to begin with.
     let client = client_with(Some("ldb_new"));
-    assert_eq!(client.retry_token(None).await, None);
+    assert!(
+        client.retry_token(None).await.is_none(),
+        "no token was sent, so there is nothing to retry"
+    );
 }
 
 #[tokio::test]
 async fn retry_token_gives_up_when_the_source_cannot_refresh() {
     let client = client_with(None);
-    assert_eq!(client.retry_token(Some("ldb_old".to_string())).await, None);
+    assert!(
+        client
+            .retry_token(Some("ldb_old".to_string()))
+            .await
+            .is_none(),
+        "a source with no replacement means no retry"
+    );
 }
 
 #[tokio::test]
@@ -59,15 +71,25 @@ async fn retry_token_gives_up_when_the_refresh_echoes_the_rejected_token() {
     // A source that hands back the exact token that was just rejected has
     // made no progress — retrying with it would just fail again.
     let client = client_with(Some("ldb_old"));
-    assert_eq!(client.retry_token(Some("ldb_old".to_string())).await, None);
+    assert!(
+        client
+            .retry_token(Some("ldb_old".to_string()))
+            .await
+            .is_none(),
+        "a refresh echoing the rejected token means no retry"
+    );
 }
 
 #[tokio::test]
 async fn retry_token_returns_the_refreshed_token() {
     let client = client_with(Some("ldb_new"));
-    assert_eq!(
-        client.retry_token(Some("ldb_old".to_string())).await,
-        Some("ldb_new".to_string())
+    assert!(
+        client
+            .retry_token(Some("ldb_old".to_string()))
+            .await
+            .as_deref()
+            == Some("ldb_new"),
+        "the refreshed token is the one to retry with"
     );
 }
 

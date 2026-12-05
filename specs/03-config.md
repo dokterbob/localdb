@@ -26,7 +26,8 @@ server:
   #   loopback bind. Must be an absolute HTTP(S) URL
   #   without credentials, query, fragment, or an empty path segment (`//`, which
   #   would turn a path built under it into a scheme-relative URL naming another
-  #   host); optional path prefixes are allowed.
+  #   host — a double trailing slash counts too); optional path prefixes and
+  #   one trailing slash (trimmed) are allowed.
   job_workers: 1 # daemon job-queue workers; see §5
   abuse_limits: # limits on the public, unauthenticated auth routes (05-surfaces.md §3.1)
     enable: true # a direct loopback peer not itself a trusted proxy is exempt from the rate limit

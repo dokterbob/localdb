@@ -624,6 +624,11 @@ fn validates_and_normalizes_oauth_public_url() {
         // with `//`, a scheme-relative URL naming another host.
         "https://gateway.example//tenant.example/db",
         "https://gateway.example/team//db",
+        // A second trailing slash is an empty segment too, not a longer
+        // trailing slash.
+        "https://gateway.example/team//",
+        "https://host/localdb///",
+        "https://host//",
     ]
     .into_iter()
     .enumerate()
@@ -634,7 +639,9 @@ fn validates_and_normalizes_oauth_public_url() {
     for (input, expected) in [
         ("https://db.example.com/", "https://db.example.com"),
         ("http://[::1]:7700/", "http://[::1]:7700"),
-        ("https://host/localdb///", "https://host/localdb"),
+        ("https://host/localdb/", "https://host/localdb"),
+        ("https://host/localdb", "https://host/localdb"),
+        ("https://host", "https://host"),
     ] {
         let yaml = format!("version: 1\nserver:\n  public_url: {input:?}\n");
         assert_eq!(

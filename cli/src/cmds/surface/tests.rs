@@ -64,11 +64,14 @@ async fn current_refreshes_an_expired_cached_access_token() {
         base_url: base_url.clone(),
     };
 
-    assert_eq!(source.current().await.as_deref(), Some("new_access"));
-    let entry = crate::credentials::lookup_entry(&credentials_file, &base_url).unwrap();
-    assert_eq!(
-        entry.access_token.as_deref(),
-        Some("new_access"),
+    assert!(
+        source.current().await.as_deref() == Some("new_access"),
+        "an expired cached token must be replaced by the refreshed one"
+    );
+    let entry = crate::credentials::lookup_entry(&credentials_file, &base_url)
+        .expect("the credential entry is still stored");
+    assert!(
+        entry.access_token.as_deref() == Some("new_access"),
         "the rotated pair must be persisted back to credentials.json"
     );
 
@@ -219,7 +222,10 @@ async fn current_does_not_use_an_origin_credential_for_a_daemon_under_a_path() {
         ctx: ctx_with_config(&config_file),
         base_url: "https://example.com/team".to_string(),
     };
-    assert_eq!(team.current().await, None);
+    assert!(
+        team.current().await.is_none(),
+        "a daemon under a path must not get the origin's credential"
+    );
 
     let root = CliBearerSource {
         ctx: ctx_with_config(&config_file),

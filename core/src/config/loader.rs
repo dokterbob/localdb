@@ -167,20 +167,32 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
             || parsed.fragment().is_some()
             // An empty segment (`//`) would make paths built under the
             // prefix, such as the invite poll hint, start with `//` — a
-            // scheme-relative URL naming another host.
-            // Trailing slashes are trimmed below, so only an inner one counts.
-            || parsed.path().trim_end_matches('/').contains("//")
+            // scheme-relative URL naming another host. One trailing slash
+            // is accepted (and trimmed below); a second one is an empty
+            // segment like any other.
+            || has_empty_path_segment(parsed.path())
             || public_url
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
         {
             return Err(invalid());
         }
-        *public_url = parsed.as_str().trim_end_matches('/').to_string();
+        let normalized = parsed.as_str();
+        *public_url = normalized
+            .strip_suffix('/')
+            .unwrap_or(normalized)
+            .to_string();
     }
     validate_config(&config)?;
 
     Ok(config)
+}
+
+/// Whether `path`, with at most one trailing slash removed, still holds an
+/// empty segment: `//` anywhere, or a second trailing slash.
+fn has_empty_path_segment(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    path.contains("//") || path.ends_with('/')
 }
 
 /// Validate a parsed config.

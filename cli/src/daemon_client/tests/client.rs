@@ -316,7 +316,12 @@ async fn walk_daemon_pages_joins_cursor_with_question_mark_when_path_has_no_quer
 #[test]
 fn created_secret_returns_the_non_empty_secret() {
     let v = serde_json::json!({"id": "01JKEY", "secret": "ldb_shown-once"});
-    assert!(crate::daemon_client::created_secret(&v, "secret", "key").unwrap() == "ldb_shown-once");
+    let secret = crate::daemon_client::created_secret(&v, "secret", "key")
+        .expect("a non-empty secret is returned");
+    assert!(
+        secret == "ldb_shown-once",
+        "the returned secret is the body's"
+    );
 }
 
 #[test]
@@ -326,7 +331,11 @@ fn created_secret_rejects_a_missing_or_empty_secret_naming_the_id_to_revoke() {
         serde_json::json!({"id": "01JKEY", "secret": ""}),
         serde_json::json!({"id": "01JKEY", "secret": null}),
     ] {
-        let error = crate::daemon_client::created_secret(&v, "secret", "key").unwrap_err();
+        // `let ... else`, not `expect_err`: a wrongly accepted secret must
+        // not be printed in the failure message.
+        let Err(error) = crate::daemon_client::created_secret(&v, "secret", "key") else {
+            panic!("a missing or empty secret must be refused");
+        };
         assert_eq!(error.exit_code(), 1);
         assert!(
             error.to_string().contains("localdb key revoke 01JKEY"),
@@ -338,8 +347,11 @@ fn created_secret_rejects_a_missing_or_empty_secret_naming_the_id_to_revoke() {
 #[test]
 fn created_secret_rejects_a_body_that_was_not_json() {
     // `send_once` turns an undecodable 2xx body into `Null`.
-    let error = crate::daemon_client::created_secret(&serde_json::Value::Null, "token", "invite")
-        .unwrap_err();
+    let Err(error) =
+        crate::daemon_client::created_secret(&serde_json::Value::Null, "token", "invite")
+    else {
+        panic!("a body that was not JSON must be refused");
+    };
     assert_eq!(error.exit_code(), 1);
     assert!(error.to_string().contains("localdb invite list"), "{error}");
 }
