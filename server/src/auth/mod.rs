@@ -8,6 +8,7 @@
 
 pub mod base_url;
 pub mod join;
+pub mod local_origin;
 pub mod middleware;
 pub mod oauth;
 pub mod rate_limit;

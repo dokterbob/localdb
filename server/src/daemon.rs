@@ -237,8 +237,17 @@ pub fn build_router(
     // `get_document`/`list_documents` tools see the same document registry
     // as every `/v1` route.
     let mcp_backend = state.backend_arc();
-    let default_principal =
-        (state.auth_mode() == AuthMode::Open).then(localdb_core::auth::Principal::local_trust);
+    let open = state.auth_mode() == AuthMode::Open;
+    let default_principal = open.then(localdb_core::auth::Principal::local_trust);
+    // Open mode's Host/Origin guard over every route (see
+    // `auth::local_origin`), built from the same allowlist `/mcp` gets. An
+    // empty list disables it, exactly as it disables rmcp's own check.
+    let local_origin_guard = (open && !mcp_allowed_hosts.is_empty()).then(|| {
+        Arc::new(auth::local_origin::LocalOriginGuard::new(
+            &mcp_allowed_hosts,
+            state.public_url(),
+        ))
+    });
     let protected = Router::new()
         .route(
             "/v1/stores",
@@ -367,9 +376,16 @@ pub fn build_router(
         .layer(middleware::from_fn(auth::middleware::protect_auth_response))
         .with_state(state);
 
-    public
-        .merge(protected)
-        .layer(middleware::from_fn(log_rejected_responses))
+    let router = public.merge(protected);
+    // Inside `log_rejected_responses`, so a refused request is still logged.
+    let router = match local_origin_guard {
+        Some(guard) => router.layer(middleware::from_fn_with_state(
+            guard,
+            auth::local_origin::guard_local_origin,
+        )),
+        None => router,
+    };
+    router.layer(middleware::from_fn(log_rejected_responses))
 }
 
 /// Log any response with status >= 400 at `warn`, so a rejected request —
@@ -470,7 +486,7 @@ pub fn resolve_auth_mode(bound: SocketAddr, server: &ServerConfig) -> Result<Aut
 /// raw config string, for the same reason `warn_if_unspecified` and
 /// `client_base_url` do: wildcard aliases (`"0"`, `"[::]"`) only resolve to
 /// a concrete unspecified address once actually bound.
-fn mcp_allowed_hosts(bound_addr: SocketAddr, public_url: Option<&str>) -> Vec<String> {
+pub(crate) fn mcp_allowed_hosts(bound_addr: SocketAddr, public_url: Option<&str>) -> Vec<String> {
     if bound_addr.ip().is_unspecified() {
         // Wildcard bind: `warn_if_unspecified` already warns this is
         // reachable from any network and accepts connections from anywhere.

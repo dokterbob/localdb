@@ -72,7 +72,11 @@ for the full binding and auth-mode decision matrix.
 
 **When auth is Open:** every request runs as an implicit admin principal
 (`Principal::local_trust()`) — the same trust boundary as the CLI and embedded MCP: anything that
-can reach the bind address is as trusted as the files themselves.
+can reach the bind address is as trusted as the files themselves. To keep browser pages out of that
+boundary, every route in open mode refuses (`403 forbidden`) a request whose `Host` is not
+`localhost`, `127.0.0.1`, `::1`, the bound address or `server.public_url`'s host (DNS rebinding),
+and a request whose `Origin` header is not the daemon's own origin or `public_url`'s (a cross-site
+form post). The CLI and curl send no `Origin` and are unaffected.
 
 **When auth is Enforced:** a request with a missing or invalid bearer token gets `401` with
 `WWW-Authenticate: Bearer` (plus, since the discovery routes below exist, a

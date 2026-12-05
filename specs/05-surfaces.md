@@ -337,6 +337,19 @@ later if a consumer demands it).
   on a loopback bind still starts). The daemon checks the address actually bound and warns on
   wildcard binds. It records a client-reachable base URL in its discovery file (loopback substituted
   for a wildcard bind) so CLI/MCP clients can find it regardless of address or port.
+- **Open-mode `Host`/`Origin` guard:** when auth resolves open, every request is the local-trust
+  admin, so a browser page must not be able to reach the daemon. One middleware over every route
+  (`/v1`, `/mcp`, the public auth routes and `/.well-known/*`) refuses, with `403 forbidden`: a
+  `Host` (or HTTP/2 authority) missing or not on the allowlist `/mcp` also uses — `localhost`,
+  `127.0.0.1`, `::1`, the bound IP, and `server.public_url`'s `host[:port]` — which stops DNS
+  rebinding; and a request carrying an `Origin` that is not the daemon's own, which stops
+  cross-origin form posts to routes that take no JSON body (invite approve/deny, key minting). An
+  `Origin` is the daemon's own when it names the request's own host (and port, when `Host` has one —
+  a page served by another local program on another port is refused) or equals `public_url`'s
+  origin; the opaque `null` origin is refused. Requests without `Origin` (the CLI, curl) pass, and
+  the consent, join and waiting pages post same-origin. Enforced mode is not guarded: every
+  protected route there needs an `Authorization` header a cross-site page cannot attach, so there is
+  no ambient authority to borrow.
 - **Resources** (`/v1`): `GET/POST /stores`, `GET/PATCH/DELETE /stores/{name}`,
   `GET/POST /stores/{name}/sources`, `GET /stores/{name}/documents`, `POST /search` (body: `query`,
   `store_filter`, `limit`, `cursor`, and `core::SearchFilters` flattened in — `path`, `mime`, and
