@@ -17,11 +17,13 @@
 //!   post, so a request whose `Origin` is not the daemon's own is refused.
 //!   Requests with no `Origin` (the CLI, curl, other local programs) pass.
 //!
-//! An `Origin` is the daemon's own when it names the request's own `Host`
-//! (the port must agree whenever `Host` carries one, so a page served by
-//! another local program on another port is refused), or when it equals the
-//! origin of the configured `server.public_url` — a TLS-terminating proxy
-//! that rewrites `Host` still forwards the browser's `Origin` unchanged.
+//! An `Origin` is the daemon's own when it equals the origin of the
+//! configured `server.public_url` — a TLS-terminating proxy that rewrites
+//! `Host` still forwards the browser's `Origin` unchanged — or when it equals
+//! the daemon's direct origin `http://<Host>`: scheme `http` (the daemon
+//! serves plain HTTP), the `Host` header's host, and its port, or 80 when
+//! `Host` names none. A page served by another local program on another port
+//! or scheme is therefore refused.
 //!
 //! Enforced mode is deliberately not guarded: every protected route there
 //! needs an `Authorization` header a cross-site page cannot attach, so there
@@ -131,11 +133,18 @@ impl LocalOriginGuard {
         if self.public_origin.as_deref() == Some(url.origin().ascii_serialization().as_str()) {
             return true;
         }
+        // The daemon itself serves plain HTTP — HTTPS exists only behind a
+        // proxy, which the public origin above covers — so its direct
+        // origin is `http://<Host>`, with the HTTP default port when `Host`
+        // names none.
+        if url.scheme() != "http" {
+            return false;
+        }
         let Some(origin_host) = url.host_str() else {
             return false;
         };
         let origin_host = HostPort::new(origin_host, url.port_or_known_default());
-        origin_host.host == host.host && host.port.is_none_or(|port| origin_host.port == Some(port))
+        origin_host.host == host.host && origin_host.port == Some(host.port.unwrap_or(80))
     }
 }
 

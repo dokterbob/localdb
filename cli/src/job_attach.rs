@@ -554,7 +554,11 @@ async fn try_attach_via_sse(
     job_id: &str,
     sink: Option<&ProgressSink>,
 ) -> Result<IndexJob, SseAttachError> {
+    // Redirects are never followed, as for every daemon-bound client
+    // (`daemon_client::build_http_client`): a redirect to another path on the
+    // same origin would otherwise carry the bearer to whatever serves it.
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| SseAttachError::Fallback)?;
     let url = format!(

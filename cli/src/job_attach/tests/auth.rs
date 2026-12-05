@@ -100,3 +100,57 @@ async fn sse_path_does_not_send_an_origin_credential_to_a_daemon_under_a_path() 
     assert_eq!(job.state, IndexJobState::Done);
     task.abort();
 }
+
+/// A redirect from the SSE route is a failure, never followed: a
+/// same-origin redirect to another path prefix would otherwise carry the
+/// bearer to whatever serves that path.
+#[tokio::test]
+async fn sse_attach_does_not_follow_a_redirect_with_the_bearer() {
+    let dir = TempDir::new().unwrap();
+    let mut ctx = test_ctx();
+    ctx.config = Some(dir.path().join("config.yaml"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}/team");
+    crate::credentials::write_entry(
+        &crate::credentials::credentials_path(ctx.config.as_ref().unwrap()),
+        &base,
+        crate::credentials::CredentialEntry {
+            access_token: Some("team-token".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let target_hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hit = target_hit.clone();
+    let app = Router::new()
+        .route(
+            "/team/v1/jobs/{id}/events",
+            get(|| async {
+                (
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, "/other/v1/jobs/job-r/events")],
+                )
+            }),
+        )
+        .route(
+            "/other/v1/jobs/{id}/events",
+            get(move || async move {
+                hit.store(true, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        );
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let result = try_attach_via_sse(&ctx, &base, "job-r", None).await;
+    assert!(
+        matches!(result, Err(SseAttachError::Fallback)),
+        "a redirect must fall back to polling"
+    );
+    assert!(
+        !target_hit.load(std::sync::atomic::Ordering::SeqCst),
+        "the redirect target must never be requested"
+    );
+    task.abort();
+}

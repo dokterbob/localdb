@@ -349,9 +349,11 @@ later if a consumer demands it).
   `127.0.0.1`, `::1`, the bound IP, and `server.public_url`'s `host[:port]` — which stops DNS
   rebinding; and a request carrying an `Origin` that is not the daemon's own, which stops
   cross-origin form posts to routes that take no JSON body (invite approve/deny, key minting). An
-  `Origin` is the daemon's own when it names the request's own host (and port, when `Host` has one —
-  a page served by another local program on another port is refused) or equals `public_url`'s
-  origin; the opaque `null` origin is refused. Requests without `Origin` (the CLI, curl) pass, and
+  `Origin` is the daemon's own when it equals `public_url`'s origin, or equals the daemon's direct
+  origin `http://<host>[:<port>]` — scheme `http` (the daemon serves plain HTTP; HTTPS exists only
+  behind `public_url`), the `Host` header's host, and its port, or 80 when `Host` names none.
+  Origins are compared whole, so a page served by another local program on another port or scheme is
+  refused; the opaque `null` origin is refused. Requests without `Origin` (the CLI, curl) pass, and
   the consent, join and waiting pages post same-origin. Enforced mode is not guarded: every
   protected route there needs an `Authorization` header a cross-site page cannot attach, so there is
   no ambient authority to borrow.

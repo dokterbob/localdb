@@ -244,6 +244,9 @@ the `chmod 600` fix — and while its `version` is not one this build reads (onl
 Nothing rewrites a refused file, and a `logout` with no entry to remove leaves the file untouched.
 The CLI never follows an HTTP redirect from the daemon (an SSO gateway in front of it, say): a `3xx`
 is a failure, so a redirected `/revoke` keeps the cache and a redirected `/token` ends the login.
+This holds for every client that carries the bearer — the `/v1` requests, the live job-progress
+stream (`index` falls back to polling) and the `localdb mcp` proxy — so a redirect to another path
+on the same origin never receives the credential.
 
 Every daemon-bound request refreshes an already-expired, or about-to-expire, cached access token
 before sending it, through one shared helper (`cli::daemon_client::fresh_bearer_for_url`) — not just

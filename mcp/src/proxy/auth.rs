@@ -78,8 +78,13 @@ impl RefreshingHttpClient {
             // connection pooling, which avoids a ~40ms stall from TCP
             // Delayed ACK on Linux when a previous response body wasn't
             // fully drained before the pool tried to reuse the connection.
+            //
+            // Redirects are never followed: a redirect to another path on
+            // the same origin would otherwise carry the bearer to whatever
+            // serves it.
             inner: reqwest::Client::builder()
                 .pool_max_idle_per_host(0)
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("building the proxy's reqwest client"),
             source,

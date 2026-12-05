@@ -119,6 +119,61 @@ async fn open_mode_refuses_a_post_from_another_local_port() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// A `Host` with no port means the HTTP default port, not any port, and the
+/// direct origin is always `http`: another scheme or port is another origin.
+#[tokio::test]
+async fn open_mode_compares_the_complete_direct_origin() {
+    let (_dir, app) = app(AuthMode::Open, None).await;
+    let cases = [
+        (
+            "portless host, https on another port",
+            "localhost",
+            "https://localhost:8443",
+            false,
+        ),
+        (
+            "portless host, https default port",
+            "localhost",
+            "https://localhost",
+            false,
+        ),
+        (
+            "portless host, http on another port",
+            "localhost",
+            "http://localhost:8080",
+            false,
+        ),
+        (
+            "portless host, http default port",
+            "localhost",
+            "http://localhost",
+            true,
+        ),
+        (
+            "portless host, explicit port 80",
+            "localhost",
+            "http://localhost:80",
+            true,
+        ),
+        (
+            "same host and port, https scheme",
+            "127.0.0.1:7700",
+            "https://127.0.0.1:7700",
+            false,
+        ),
+    ];
+    for (label, host, origin, admitted) in cases {
+        let status = send(
+            app.clone(),
+            Method::POST,
+            APPROVE,
+            &[("host", host), ("origin", origin)],
+        )
+        .await;
+        assert_eq!(status != StatusCode::FORBIDDEN, admitted, "case: {label}");
+    }
+}
+
 #[tokio::test]
 async fn open_mode_refuses_the_null_origin() {
     let (_dir, app) = app(AuthMode::Open, None).await;

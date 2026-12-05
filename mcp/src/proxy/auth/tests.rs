@@ -201,3 +201,55 @@ async fn get_stream_gives_up_when_the_source_cannot_refresh() {
         "refresh is attempted exactly once, never retried in a loop"
     );
 }
+
+/// A redirect from the upstream is never followed: a same-origin redirect
+/// to another path would otherwise carry the bearer to whatever serves it.
+#[tokio::test]
+async fn get_stream_does_not_follow_a_redirect_with_the_bearer() {
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+
+    let target_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hit = target_hit.clone();
+    let app = Router::new()
+        .route(
+            "/mcp",
+            get(|| async {
+                (
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, "/other/mcp")],
+                )
+            }),
+        )
+        .route(
+            "/other/mcp",
+            get(move || async move {
+                hit.store(true, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let client = RefreshingHttpClient::new(Arc::new(StaticBearer("ldb_static".to_string())));
+
+    let result = client
+        .get_stream(
+            Arc::from(format!("http://{addr}/mcp").as_str()),
+            Some(Arc::from("session-1")),
+            None,
+            None,
+            HashMap::new(),
+        )
+        .await;
+
+    assert!(result.is_err(), "a redirect must surface as a failure");
+    assert!(
+        !target_hit.load(std::sync::atomic::Ordering::SeqCst),
+        "the redirect target must never be requested"
+    );
+    server.abort();
+}
