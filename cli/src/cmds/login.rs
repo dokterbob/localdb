@@ -24,8 +24,8 @@ use serde_json::json;
 use crate::{
     credentials::CredentialEntry,
     daemon_client::{
-        build_http_client, encode_path_segment, probe_daemon, resolved_config_file, CliContext,
-        DaemonState,
+        build_http_client, encode_path_segment, probe_daemon, resolved_config_file,
+        response_was_throttled, retry_after_duration, CliContext, DaemonState,
     },
     normalize::{exit_err, print_json},
 };
@@ -583,7 +583,7 @@ where
     let mut consecutive_rate_limits = 0u32;
     loop {
         let resp = poll_one().await?;
-        // A throttled poll (`poll_was_throttled`: a 429 from the daemon's
+        // A throttled poll (`response_was_throttled`: a 429 from the daemon's
         // per-IP rate limiter, or a 503 with `Retry-After` from its
         // in-flight cap — specs/05-surfaces.md §3.1) is not a decision
         // failure: it never reached the handler, so the request is still
@@ -657,33 +657,6 @@ where
     }
 }
 
-/// Parse a `Retry-After` header as a plain integer number of seconds (the
-/// only form this daemon's rate limiter sends — `server::auth::rate_limit`).
-/// `None` for a missing or unparseable header, so the caller can fall back
-/// to its own poll interval rather than fail outright on a header shape
-/// this server never actually sends. The returned duration is not yet
-/// clamped — callers apply their own bound (see `MAX_RATE_LIMIT_WAIT`).
-fn retry_after_duration(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(std::time::Duration::from_secs)
-}
-
-/// Whether the daemon turned a poll away before its handler ran: a `429`
-/// from the per-address rate limiter, or a `503` carrying `Retry-After`
-/// from the public auth routes' in-flight cap. Either way the poll had no
-/// effect and the identical poll may be sent again. A `503` without
-/// `Retry-After` is an ordinary failure.
-fn poll_was_throttled(
-    status: reqwest::StatusCode,
-    retry_after: Option<std::time::Duration>,
-) -> bool {
-    status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || (status == reqwest::StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
-}
-
 /// Whether a poll response's body is worth reading at all. A throttled
 /// poll's body is never inspected — `next_poll_step` decides purely from
 /// `status` and `Retry-After` — so the caller skips reading it: a proxy
@@ -694,7 +667,7 @@ fn poll_response_needs_body(
     status: reqwest::StatusCode,
     retry_after: Option<std::time::Duration>,
 ) -> bool {
-    !poll_was_throttled(status, retry_after)
+    !response_was_throttled(status, retry_after)
 }
 
 /// What `poll_until_decided`'s loop does next for one poll response. Pure
@@ -725,7 +698,7 @@ fn next_poll_step(
     poll_interval: std::time::Duration,
     consecutive_rate_limits: u32,
 ) -> PollStep {
-    if !poll_was_throttled(status, retry_after) {
+    if !response_was_throttled(status, retry_after) {
         return PollStep::Proceed;
     }
     let new_count = consecutive_rate_limits + 1;

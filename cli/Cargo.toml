@@ -74,3 +74,6 @@ tokio = { workspace = true, features = ["test-util"] }
 # resolved in the dependency graph via `server`'s own (non-dev) dependency on
 # it — this only newly depends on it directly for test code.
 axum = { workspace = true }
+# Formats the HTTP-date `Retry-After` values the login retry tests send.
+# Already resolved through `fetch`'s own dependency on it.
+httpdate = { workspace = true }

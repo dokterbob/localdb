@@ -220,8 +220,16 @@ async fn serve_upstream_with_backend(
     stores: Vec<AvailableStore>,
     backend: Arc<dyn localdb_core::StoreBackend>,
 ) -> String {
-    let embedder: Arc<dyn localdb_core::Embedder> = Arc::new(FakeEmbedder::new(4));
+    serve_router(upstream_mounted_at("/mcp", stores, backend)).await
+}
 
+/// A router serving the upstream's Streamable HTTP MCP service at `path`.
+fn upstream_mounted_at(
+    path: &str,
+    stores: Vec<AvailableStore>,
+    backend: Arc<dyn localdb_core::StoreBackend>,
+) -> Router {
+    let embedder: Arc<dyn localdb_core::Embedder> = Arc::new(FakeEmbedder::new(4));
     // `vec![]` disables rmcp's Host-header allowlist entirely — these tests
     // exercise proxy forwarding, not the allowlist itself, and connect
     // over a real loopback socket regardless.
@@ -232,8 +240,11 @@ async fn serve_upstream_with_backend(
         vec![],
         Some(localdb_core::auth::Principal::local_trust()),
     );
-    let app = Router::new().nest_service("/mcp", service);
+    Router::new().nest_service(path, service)
+}
 
+/// Serve `app` on a fresh loopback listener; returns its base URL.
+async fn serve_router(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind a loopback listener");
@@ -774,6 +785,101 @@ async fn proxy_connect_rejects_unauthorized_upstream_with_unauthorized_not_unrea
         mcp::ProxyConnectError::Unauthorized => {}
         other => panic!("expected Unauthorized (-> exit 6), got {other:?}"),
     }
+}
+
+/// A `BearerSource` whose token endpoint rate-limits every refresh.
+struct RateLimitedBearerSource;
+
+#[async_trait::async_trait]
+impl mcp::proxy::BearerSource for RateLimitedBearerSource {
+    async fn current(&self) -> Option<String> {
+        Some("ldb_test".to_string())
+    }
+
+    async fn refresh(
+        &self,
+        _rejected: &str,
+    ) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
+        Err(mcp::proxy::RefreshRateLimited)
+    }
+}
+
+/// Lets the handshake through but rejects every `tools/call` with a 401, so
+/// a scoped connect's `list_stores` is the first request turned away.
+async fn reject_tool_calls(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .expect("buffer the request body");
+    if bytes
+        .windows(b"tools/call".len())
+        .any(|w| w == b"tools/call")
+    {
+        return axum::response::Response::builder()
+            .status(axum::http::StatusCode::UNAUTHORIZED)
+            .header(axum::http::header::WWW_AUTHENTICATE, "Bearer")
+            .body(axum::body::Body::empty())
+            .expect("building a fixed 401 response");
+    }
+    let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+    next.run(request).await
+}
+
+/// Scoped startup (`localdb -s books mcp`): the handshake succeeds, then the
+/// scope-resolving `list_stores` is rejected and its refresh rate-limited.
+/// That is the same retryable condition as during the handshake, not an
+/// unreachable daemon.
+#[tokio::test]
+async fn proxy_scoped_connect_reports_a_rate_limited_refresh_during_scope_resolution() {
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app = upstream_mounted_at("/mcp", vec![], backend)
+        .layer(axum::middleware::from_fn(reject_tool_calls));
+    let base_url = serve_router(app).await;
+
+    let result = ProxyHandler::connect_with_auth(
+        &base_url,
+        &["books".to_string()],
+        Some(Arc::new(RateLimitedBearerSource)),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::RefreshRateLimited)),
+        "a rate-limited refresh during scope resolution must not read as unreachable"
+    );
+}
+
+/// `ProxyHandler::connect` without a bearer must not follow a redirect off
+/// the daemon's `/mcp` either: here `/mcp` answers `307` to a path that
+/// serves a working upstream, which a following client would happily use.
+#[tokio::test]
+async fn proxy_connect_without_a_bearer_does_not_follow_a_redirect() {
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app = upstream_mounted_at("/elsewhere/mcp", vec![], backend).route(
+        "/mcp",
+        axum::routing::any(|| async {
+            (
+                axum::http::StatusCode::TEMPORARY_REDIRECT,
+                [(axum::http::header::LOCATION, "/elsewhere/mcp")],
+            )
+        }),
+    );
+    let base_url = serve_router(app).await;
+
+    assert!(
+        ProxyHandler::connect(&format!("{base_url}/elsewhere"), &[])
+            .await
+            .is_ok(),
+        "test setup: the redirect target must be a working upstream"
+    );
+    assert!(
+        ProxyHandler::connect(&base_url, &[]).await.is_err(),
+        "a 307 from the upstream's /mcp must not be followed"
+    );
 }
 
 /// A scoped session serves only the five tools whose store semantics the

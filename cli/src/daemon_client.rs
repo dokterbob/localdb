@@ -219,11 +219,40 @@ async fn send_once(
     Ok((status, json))
 }
 
+/// Parse a response's `Retry-After` header in either form RFC 9110 allows:
+/// delay-seconds (`"7"`) or an HTTP-date (`"Wed, 21 Oct 2026 07:28:00
+/// GMT"`), a date in the past reading as a zero wait. `None` for a missing
+/// or unparseable header, so a caller can fall back to its own interval
+/// rather than fail on a header it cannot read. The result is not clamped
+/// to anything a caller needs — callers apply their own bound (see
+/// `cmds::login`'s `MAX_RATE_LIMIT_WAIT`).
+pub(crate) fn retry_after_duration(
+    headers: &reqwest::header::HeaderMap,
+) -> Option<std::time::Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(fetch::http::retry::parse_retry_after)
+}
+
+/// Whether the daemon turned a request away before its handler ran: a `429`
+/// from the per-address rate limiter, or a `503` carrying a readable
+/// `Retry-After` from the public auth routes' in-flight cap. Either way the
+/// request had no effect and the identical request may be sent again later.
+/// A `503` without `Retry-After` is an ordinary failure.
+pub(crate) fn response_was_throttled(
+    status: reqwest::StatusCode,
+    retry_after: Option<std::time::Duration>,
+) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
+}
+
 /// Why [`redeem_refresh_token`] produced no new token.
 enum RedeemFailure {
-    /// `/token` answered `429`: the daemon's rate limiter refused the
-    /// request before the refresh token was looked at, so it is unspent and
-    /// the session is not over — only this attempt is.
+    /// `/token` was throttled ([`response_was_throttled`]): the daemon
+    /// refused the request before the refresh token was looked at, so it is
+    /// unspent and the session is not over — only this attempt is.
     RateLimited,
     /// Anything else: the daemon unreachable, the refresh token rejected
     /// (expired or revoked), or an unusable answer.
@@ -252,7 +281,7 @@ async fn redeem_refresh_token(
         .send()
         .await
         .map_err(|_| RedeemFailure::Failed)?;
-    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+    if response_was_throttled(resp.status(), retry_after_duration(resp.headers())) {
         return Err(RedeemFailure::RateLimited);
     }
     if !resp.status().is_success() {
@@ -282,11 +311,12 @@ async fn redeem_refresh_token(
     Ok((access_token, new_entry))
 }
 
-/// A reactive refresh the daemon's rate limiter refused: the session may
-/// well be fine, so this is "retry later" (exit 5), not "log in again".
+/// A reactive refresh the daemon throttled (rate limiter or in-flight cap):
+/// the session may well be fine, so this is "retry later" (exit 5), not
+/// "log in again".
 fn refresh_rate_limited() -> Error {
     Error::RateLimited {
-        message: "the daemon is rate-limiting token refresh from this address; retry later"
+        message: "the daemon is rate-limiting or too busy to refresh tokens; retry later"
             .to_string(),
     }
 }
@@ -300,8 +330,8 @@ fn refresh_rate_limited() -> Error {
 /// the caller falls through to surfacing the original rejection (a 401 for
 /// `daemon_request_async`, the presented bearer for
 /// `cmds::surface::CliBearerSource::refresh`). `Err` is
-/// `Error::RateLimited`: `/token` answered `429`, so the session was not
-/// judged at all.
+/// `Error::RateLimited`: `/token` was throttled (a `429`, or a `503` with
+/// `Retry-After`), so the session was not judged at all.
 ///
 /// Skipped entirely when `ctx.api_key` (`LOCALDB_API_KEY`) is set: a
 /// statically configured bearer isn't part of the login token-pair rotation

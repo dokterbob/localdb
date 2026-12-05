@@ -35,9 +35,58 @@ fn retry_after_duration_is_none_for_an_unparsable_value() {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         reqwest::header::RETRY_AFTER,
-        reqwest::header::HeaderValue::from_static("Wed, 21 Oct 2099 07:28:00 GMT"),
+        reqwest::header::HeaderValue::from_static("soon"),
     );
     assert_eq!(retry_after_duration(&headers), None);
+}
+
+fn headers_with_retry_after(value: &str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::RETRY_AFTER,
+        reqwest::header::HeaderValue::from_str(value).unwrap(),
+    );
+    headers
+}
+
+#[test]
+fn a_future_http_date_retry_after_is_parsed_then_clamped() {
+    let when = std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 60);
+    let headers = headers_with_retry_after(&httpdate::fmt_http_date(when));
+    let parsed = retry_after_duration(&headers);
+    assert!(
+        parsed.is_some_and(|d| d > std::time::Duration::ZERO),
+        "an HTTP-date Retry-After in the future must parse to a positive wait"
+    );
+    assert_eq!(
+        rate_limit_wait(parsed, RATE_LIMIT_RETRY_FLOOR),
+        MAX_RATE_LIMIT_WAIT,
+        "a far-future HTTP-date must still be clamped to the maximum wait"
+    );
+}
+
+#[test]
+fn a_near_future_http_date_retry_after_is_honoured_within_the_clamp() {
+    let when = std::time::SystemTime::now() + std::time::Duration::from_secs(20);
+    let headers = headers_with_retry_after(&httpdate::fmt_http_date(when));
+    let wait = rate_limit_wait(retry_after_duration(&headers), RATE_LIMIT_RETRY_FLOOR);
+    // HTTP-dates have one-second resolution and the clock moves between
+    // formatting and parsing, so allow a little slack below 20 s.
+    assert!(
+        wait > std::time::Duration::from_secs(15) && wait <= std::time::Duration::from_secs(20),
+        "a 20 s HTTP-date Retry-After must yield a wait of about 20 s, got {wait:?}"
+    );
+}
+
+#[test]
+fn a_past_http_date_retry_after_falls_to_the_floor() {
+    let headers = headers_with_retry_after("Wed, 21 Oct 2015 07:28:00 GMT");
+    let parsed = retry_after_duration(&headers);
+    assert_eq!(parsed, Some(std::time::Duration::ZERO));
+    assert_eq!(
+        rate_limit_wait(parsed, RATE_LIMIT_RETRY_FLOOR),
+        RATE_LIMIT_RETRY_FLOOR
+    );
 }
 
 #[test]

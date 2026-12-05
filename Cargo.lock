@@ -3025,6 +3025,7 @@ dependencies = [
  "console 0.15.11",
  "fs2",
  "futures",
+ "httpdate",
  "indicatif 0.17.11",
  "libc",
  "localdb-core",

@@ -111,17 +111,23 @@ async fn refresh_forces_a_new_token_even_when_the_cached_one_has_not_expired() {
     server.abort();
 }
 
-/// A `/token` that rate-limits the refresh is reported as such, not as "no
-/// replacement": the proxy must not tell the user to log in again.
-#[tokio::test]
-async fn refresh_reports_a_rate_limited_token_endpoint() {
+/// Drive `CliBearerSource::refresh` against a stand-in `/token` answering
+/// every request with `status` and, when given, `Retry-After: retry_after`.
+async fn refresh_against_token_answering(
+    status: axum::http::StatusCode,
+    retry_after: Option<&'static str>,
+) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
     let app = axum::Router::new().route(
         "/token",
-        axum::routing::post(|| async {
-            (
-                axum::http::StatusCode::TOO_MANY_REQUESTS,
-                [("retry-after", "1")],
-            )
+        axum::routing::post(move || async move {
+            let mut headers = axum::http::HeaderMap::new();
+            if let Some(value) = retry_after {
+                headers.insert(
+                    axum::http::header::RETRY_AFTER,
+                    axum::http::HeaderValue::from_static(value),
+                );
+            }
+            (status, headers)
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -149,12 +155,45 @@ async fn refresh_reports_a_rate_limited_token_endpoint() {
         ctx: ctx_with_config(&config_file),
         base_url,
     };
+    let outcome = source.refresh("rejected_access").await;
+    server.abort();
+    outcome
+}
+
+/// A `/token` that rate-limits the refresh is reported as such, not as "no
+/// replacement": the proxy must not tell the user to log in again.
+#[tokio::test]
+async fn refresh_reports_a_rate_limited_token_endpoint() {
+    let outcome =
+        refresh_against_token_answering(axum::http::StatusCode::TOO_MANY_REQUESTS, Some("1")).await;
     assert!(
-        source.refresh("rejected_access").await == Err(mcp::proxy::RefreshRateLimited),
+        outcome == Err(mcp::proxy::RefreshRateLimited),
         "a rate-limited refresh must surface as RefreshRateLimited"
     );
+}
 
-    server.abort();
+/// The daemon's in-flight cap answers `503` with `Retry-After`: the refresh
+/// token was never looked at, exactly as for a `429`.
+#[tokio::test]
+async fn refresh_reports_an_overloaded_token_endpoint_as_rate_limited() {
+    let outcome =
+        refresh_against_token_answering(axum::http::StatusCode::SERVICE_UNAVAILABLE, Some("1"))
+            .await;
+    assert!(
+        outcome == Err(mcp::proxy::RefreshRateLimited),
+        "a 503 with Retry-After must surface as RefreshRateLimited"
+    );
+}
+
+/// A `503` without `Retry-After` is an ordinary failure: no replacement.
+#[tokio::test]
+async fn refresh_treats_a_bare_503_as_an_ordinary_failure() {
+    let outcome =
+        refresh_against_token_answering(axum::http::StatusCode::SERVICE_UNAVAILABLE, None).await;
+    assert!(
+        outcome == Ok(None),
+        "a 503 without Retry-After must read as no replacement"
+    );
 }
 
 #[tokio::test]

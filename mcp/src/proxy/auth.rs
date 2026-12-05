@@ -66,6 +66,25 @@ impl BearerSource for StaticBearer {
     }
 }
 
+/// The `reqwest::Client` every upstream transport is built on, with or
+/// without a bearer.
+///
+/// Mirrors rmcp's own default Streamable HTTP client
+/// (`StreamableHttpClientTransport::from_config`) in disabling idle
+/// connection pooling, which avoids a ~40ms stall from TCP Delayed ACK on
+/// Linux when a previous response body wasn't fully drained before the pool
+/// tried to reuse the connection. Unlike that default it never follows a
+/// redirect: one to another path on the same origin would otherwise carry
+/// the bearer — or, without one, the proxied MCP traffic — to whatever
+/// serves that path.
+pub(crate) fn upstream_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("building the proxy's reqwest client")
+}
+
 /// An `rmcp::StreamableHttpClient` that asks a [`BearerSource`] for a token
 /// on every call and retries a rejected call exactly once with a refreshed
 /// token.
@@ -87,20 +106,7 @@ pub(crate) struct RefreshingHttpClient {
 impl RefreshingHttpClient {
     pub(crate) fn new(source: Arc<dyn BearerSource>) -> Self {
         Self {
-            // Mirrors rmcp's own default Streamable HTTP client
-            // (`StreamableHttpClientTransport::from_config`): disables idle
-            // connection pooling, which avoids a ~40ms stall from TCP
-            // Delayed ACK on Linux when a previous response body wasn't
-            // fully drained before the pool tried to reuse the connection.
-            //
-            // Redirects are never followed: a redirect to another path on
-            // the same origin would otherwise carry the bearer to whatever
-            // serves it.
-            inner: reqwest::Client::builder()
-                .pool_max_idle_per_host(0)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("building the proxy's reqwest client"),
+            inner: upstream_http_client(),
             source,
             refresh_rate_limited: Arc::new(AtomicBool::new(false)),
         }

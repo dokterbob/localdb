@@ -46,7 +46,7 @@ use rmcp::{
 };
 
 mod auth;
-use auth::RefreshingHttpClient;
+use auth::{upstream_http_client, RefreshingHttpClient};
 pub use auth::{BearerSource, RefreshRateLimited, StaticBearer};
 
 /// One store the upstream daemon exposes over MCP, as reported by its own
@@ -208,7 +208,7 @@ impl std::error::Error for ProxyConnectError {}
 /// stays [`ProxyConnectError::Unreachable`].
 ///
 /// Both transports this module builds (`RefreshingHttpClient` and the plain
-/// `reqwest::Client` from `StreamableHttpClientTransport::from_config`) have
+/// `reqwest::Client` from `auth::upstream_http_client`) have
 /// `StreamableHttpClient::Error = reqwest::Error`, so the transport-level
 /// error rmcp boxes into `ClientInitializeError::TransportError` is always a
 /// `StreamableHttpError<reqwest::Error>` — the same type
@@ -282,8 +282,12 @@ impl ProxyHandler {
     /// constructed, the upstream handshake fails (e.g. the daemon went down
     /// between `probe_daemon` succeeding in `cli` and this call), or its
     /// `list_stores` answer cannot be parsed;
+    /// [`ProxyConnectError::RefreshRateLimited`] (via `connect_with_auth`)
+    /// if the handshake's or `list_stores`' bearer was rejected and its
+    /// refresh was rate-limited;
     /// [`ProxyConnectError::StoreNotFound`] if a requested name is absent
-    /// from the upstream's store set.
+    /// from the upstream's store set. Redirects from the upstream are never
+    /// followed, with or without a bearer.
     pub async fn connect(
         daemon_base_url: &str,
         scope_names: &[String],
@@ -298,7 +302,7 @@ impl ProxyHandler {
     ) -> Result<Self, ProxyConnectError> {
         let config =
             StreamableHttpClientTransportConfig::with_uri(format!("{daemon_base_url}/mcp"));
-        let upstream = match bearer {
+        let (upstream, refresh_rate_limited) = match bearer {
             // No `auth_header` on the config: `RefreshingHttpClient` asks
             // `source` for a token on every call instead, so a token
             // refreshed mid-session (by this process or another one) is
@@ -308,7 +312,7 @@ impl ProxyHandler {
                 let client = RefreshingHttpClient::new(source);
                 let refresh_rate_limited = client.refresh_rate_limited_flag();
                 let transport = StreamableHttpClientTransport::with_client(client, config);
-                rmcp::model::ClientConfig::default()
+                let upstream = rmcp::model::ClientConfig::default()
                     .serve(transport)
                     .await
                     .map_err(|error| match connect_error_from_initialize(error) {
@@ -318,14 +322,17 @@ impl ProxyHandler {
                             ProxyConnectError::RefreshRateLimited
                         }
                         other => other,
-                    })?
+                    })?;
+                (upstream, Some(refresh_rate_limited))
             }
             None => {
-                let transport = StreamableHttpClientTransport::from_config(config);
-                rmcp::model::ClientConfig::default()
+                let transport =
+                    StreamableHttpClientTransport::with_client(upstream_http_client(), config);
+                let upstream = rmcp::model::ClientConfig::default()
                     .serve(transport)
                     .await
-                    .map_err(connect_error_from_initialize)?
+                    .map_err(connect_error_from_initialize)?;
+                (upstream, None)
             }
         };
 
@@ -336,9 +343,18 @@ impl ProxyHandler {
             });
         }
 
-        let upstream_stores = fetch_upstream_stores(&upstream)
-            .await
-            .map_err(ProxyConnectError::Unreachable)?;
+        // A `list_stores` whose bearer was rejected and whose refresh was
+        // then rate-limited is the same retryable condition as one during
+        // the handshake, not an unreachable daemon.
+        let upstream_stores =
+            fetch_upstream_stores(&upstream).await.map_err(
+                |error| match &refresh_rate_limited {
+                    Some(flag) if flag.load(std::sync::atomic::Ordering::SeqCst) => {
+                        ProxyConnectError::RefreshRateLimited
+                    }
+                    _ => ProxyConnectError::Unreachable(error),
+                },
+            )?;
 
         let mut allowed_ids: Vec<String> = Vec::new();
         for name in scope_names {
