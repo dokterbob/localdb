@@ -45,6 +45,7 @@ pub struct InviteUserView {
     pub id: String,
     pub name: String,
     pub role: &'static str,
+    pub created_at: String,
 }
 
 impl From<UserRow> for InviteUserView {
@@ -56,6 +57,7 @@ impl From<UserRow> for InviteUserView {
                 Role::Admin => "admin",
                 Role::Member => "member",
             },
+            created_at: u.created_at,
         }
     }
 }
@@ -380,11 +382,25 @@ pub async fn redeem_invite(
             Json(serde_json::json!({
                 "request_id": request_id,
                 "request_secret": request_secret,
-                "poll": format!("/v1/invites/requests/{request_id}/poll"),
+                "poll": format!(
+                    "{}/v1/invites/requests/{request_id}/poll",
+                    public_path_prefix(state.public_url())
+                ),
             })),
         )
             .into_response()),
     }
+}
+
+/// The path `server.public_url` mounts the daemon under, without a trailing
+/// `/` (`""` when there is none, or no `public_url`) — so a root-relative
+/// link this daemon hands out still resolves behind a reverse proxy that
+/// serves it below a prefix.
+fn public_path_prefix(public_url: Option<&str>) -> String {
+    public_url
+        .and_then(|configured| url::Url::parse(configured).ok())
+        .map(|parsed| parsed.path().trim_end_matches('/').to_string())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Deserialize)]

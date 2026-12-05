@@ -958,6 +958,9 @@ consent page. `GET /v1/invites` (admin) lists every invite with no secrets;
   `{"request_id": "...", "request_secret": "ldb_...", "poll": "/v1/invites/requests/{id}/poll"}` — a
   pending `AccessRequest` is filed; `request_secret` is shown once here and doubles as the poll
   credential below, sent back in the poll's own JSON body rather than echoed into the `poll` hint.
+  The `poll` hint is a root-relative path that starts with `server.public_url`'s path, if it has one
+  (`public_url: https://example.test/db` → `/db/v1/invites/requests/{id}/poll`), so it resolves
+  behind a reverse proxy that mounts the daemon below a prefix.
 - Unknown/revoked/expired/exhausted invite → `401 unauthorized` (mirrors `redeem_auth_code`'s "don't
   leak which check failed" convention for this public route); a requested name colliding with an
   existing user → the existing `400 invalid_request` duplicate-name shape; a `requested_name` that
@@ -992,7 +995,9 @@ surface). `POST /v1/invites/requests/{id}/approve` (admin) creates the user + gr
 is minted here — that happens at the requester's next poll) and returns the new user. User creation,
 grants, and the decision commit atomically; failure leaves the request pending.
 `POST /v1/invites/requests/{id}/deny` (admin) marks it denied; the requester's next poll observes
-`denied`.
+`denied`. Deleting the approved user before the requester collects withdraws the access the same
+way: the request keeps `approved` but loses its user (`resulting_user_id` is set null), and every
+poll answers `denied`, minting nothing.
 
 **Concurrency (documented choice):** `redeem_invite`'s mint — reserving a use (a conditional update
 checking remaining uses, revocation, and expiry) and either creating the user and applying grants
@@ -1014,6 +1019,14 @@ shows a waiting page that polls the same collection endpoint as the consent page
 the collected key once approved, rather than resuming anything. An empty name or a redemption
 failure re-renders the form with the error. The invited user needs no CLI; OAuth and invite
 responses disable caching and referrers.
+
+**Server faults on the public pages:** on the join page and the consent page (both its credential
+and invite branches), an internal-class failure — a storage error, a held write lock — is a `500`
+page with a fixed "something went wrong" message; the error is logged, never rendered, since its
+text can carry storage detail. A storage failure while checking a pasted setup code or API key is
+such a fault, not "invalid setup code or API key". A failure to store the authorization code is
+`500 server_error` on the OAuth error page. Errors the user can act on (a taken or invalid name, an
+unknown or used-up invite, a wrong credential) keep rendering inline on the form.
 
 **Consent page:** `GET /authorize?invite=<token>` carries an OAuth client's own authorization
 request alongside the invite token, and renders an invite-redemption variant of the consent form (a

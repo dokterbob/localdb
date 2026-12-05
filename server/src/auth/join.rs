@@ -151,6 +151,9 @@ pub async fn post_join(State(state): State<AppState>, Form(form): Form<JoinForm>
             request_id,
             request_secret,
         }) => render_join_wait_page(&request_id, &request_secret).into_response(),
+        Err(e) if super::is_internal_class_error(&e) => {
+            super::internal_error_page("Join localdb", &e)
+        }
         Err(e) => render_join_form(invite_token, Some(&e.to_string())).into_response(),
     }
 }

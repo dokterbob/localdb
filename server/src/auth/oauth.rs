@@ -277,6 +277,10 @@ fn render_client_details(params: &ValidParams) -> String {
 /// field carrying the token plus a "your name" text input, rather than the
 /// setup-code/API-key password field — an invite token IS the credential
 /// here, there is nothing else to type.
+/// The title of the consent page and of the error page that stands in for
+/// it on an internal fault.
+const CONSENT_PAGE_TITLE: &str = "Authorize localdb";
+
 fn render_consent_page(
     params: &ValidParams,
     invite_token: Option<&str>,
@@ -308,7 +312,7 @@ fn render_consent_page(
     };
 
     super::page_shell(
-        "Authorize localdb",
+        CONSENT_PAGE_TITLE,
         &format!(
             r#"<h1>Authorize &ldquo;{client_id}&rdquo;</h1>
 <p>This application is requesting access to your localdb data.</p>
@@ -476,7 +480,12 @@ pub async fn post_authorize(
 
     let (user_id, origin) = match resolve_credential(&state, credential.trim()).await {
         Ok(resolved) => resolved,
-        Err(message) => return render_consent_page(&params, None, Some(&message)).into_response(),
+        Err(CredentialError::Internal(e)) => {
+            return super::internal_error_page(CONSENT_PAGE_TITLE, &e)
+        }
+        Err(CredentialError::Rejected(message)) => {
+            return render_consent_page(&params, None, Some(&message)).into_response()
+        }
     };
 
     match issue_code_and_continue(state.auth(), &params, &user_id, origin).await {
@@ -574,6 +583,9 @@ async fn handle_invite_authorize(
         Ok(AuthorizeInviteOutcome::UnknownClient) => {
             oauth_error_page(OAuthError::new("unauthorized_client", "unknown client_id"))
         }
+        Err(e) if super::is_internal_class_error(&e) => {
+            super::internal_error_page(CONSENT_PAGE_TITLE, &e)
+        }
         Err(e) => {
             render_consent_page(params, Some(invite_token), Some(&e.to_string())).into_response()
         }
@@ -603,8 +615,20 @@ async fn issue_code_and_continue<S: localdb_core::auth::AuthStore>(
             minted_by_family,
         )
         .await
-        .map_err(|e| OAuthError::new("server_error", e.to_string()))?;
+        .map_err(issue_code_error)?;
     Ok(continue_with_code(params, issued))
+}
+
+/// The error page for a failed authorization-code insert: an internal-class
+/// fault is a generic `500 server_error` (logged, never rendered); any other
+/// refusal (an ancestry the store refuses to extend) is `access_denied`.
+fn issue_code_error(err: CoreError) -> OAuthError {
+    if super::is_internal_class_error(&err) {
+        tracing::error!(error = %err, "authorization code could not be issued");
+        OAuthError::server_error()
+    } else {
+        OAuthError::new("access_denied", err.to_string())
+    }
 }
 
 /// Shared tail of `issue_code_and_continue` and the invite branch
@@ -639,7 +663,7 @@ fn continue_with_code(params: &ValidParams, issued: auth::IssuedAuthCode) -> Res
 async fn resolve_credential(
     state: &AppState,
     credential: &str,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>), CredentialError> {
     let presented_hash = auth::hash_secret(credential);
     if state.setup_code_hash().as_deref() == Some(&presented_hash) {
         return state
@@ -647,12 +671,35 @@ async fn resolve_credential(
             .begin_bootstrap()
             .await
             .map(|user| (user.id, None))
-            .map_err(|e| e.to_string());
+            .map_err(|e| CredentialError::classify(e, |e| e.to_string()));
     }
 
     match state.auth().authenticate_with_origin(credential).await {
         Ok((principal, origin)) => Ok((principal.user_id, origin.0)),
-        Err(_) => Err("invalid setup code or API key".to_string()),
+        Err(e) => Err(CredentialError::classify(e, |_| {
+            "invalid setup code or API key".to_string()
+        })),
+    }
+}
+
+/// Why `resolve_credential` failed: a credential the user can correct, or a
+/// server-side fault that retyping would not fix.
+enum CredentialError {
+    /// Rendered inline on the consent form.
+    Rejected(String),
+    /// Rendered as a generic `500` page (`super::internal_error_page`).
+    Internal(CoreError),
+}
+
+impl CredentialError {
+    /// An internal-class error ([`super::is_internal_class_error`]) stays
+    /// internal; anything else is rejected with `message(&err)`.
+    fn classify(err: CoreError, message: impl FnOnce(&CoreError) -> String) -> Self {
+        if super::is_internal_class_error(&err) {
+            Self::Internal(err)
+        } else {
+            Self::Rejected(message(&err))
+        }
     }
 }
 

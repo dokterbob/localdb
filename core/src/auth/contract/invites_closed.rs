@@ -124,6 +124,37 @@ pub async fn deny_sets_denied_outcome<S: AuthStore>(store: Arc<S>) {
     assert_eq!(poll, PollOutcome::Denied);
 }
 
+/// An admin deleting the approved user before the requester collects
+/// withdraws the access: the poll reports `Denied` (not an error) and mints
+/// nothing.
+pub async fn poll_after_the_approved_user_was_deleted_is_denied<S: AuthStore>(store: Arc<S>) {
+    let svc = AuthService::new(store);
+    let issued = svc
+        .create_invite(InviteMode::Closed, &[], 1, None, "admin-1")
+        .await
+        .unwrap();
+    let RedeemOutcome::Closed {
+        request_id,
+        request_secret,
+    } = svc
+        .redeem_invite(&issued.secret, "invites-closed-deleted")
+        .await
+        .unwrap()
+    else {
+        panic!("closed-mode redemption must return RedeemOutcome::Closed");
+    };
+    let user = svc.approve_request(&request_id).await.unwrap();
+    assert!(svc.delete_user(&user.id).await.unwrap());
+
+    for _ in 0..2 {
+        let poll = svc
+            .poll_request(&request_id, &request_secret)
+            .await
+            .unwrap();
+        assert_eq!(poll, PollOutcome::Denied);
+    }
+}
+
 pub async fn poll_before_decision_is_pending<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store);
     let issued = svc

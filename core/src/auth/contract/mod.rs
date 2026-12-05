@@ -683,6 +683,14 @@ macro_rules! auth_store_contract_tests {
             $crate::auth::contract::invites_closed::deny_sets_denied_outcome(store).await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn invites_closed_poll_after_the_approved_user_was_deleted_is_denied() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::invites_closed::poll_after_the_approved_user_was_deleted_is_denied(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn invites_closed_poll_before_decision_is_pending() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::invites_closed::poll_before_decision_is_pending(store).await;

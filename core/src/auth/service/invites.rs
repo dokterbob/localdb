@@ -471,17 +471,13 @@ impl<S: AuthStore> AuthService<S> {
                 if request.collected_at.is_some() {
                     return Ok(PollOutcome::AlreadyCollected);
                 }
-                let user_id =
-                    request
-                        .resulting_user_id
-                        .as_deref()
-                        .ok_or_else(|| Error::Internal {
-                            message: format!(
-                                "access request '{request_id}' is approved but has no \
-                                 resulting_user_id"
-                            ),
-                            correlation_id: "poll_request_missing_resulting_user".to_string(),
-                        })?;
+                // Approval creates the user, so an approved request without
+                // one means an admin deleted that user before the requester
+                // collected (`resulting_user_id` is `ON DELETE SET NULL`):
+                // access was withdrawn, which the requester sees as denied.
+                let Some(user_id) = request.resulting_user_id.as_deref() else {
+                    return Ok(PollOutcome::Denied);
+                };
 
                 let credential =
                     Self::prepare_token(user_id, TokenKind::ApiKey, None, None, None, None);

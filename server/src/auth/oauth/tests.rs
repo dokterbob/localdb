@@ -674,3 +674,36 @@ async fn a_continued_sign_in_whose_client_still_exists_keeps_the_error() {
     )
     .await;
 }
+
+#[test]
+fn a_storage_failure_issuing_a_code_is_a_generic_500_server_error() {
+    let err = issue_code_error(CoreError::Internal {
+        message: "unified DB error: SECRET-SQL-DETAIL".to_string(),
+        correlation_id: "test".to_string(),
+    });
+    assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(err.code, "server_error");
+    assert!(!err.description.contains("SECRET-SQL-DETAIL"));
+
+    let refused = issue_code_error(CoreError::Unauthorized {
+        message: "ancestry refused".to_string(),
+    });
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.code, "access_denied");
+}
+
+#[test]
+fn a_storage_failure_resolving_a_credential_is_internal_not_a_wrong_credential() {
+    let internal = CredentialError::classify(CoreError::RuntimeStateLocked, |_| {
+        "invalid setup code or API key".to_string()
+    });
+    assert!(matches!(internal, CredentialError::Internal(_)));
+
+    let wrong = CredentialError::classify(
+        CoreError::Unauthorized {
+            message: "unknown token".to_string(),
+        },
+        |_| "invalid setup code or API key".to_string(),
+    );
+    assert!(matches!(wrong, CredentialError::Rejected(m) if m == "invalid setup code or API key"));
+}
