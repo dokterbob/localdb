@@ -207,7 +207,10 @@ pub(crate) async fn run_key_create_async(ctx: &CliContext, user_name: &str, dire
         );
         match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, None).await {
             Ok(v) => {
-                let secret = v.get("secret").and_then(|s| s.as_str()).unwrap_or("");
+                let secret = match crate::daemon_client::created_secret(&v, "secret", "key") {
+                    Ok(secret) => secret,
+                    Err(e) => exit_err(&e, ctx.json),
+                };
                 if ctx.json {
                     print_json(&json!({
                         "status": "ok",

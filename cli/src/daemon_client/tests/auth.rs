@@ -209,7 +209,7 @@ async fn rejected_access_token_is_retried_once_with_refreshed_token() {
 
 /// A daemon served behind a path prefix: the credential is keyed by the
 /// prefixed base URL (`.../team`), not its bare origin. The first request's
-/// bearer lookup finds it by prefix match, the 401 retry's refresh grant
+/// bearer lookup finds it by that exact base URL, the 401 retry's refresh grant
 /// posts to `.../team/token`, and the rotated pair is written back under
 /// that same `.../team` key.
 #[tokio::test]
@@ -904,7 +904,10 @@ async fn soon_expiring_credentials_fall_back_to_the_cached_bearer_when_the_lock_
     );
 
     assert_eq!(
-        refresh_cached_bearer(&ctx, base, Some("soon-expiring")).await,
+        refresh_cached_bearer(&ctx, base, Some("soon-expiring"))
+            .await
+            .ok()
+            .flatten(),
         None,
         "a bearer the daemon already rejected must never be reused, lock or no lock"
     );

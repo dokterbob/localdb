@@ -793,6 +793,21 @@ const LOGOUT_REVOKE_DEADLINE: std::time::Duration = std::time::Duration::from_se
 /// refresh token. The access token is still sent afterwards, for a session
 /// whose tokens do not share a family.
 async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<bool, Error> {
+    revoke_and_remove_within(path, base_url, LOGOUT_REVOKE_DEADLINE).await
+}
+
+/// [`revoke_and_remove`] with the deadline as a parameter, so a test can
+/// bound a stalled request without waiting the production deadline out.
+/// `deadline` bounds every `/revoke` request in flight as well as the
+/// rate-limit backoff between them: a request still unanswered when it
+/// passes is abandoned with the cache retained. A daemon still
+/// rate-limiting at the deadline is `Error::RateLimited` (exit 5); every
+/// other failure to revoke is the "cache retained, retry logout" error.
+async fn revoke_and_remove_within(
+    path: &std::path::Path,
+    base_url: &str,
+    deadline: std::time::Duration,
+) -> Result<bool, Error> {
     let storage_error = |e: std::io::Error| Error::Internal {
         message: format!("credential cache: {e}"),
         correlation_id: "logout_cache".into(),
@@ -808,7 +823,11 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
     })?;
     if let Some(mut entry) = lock.lookup(base_url) {
         let client = build_http_client(std::time::Duration::from_secs(10))?;
-        let deadline_at = tokio::time::Instant::now() + LOGOUT_REVOKE_DEADLINE;
+        let deadline_at = tokio::time::Instant::now() + deadline;
+        let not_revoked = || Error::Internal {
+            message: "logout could not revoke credentials; cache retained, retry logout".into(),
+            correlation_id: "logout_revoke".into(),
+        };
         type Slot = fn(&mut CredentialEntry) -> &mut Option<String>;
         let slots: [Slot; 3] = [
             |e| &mut e.refresh_token,
@@ -819,7 +838,7 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
             let Some(secret) = slot(&mut entry).clone() else {
                 continue;
             };
-            let response = send_until_not_rate_limited(
+            let sent = send_until_not_rate_limited(
                 || {
                     client
                         .post(format!("{base_url}/revoke"))
@@ -827,15 +846,21 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
                         .send()
                 },
                 deadline_at,
-            )
-            .await
-            .map_err(|_| Error::DaemonUnreachable)?;
-            if !response.is_some_and(|response| response.status().is_success()) {
-                return Err(Error::Internal {
-                    message: "logout could not revoke credentials; cache retained, retry logout"
-                        .into(),
-                    correlation_id: "logout_revoke".into(),
-                });
+            );
+            let response = match tokio::time::timeout_at(deadline_at, sent).await {
+                Err(_elapsed) => return Err(not_revoked()),
+                Ok(Err(_)) => return Err(Error::DaemonUnreachable),
+                Ok(Ok(None)) => {
+                    return Err(Error::RateLimited {
+                        message: "the daemon is still rate-limiting logout; cache retained, \
+                                  retry logout later"
+                            .into(),
+                    })
+                }
+                Ok(Ok(Some(response))) => response,
+            };
+            if !response.status().is_success() {
+                return Err(not_revoked());
             }
             *slot(&mut entry) = None;
             lock.write(base_url, entry.clone()).map_err(storage_error)?;
@@ -844,13 +869,17 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
     lock.remove(base_url).map_err(storage_error)
 }
 
-/// Resolve the daemon base URL to log in/out against: `--url` wins; else
-/// probe for a running daemon (login/logout only make sense against a
-/// daemon — there is no auth to log into without one, specs/05-surfaces.md
-/// §2).
+/// Resolve the daemon base URL to log in/out against: `--url` wins, then
+/// `LOCALDB_DAEMON_URL`; else probe for a running daemon (login/logout only
+/// make sense against a daemon — there is no auth to log into without one,
+/// specs/05-surfaces.md §2). Neither explicit URL needs a config file, so a
+/// first login on a machine with no `config.yaml` yet works with either.
 async fn resolve_login_base_url(ctx: &CliContext, url: Option<&str>) -> String {
-    if let Some(u) = url {
-        return match checked_base_url(u) {
+    let explicit = url
+        .map(|u| (u, "--url"))
+        .or_else(|| ctx.daemon_url.as_deref().map(|u| (u, "LOCALDB_DAEMON_URL")));
+    if let Some((u, source)) = explicit {
+        return match checked_base_url(u, source) {
             Ok(base_url) => base_url,
             Err(e) => exit_err(&e, ctx.json),
         };
@@ -869,16 +898,19 @@ async fn resolve_login_base_url(ctx: &CliContext, url: Option<&str>) -> String {
     }
 }
 
-/// Check a daemon base URL given to `login`/`logout`, before it is printed,
+/// Check a daemon base URL given to `login`/`logout` (`source` names where
+/// it came from, for the error), before it is printed,
 /// requested or used as a credentials key, and return it without a trailing
 /// `/`. It must be an absolute `http`/`https` URL with no user info, query
 /// or fragment: user info would put a password on the terminal and in
 /// `credentials.json`, and a query or fragment cannot be part of a base URL
 /// the daemon's routes are appended to. The error does not repeat the URL,
 /// which may hold a password.
-fn checked_base_url(url: &str) -> Result<String, Error> {
+fn checked_base_url(url: &str, source: &str) -> Result<String, Error> {
     let invalid = |problem: &str| Error::InvalidRequest {
-        message: format!("--url {problem}; pass the daemon's base URL, e.g. http://127.0.0.1:7700"),
+        message: format!(
+            "{source} {problem}; pass the daemon's base URL, e.g. http://127.0.0.1:7700"
+        ),
     };
     let parsed = url::Url::parse(url).map_err(|_| invalid("is not an absolute URL"))?;
     if !matches!(parsed.scheme(), "http" | "https") {

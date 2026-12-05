@@ -1,6 +1,7 @@
 //! `revoke_and_remove` against a stand-in `/revoke` on a loopback socket,
 //! on a live clock: a rate-limited revocation is resent after its
-//! `Retry-After`, within [`LOGOUT_REVOKE_DEADLINE`]; any other failure ends
+//! `Retry-After`, within [`LOGOUT_REVOKE_DEADLINE`], and one still
+//! rate-limited at the deadline is `RateLimited`; any other failure ends
 //! the logout at once with the cache retained.
 
 use super::*;
@@ -136,8 +137,8 @@ async fn a_revocation_still_rate_limited_at_the_deadline_keeps_the_cache() {
         .await;
 
     assert!(
-        is_cache_retained_error(&result),
-        "a logout still rate-limited at its deadline must fail with the cache retained"
+        matches!(&result, Err(e @ Error::RateLimited { .. }) if e.exit_code() == 5),
+        "a logout still rate-limited at its deadline is rate-limited (exit 5), cache retained"
     );
     assert!(
         crate::credentials::lookup_entry(&path, &base_url).is_some(),
@@ -200,4 +201,43 @@ async fn a_failure_after_the_refresh_revocation_drops_the_refresh_token_from_the
         "the unrevoked access token stays cached for the retry"
     );
     assert_eq!(tokens.lock().unwrap().len(), 2, "refresh, then access");
+}
+
+/// A `/revoke` that never answers is abandoned at the logout deadline, not
+/// left to the HTTP client's own (longer) timeout. Live clock throughout:
+/// the deadline is short, so nothing is paused while a request is in flight.
+#[tokio::test]
+async fn a_revocation_still_unanswered_at_the_deadline_keeps_the_cache() {
+    let app = axum::Router::new().route(
+        "/revoke",
+        axum::routing::post(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            axum::http::StatusCode::OK
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = cached_session(&dir, &base_url);
+    let started = std::time::Instant::now();
+
+    let result =
+        revoke_and_remove_within(&path, &base_url, std::time::Duration::from_millis(300)).await;
+
+    assert!(
+        is_cache_retained_error(&result),
+        "an unanswered revocation must fail the logout with the cache retained"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "the deadline, not the client timeout, must end the wait"
+    );
+    let entry = crate::credentials::lookup_entry(&path, &base_url).unwrap();
+    assert!(
+        entry.refresh_token.is_some(),
+        "nothing was confirmed revoked"
+    );
 }

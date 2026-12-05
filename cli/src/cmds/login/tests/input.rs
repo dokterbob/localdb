@@ -6,11 +6,11 @@ use super::*;
 #[test]
 fn a_plain_base_url_is_accepted_without_its_trailing_slash() {
     assert_eq!(
-        checked_base_url("https://gw.example/team/").unwrap(),
+        checked_base_url("https://gw.example/team/", "--url").unwrap(),
         "https://gw.example/team"
     );
     assert_eq!(
-        checked_base_url("http://127.0.0.1:7700").unwrap(),
+        checked_base_url("http://127.0.0.1:7700", "--url").unwrap(),
         "http://127.0.0.1:7700"
     );
 }
@@ -25,7 +25,7 @@ fn a_url_with_user_info_query_or_fragment_is_a_usage_error_that_does_not_echo_it
         "ftp://gw.example",
         "gw.example:7700",
     ] {
-        let error = checked_base_url(url).expect_err(url);
+        let error = checked_base_url(url, "--url").expect_err(url);
         assert!(matches!(error, Error::InvalidRequest { .. }), "{url}");
         assert_eq!(error.exit_code(), 2, "{url}");
         assert!(
@@ -66,4 +66,24 @@ fn a_token_error_is_described_locally_not_by_the_server() {
         );
     }
     assert_eq!(flow::token_error_message(None), "token exchange failed");
+}
+
+/// `LOCALDB_DAEMON_URL` is honoured like `--url`, before any config file is
+/// loaded: here there is none at all, which the daemon probe would need.
+#[tokio::test]
+async fn the_daemon_url_env_override_needs_no_config_file() {
+    let dir = TempDir::new().unwrap();
+    let mut ctx = ctx_for(&dir);
+    ctx.config = Some(dir.path().join("missing").join("config.yaml"));
+    ctx.daemon_url = Some("http://127.0.0.1:7700/".to_string());
+
+    assert_eq!(
+        resolve_login_base_url(&ctx, None).await,
+        "http://127.0.0.1:7700"
+    );
+    assert_eq!(
+        resolve_login_base_url(&ctx, Some("https://gw.example")).await,
+        "https://gw.example",
+        "--url still wins over the environment"
+    );
 }

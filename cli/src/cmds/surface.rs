@@ -35,6 +35,8 @@ impl mcp::proxy::BearerSource for CliBearerSource {
     async fn refresh(&self, rejected: &str) -> Option<String> {
         crate::daemon_client::try_refresh_and_persist(&self.ctx, &self.base_url, Some(rejected))
             .await
+            .ok()
+            .flatten()
     }
 }
 

@@ -740,12 +740,13 @@ Usage: localdb invite create [OPTIONS]
 Options:
       --mode <MODE>          "open" (redeem creates the user immediately) or "closed" (redeem
                               files a pending access request for admin approval) [default: open]
-      --store <STORES>       Store(s) to grant the resulting user read access to (repeatable;
-                              must be `shared` stores)
       --expires <EXPIRES>    Expiry as a human-readable duration (e.g. "7d", "24h", "30m");
                               omit for no expiry
       --max-uses <MAX_USES>  How many times this invite may be redeemed [default: 1]
 ```
+
+The global `--store`/`-s` (repeatable) names the stores the invite grants the resulting user read
+access to; they must be `shared` stores.
 
 Prints a show-once plaintext token plus a ready-made join URL (`{base}/join?invite=<token>`) a human
 can open directly in a browser — the standalone join page, not the OAuth consent page, since the

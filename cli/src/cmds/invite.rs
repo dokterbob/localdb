@@ -179,6 +179,9 @@ pub(crate) async fn run_invite_create_async(
         });
         match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, Some(body)).await {
             Ok(v) => {
+                if let Err(e) = crate::daemon_client::created_secret(&v, "token", "invite") {
+                    exit_err(&e, ctx.json);
+                }
                 print_created_invite(ctx, &v, true);
                 return;
             }

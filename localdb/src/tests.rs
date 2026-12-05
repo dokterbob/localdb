@@ -546,3 +546,22 @@ fn global_flags_present() {
     assert!(arg_names.contains(&"stores"), "missing --store flag");
     assert!(arg_names.contains(&"yes"), "missing --yes/-y flag");
 }
+
+/// `invite create` takes its stores from the global `--store`/`-s`, so the
+/// short form and either position grant them instead of being silently
+/// dropped into a filter the command never reads.
+#[test]
+fn invite_create_grants_the_global_store_flag() {
+    for args in [
+        ["localdb", "invite", "create", "-s", "team"],
+        ["localdb", "-s", "team", "invite", "create"],
+        ["localdb", "invite", "create", "--store", "team"],
+    ] {
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(cli.stores, vec!["team".to_string()], "{args:?}");
+        assert!(matches!(
+            cli.command,
+            Command::Invite(InviteCommand::Create { .. })
+        ));
+    }
+}
