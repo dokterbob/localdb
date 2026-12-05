@@ -64,18 +64,29 @@ pub(crate) async fn find_auth_code_by_hash(
 }
 
 /// Consume the code iff unconsumed and unexpired. `now` is read only once
-/// the writer is held: a timestamp taken before waiting for it would let a
-/// code that expired during the wait still be redeemed.
+/// SQLite's write lock is held (`BEGIN IMMEDIATE`), not merely the
+/// process-local writer mutex: another connection's write transaction can
+/// hold the database lock for up to `busy_timeout`, and a timestamp taken
+/// before that wait would let a code that expired during it still be
+/// redeemed.
 pub(crate) async fn consume_auth_code(db: &LibsqlDb, id: &str) -> Result<bool, Error> {
-    let conn = db.writer().await;
+    let tx = db.write_tx().await?;
     let now = localdb_core::auth::rfc3339_from_now(0);
-    let n = conn
+    let updated = tx
         .execute(
             "UPDATE auth_codes SET consumed_at = ?
              WHERE id = ? AND consumed_at IS NULL AND expires_at >= ?",
             libsql::params![now.clone(), id.to_string(), now],
         )
         .await
-        .map_err(map_libsql_err)?;
+        .map_err(map_libsql_err);
+    let n = match updated {
+        Ok(n) => n,
+        Err(e) => {
+            tx.rollback().await?;
+            return Err(e);
+        }
+    };
+    tx.commit().await?;
     Ok(n > 0)
 }

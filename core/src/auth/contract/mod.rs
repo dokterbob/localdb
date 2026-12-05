@@ -822,6 +822,14 @@ macro_rules! auth_store_contract_tests {
             .await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn invites_closed_store_collect_access_request_for_another_user_writes_nothing() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::invites_closed_store::collect_access_request_for_another_user_writes_nothing(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn invites_closed_store_collect_access_request_unknown_id_is_false() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::invites_closed_store::collect_access_request_unknown_id_is_false(

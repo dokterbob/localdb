@@ -383,10 +383,12 @@ pub(super) async fn redeem_closed_invite(
 /// Mark an approved access request collected and insert the freshly minted
 /// `credential`, committed together: a losing racer's conditional UPDATE
 /// affects nothing, so nothing is minted for it either — there is no
-/// leftover credential to revoke. The credential's user is checked inside
-/// the transaction first: one deleted since the caller read the request
-/// is `UserDeleted`, with nothing written, rather than a request marked
-/// collected and then a foreign-key failure on the insert.
+/// leftover credential to revoke. The request's `resulting_user_id` is read
+/// inside the transaction first: a NULL one (`ON DELETE SET NULL` — the
+/// approved user was deleted since the caller read the request) is
+/// `UserDeleted`, and one naming a different user than `credential` is an
+/// internal error, both with nothing written, so a credential is only ever
+/// minted for the user the approval created.
 pub(super) async fn collect_access_request(
     db: &LibsqlDb,
     id: &str,
@@ -397,30 +399,22 @@ pub(super) async fn collect_access_request(
     let result = async {
         let mut rows = tx
             .query(
-                "SELECT \
-                   EXISTS(SELECT 1 FROM access_requests \
-                          WHERE id = ? AND state = 'approved' AND collected_at IS NULL), \
-                   EXISTS(SELECT 1 FROM users WHERE id = ?)",
-                libsql::params![id.to_string(), credential.user_id.clone()],
+                "SELECT resulting_user_id FROM access_requests \
+                 WHERE id = ? AND state = 'approved' AND collected_at IS NULL",
+                libsql::params![id.to_string()],
             )
             .await
             .map_err(map_libsql_err)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(map_libsql_err)?
-            .ok_or_else(|| Error::Internal {
-                message: "collect precheck returned no row".to_string(),
-                correlation_id: "collect_access_request_precheck".to_string(),
-            })?;
-        let collectable: i64 = row.get(0).map_err(map_libsql_err)?;
-        let user_exists: i64 = row.get(1).map_err(map_libsql_err)?;
-        drop(rows);
-        if collectable == 0 {
+        let Some(row) = rows.next().await.map_err(map_libsql_err)? else {
             return Ok(CollectOutcome::NotCollectable);
-        }
-        if user_exists == 0 {
+        };
+        let resulting_user_id: Option<String> = row.get(0).map_err(map_libsql_err)?;
+        drop(rows);
+        let Some(resulting_user_id) = resulting_user_id else {
             return Ok(CollectOutcome::UserDeleted);
+        };
+        if resulting_user_id != credential.user_id {
+            return Err(collect_user_mismatch());
         }
         if !mark_access_request_collected_on(&tx, id, collected_at).await? {
             return Ok(CollectOutcome::NotCollectable);
@@ -434,4 +428,14 @@ pub(super) async fn collect_access_request(
     }
     .await;
     finish(tx, result).await
+}
+
+/// The credential presented to `collect_access_request` names a different
+/// user than the one the approval created: a caller bug, never a state a
+/// requester can reach, so it is an internal error rather than an outcome.
+fn collect_user_mismatch() -> Error {
+    Error::Internal {
+        message: "access request credential does not belong to the approved user".to_string(),
+        correlation_id: "collect_access_request_user_mismatch".to_string(),
+    }
 }

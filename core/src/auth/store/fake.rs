@@ -963,8 +963,17 @@ impl AuthStore for FakeAuthStore {
         }) else {
             return Ok(CollectOutcome::NotCollectable);
         };
-        if !inner.users.iter().any(|u| u.id == credential.user_id) {
-            return Ok(CollectOutcome::UserDeleted);
+        // Mirrors the real store: a nulled `resulting_user_id` means the
+        // approved user was deleted; a credential for anyone else is a bug.
+        match inner.access_requests[index].resulting_user_id.as_deref() {
+            None => return Ok(CollectOutcome::UserDeleted),
+            Some(user_id) if user_id != credential.user_id => {
+                return Err(Error::Internal {
+                    message: "credential is not for the approved user".into(),
+                    correlation_id: "collect_access_request_user_mismatch".into(),
+                });
+            }
+            Some(_) => {}
         }
         if inner.poison_next_insert_token {
             inner.poison_next_insert_token = false;

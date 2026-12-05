@@ -571,11 +571,13 @@ pub trait AuthStore: Send + Sync + 'static {
     /// modelled on `approve_access_request`. Returns `Collected` only if
     /// this call performed the transition and the insert;
     /// `NotCollectable` if the request is unknown, not yet approved, or
-    /// already collected; `UserDeleted` if it is collectable but
-    /// `credential.user_id` no longer exists, checked inside the same
-    /// transaction so a user deleted after the caller read the request
-    /// never fails the insert half-way. On either refusal `credential` was
-    /// never persisted and the request is untouched.
+    /// already collected; `UserDeleted` if it is collectable but its
+    /// `resulting_user_id` is NULL (the approved user was deleted), read
+    /// inside the same transaction so a user deleted after the caller read
+    /// the request never fails the insert half-way. A `credential.user_id`
+    /// other than the request's `resulting_user_id` is an `Internal` error.
+    /// On any refusal `credential` was never persisted and the request is
+    /// untouched.
     async fn collect_access_request(
         &self,
         id: &str,

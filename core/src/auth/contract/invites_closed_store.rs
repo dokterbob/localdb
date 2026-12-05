@@ -456,6 +456,37 @@ pub async fn collect_access_request_for_a_deleted_user_writes_nothing<S: AuthSto
     assert!(store.find_token(&credential.id).await.unwrap().is_none());
 }
 
+/// A credential minted for a user other than the one the approval created
+/// is refused with an internal error, writing nothing — even when that
+/// other user exists.
+pub async fn collect_access_request_for_another_user_writes_nothing<S: AuthStore>(store: Arc<S>) {
+    let (request, _user) =
+        seed_approved_request(&*store, "invites-closed-store-collect-other-user").await;
+    let other = UserRow {
+        id: new_ulid(),
+        name: "invites-closed-store-collect-other-user-bystander".to_string(),
+        role: Role::Member,
+        created_at: rfc3339_from_now(0),
+    };
+    store.create_user(&other).await.unwrap();
+
+    let credential = credential_for(&other.id);
+    let outcome = store
+        .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
+        .await;
+    assert!(
+        matches!(outcome, Err(Error::Internal { .. })),
+        "a credential for a different user must be refused as an internal error"
+    );
+    let reloaded = store
+        .find_access_request(&request.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reloaded.collected_at.is_none());
+    assert!(store.find_token(&credential.id).await.unwrap().is_none());
+}
+
 /// `collect_access_request` called twice in sequence against the same
 /// approved request: the first call succeeds, the second observes the
 /// documented not-collectable outcome, and only the first credential and
