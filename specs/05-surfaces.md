@@ -609,6 +609,17 @@ the same code already used for other "well-formed request, not allowed given cur
 stable API). Deleting a user cascades to their tokens and store grants via `ON DELETE CASCADE` at
 the schema level ([02-domain-model.md](02-domain-model.md) §9).
 
+**User names:** every path that names a user — `POST /v1/users` and `localdb user add`, and an
+invitee's `requested_name` on `POST /v1/invites/redeem`, the `/join` form and the consent page's
+invite branch, in either invite mode — applies one rule (`core::auth::validate_user_name`). The name
+is trimmed of surrounding whitespace, and that trimmed form is stored. It is rejected as
+`invalid_request` (400 / CLI exit 2) when it is empty, contains a control character, is longer than
+64 characters, or parses as a ULID — the shape of a user id — so a name can never be mistaken for
+another user's id. The grant routes accept "a user name or id" (`user` in `POST .../grants`'s body,
+the `{user}` path segment of `DELETE .../grants/{user}`): a name match wins, then an id match; an
+identifier that is one user's name **and** a different user's id (possible only for a row written
+before this rule) is refused as `invalid_request` rather than resolved to either.
+
 **Setup code:** only a daemon that enforces auth (`server.auth: required`, or `auto` on a
 non-loopback bind — §3) offers setup, and only when no admin exists or a `pending_bootstrap` record
 identifies an unfinished first admin. A daemon in open mode (the default `auto` on a loopback bind)
@@ -934,7 +945,9 @@ consent page. `GET /v1/invites` (admin) lists every invite with no secrets;
   credential below, sent back in the poll's own JSON body rather than echoed into the `poll` hint.
 - Unknown/revoked/expired/exhausted invite → `401 unauthorized` (mirrors `redeem_auth_code`'s "don't
   leak which check failed" convention for this public route); a requested name colliding with an
-  existing user → the existing `400 invalid_request` duplicate-name shape.
+  existing user → the existing `400 invalid_request` duplicate-name shape; a `requested_name` that
+  fails the user-name rule (§3.1, "User names") → `400 invalid_request`, checked before the invite
+  itself, so no use is reserved.
 
 **`POST /v1/invites/requests/{id}/poll`** (public, body-carried secret —
 `{"secret": "<request_secret>"}`): `200` with `{"state": "pending"}` / `{"state": "denied"}` /

@@ -33,18 +33,30 @@ pub struct GrantView {
 
 /// Resolve a user identifier that may be either a name or an ID (the shape
 /// `POST .../grants`'s body and `DELETE .../grants/{user}`'s path segment
-/// both accept, per specs/05-surfaces.md §3.1): try by name first (the
-/// common case for a human-typed CLI/API call), falling back to ID.
+/// both accept, per specs/05-surfaces.md §3.1).
+///
+/// A name can never have the shape of an ID (`validate_user_name`), but a
+/// row written before that rule may. When the identifier is one user's
+/// name and a *different* user's ID, the request is refused as ambiguous
+/// rather than silently picking one — granting to the wrong user is worse
+/// than asking the admin to say which.
 async fn resolve_user(state: &AppState, ident: &str) -> Result<UserRow, ApiError> {
-    if let Some(user) = state.auth_store().get_user_by_name(ident).await? {
-        return Ok(user);
+    let by_name = state.auth_store().get_user_by_name(ident).await?;
+    let by_id = state.auth_store().get_user(ident).await?;
+    match (by_name, by_id) {
+        (Some(named), Some(identified)) if named.id != identified.id => {
+            Err(ApiError(CoreError::InvalidRequest {
+                message: format!(
+                    "'{ident}' is both one user's name and another user's id; \
+                     address that user by the other identifier"
+                ),
+            }))
+        }
+        (Some(user), _) | (None, Some(user)) => Ok(user),
+        (None, None) => Err(ApiError(CoreError::InvalidRequest {
+            message: format!("no user named or with id '{ident}'"),
+        })),
     }
-    if let Some(user) = state.auth_store().get_user(ident).await? {
-        return Ok(user);
-    }
-    Err(ApiError(CoreError::InvalidRequest {
-        message: format!("no user named or with id '{ident}'"),
-    }))
 }
 
 /// `GET /v1/stores/{name}/grants`: admin-only, lists every grant on the

@@ -73,7 +73,8 @@ pub struct CreateUserRequest {
 }
 
 /// `POST /v1/users`: admin-only. No passwords (D1) — the caller mints an
-/// API key for the new user afterwards via `POST /v1/users/{id}/keys`.
+/// API key for the new user afterwards via `POST /v1/users/{id}/keys`. The
+/// name is validated (and trimmed) by `AuthService::create_user`.
 pub async fn create_user(
     State(state): State<AppState>,
     principal: Option<Extension<Principal>>,
@@ -82,11 +83,6 @@ pub async fn create_user(
     require_principal(principal)?
         .require_admin()
         .map_err(ApiError)?;
-    if req.name.trim().is_empty() {
-        return Err(ApiError(CoreError::InvalidRequest {
-            message: "user name must not be empty".to_string(),
-        }));
-    }
     let role = parse_role(&req.role)?;
     let user = state.auth().create_user(&req.name, role).await?;
     Ok((StatusCode::CREATED, Json(UserView::from(user))))

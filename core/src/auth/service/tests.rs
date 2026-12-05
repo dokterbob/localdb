@@ -85,4 +85,5 @@ mod bootstrap;
 mod clients;
 mod invites;
 mod tokens;
+mod user_names;
 mod users_and_grants;

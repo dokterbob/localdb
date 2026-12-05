@@ -18,6 +18,7 @@ mod principal;
 mod service;
 mod store;
 mod token;
+mod user_name;
 
 pub use client::{
     is_known_client, is_loopback_redirect, registration_client_name_within_bounds,
@@ -49,3 +50,4 @@ pub use token::{
     MintedSecret, ACCESS_TOKEN_TTL_SECS, AUTH_CODE_TTL_SECS, MAX_RFC3339_DELTA_SECS,
     MINTED_SECRET_BODY_LEN, REFRESH_TOKEN_TTL_SECS, TOKEN_PREFIX,
 };
+pub use user_name::{validate_user_name, MAX_USER_NAME_CHARS};

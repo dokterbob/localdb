@@ -118,9 +118,8 @@ impl<S: AuthStore> AuthService<S> {
         token_secret: &str,
         requested_name: &str,
     ) -> Result<RedeemOutcome, Error> {
-        let invite = self
-            .resolve_live_invite(token_secret, requested_name)
-            .await?;
+        let requested_name = validate_user_name(requested_name)?;
+        let invite = self.resolve_live_invite(token_secret).await?;
         match invite.mode {
             InviteMode::Open => {
                 self.mint_open_invite_redemption(&invite, requested_name)
@@ -159,9 +158,8 @@ impl<S: AuthStore> AuthService<S> {
         redirect_uri: &str,
         code_challenge: &str,
     ) -> Result<AuthorizeInviteOutcome, Error> {
-        let invite = self
-            .resolve_live_invite(token_secret, requested_name)
-            .await?;
+        let requested_name = validate_user_name(requested_name)?;
+        let invite = self.resolve_live_invite(token_secret).await?;
         match invite.mode {
             InviteMode::Closed => match self
                 .mint_closed_invite_redemption(&invite, requested_name)
@@ -238,16 +236,7 @@ impl<S: AuthStore> AuthService<S> {
     /// not revoked, not expired). `uses < max_uses` is not checked here —
     /// it is part of the same atomic reservation each caller's own mint
     /// performs.
-    async fn resolve_live_invite(
-        &self,
-        token_secret: &str,
-        requested_name: &str,
-    ) -> Result<InviteRow, Error> {
-        if requested_name.trim().is_empty() {
-            return Err(Error::InvalidRequest {
-                message: "requested name must not be empty".to_string(),
-            });
-        }
+    async fn resolve_live_invite(&self, token_secret: &str) -> Result<InviteRow, Error> {
         let hash = hash_secret(token_secret);
         let invite = self
             .store

@@ -26,6 +26,7 @@ use super::token::{
     hash_secret, is_expired, mint_secret, rfc3339_from_now, verify_pkce_s256, verify_secret,
     ACCESS_TOKEN_TTL_SECS, AUTH_CODE_TTL_SECS, REFRESH_TOKEN_TTL_SECS,
 };
+use super::user_name::validate_user_name;
 
 /// Hand-written `Debug` for a type shaped `{ row, secret: String }` that
 /// redacts `secret` — these types carry a show-once plaintext credential,
@@ -150,8 +151,10 @@ impl<S: AuthStore> AuthService<S> {
     }
 
     /// Create a new user. No passwords (D1) — callers mint a token
-    /// (`issue_api_key` / `issue_access_token`) separately.
+    /// (`issue_api_key` / `issue_access_token`) separately. The name must
+    /// pass [`validate_user_name`] and is stored trimmed.
     pub async fn create_user(&self, name: &str, role: Role) -> Result<UserRow, Error> {
+        let name = validate_user_name(name)?;
         if self.store.get_user_by_name(name).await?.is_some() {
             return Err(Error::InvalidRequest {
                 message: format!("user '{name}' already exists"),
