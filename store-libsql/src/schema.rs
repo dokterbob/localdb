@@ -440,6 +440,15 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
+    // Dynamic client registration's prune/eviction probes `auth_codes` by
+    // `client_id` once per client inside one write transaction, and codes
+    // are never deleted — without this index each probe is a full scan.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)",
+        (),
+    )
+    .await?;
+
     // Durable marker of every family whose compromise closure
     // `revoke_compromised_family` has already swept — `insert_token`
     // consults it so a token insert naming a compromised ancestor as its

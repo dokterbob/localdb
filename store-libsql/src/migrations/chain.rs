@@ -383,6 +383,19 @@ fn add_session_ancestry_down(_ctx: &MigrationContext) -> Vec<String> {
     ]
 }
 
+/// `v13`: indexes `auth_codes.client_id`. `POST /register`'s
+/// prune/evict-then-insert runs three correlated `NOT EXISTS (SELECT 1 FROM
+/// auth_codes WHERE auth_codes.client_id = oauth_clients.id)` probes inside
+/// one write transaction; authorization codes are never deleted, so without
+/// this index each probe scans every code ever issued, once per client.
+fn index_auth_codes_client_up(_ctx: &MigrationContext) -> Vec<String> {
+    vec!["CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)".to_string()]
+}
+
+fn index_auth_codes_client_down(_ctx: &MigrationContext) -> Vec<String> {
+    vec!["DROP INDEX IF EXISTS idx_auth_codes_client".to_string()]
+}
+
 /// The real migration registry.
 ///
 /// Consumer branches append entries starting at version `BASELINE_VERSION +
@@ -496,6 +509,16 @@ pub fn migrations() -> Vec<Migration> {
                       from an already-compromised ancestor",
             up: Up::Sql(add_session_ancestry_up),
             down: Down::Sql(add_session_ancestry_down),
+            needs_reindex: false,
+        },
+        Migration {
+            version: BASELINE_VERSION + 9,
+            name: "index_auth_codes_client",
+            summary: "adds idx_auth_codes_client on auth_codes(client_id), so dynamic client \
+                      registration's unused-client prune and eviction look up each client's \
+                      authorization codes by index instead of scanning every code ever issued",
+            up: Up::Sql(index_auth_codes_client_up),
+            down: Down::Sql(index_auth_codes_client_down),
             needs_reindex: false,
         },
     ]

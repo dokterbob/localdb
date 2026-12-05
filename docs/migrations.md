@@ -65,8 +65,8 @@ Read-only, never refuses — reports state even for a too-new or legacy store:
 
 ```
 $ localdb db status
-schema version: 4 (this binary's head: 12, baseline: 4)
-8 pending migrations; run `localdb db migrate`
+schema version: 4 (this binary's head: 13, baseline: 4)
+9 pending migrations; run `localdb db migrate`
 history:
   v4 baseline  applied 2026-01-01T00:00:00Z  (not downgradable: baseline schema predates the migration framework; cannot downgrade below v4)
 ```
@@ -86,7 +86,7 @@ stderr (`applied migration v9 'create_auth_tables' in 12ms`). If already at head
 
 ```
 $ localdb db migrate
-already at head (v12)
+already at head (v13)
 ```
 
 If the store is a **legacy** (pre-baseline, v1–v3) store, migrating it means an unconditional
@@ -126,7 +126,7 @@ or structure introduced by later migrations. Continue? [y/N]
 
 ```
 $ localdb db downgrade --to 8
-downgraded: v12 -> v8 (4 steps)
+downgraded: v13 -> v8 (5 steps)
 ```
 
 If a migration on the path to `--to` has `down_unsupported_reason` set, the whole downgrade is
@@ -379,3 +379,10 @@ reindexing. Downgrading v12 to v11 drops the table and both columns, which means
 ancestry is forgotten: a session or key minted under a credential that gets compromised _after_ the
 downgrade is no longer revoked alongside it, and a revoked family no longer refuses new mints under
 it.
+
+Auth migration v13 (`index_auth_codes_client`) adds `idx_auth_codes_client` on
+`auth_codes(client_id)`. Dynamic client registration's unused-client prune, unused-client count and
+oldest-unused eviction each probe `auth_codes` by `client_id` once per registered client inside one
+write transaction, and authorization codes are never deleted (a code's existence is the "client was
+used" signal), so without the index each probe scans every code ever issued. Fast DDL, no
+reindexing; downgrading v13 to v12 only drops the index.

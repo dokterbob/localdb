@@ -75,6 +75,7 @@ fn make_token(id: &str, user_id: &str, kind: TokenKind, secret_hash: &str) -> Au
 }
 
 mod auth_codes;
+mod client_codes_index;
 mod clients;
 mod grants;
 mod invites;

@@ -9,6 +9,36 @@ use crate::connection::{map_libsql_err, LibsqlDb};
 
 const CLIENT_COLUMNS: &str = "id, client_name, redirect_uris, created_at";
 
+// The three "never used" probes `prune_and_create_oauth_client` runs. Each
+// correlates `auth_codes.client_id` against every candidate client, so all
+// three depend on `idx_auth_codes_client` to stay a per-client index lookup
+// rather than a scan of every code ever issued.
+
+/// TTL prune: binds `(builtin_client_id, unused_before)`.
+pub(super) const PRUNE_UNUSED_SQL: &str = "DELETE FROM oauth_clients \
+     WHERE id != ? AND created_at < ? \
+       AND NOT EXISTS (\
+         SELECT 1 FROM auth_codes WHERE auth_codes.client_id = oauth_clients.id\
+       )";
+
+/// Unused dynamic-client count: binds `(builtin_client_id)`.
+pub(super) const COUNT_UNUSED_SQL: &str = "SELECT COUNT(*) FROM oauth_clients \
+     WHERE id != ? \
+       AND NOT EXISTS (\
+         SELECT 1 FROM auth_codes WHERE auth_codes.client_id = oauth_clients.id\
+       )";
+
+/// Oldest-unused eviction: binds `(builtin_client_id, needed)`.
+pub(super) const EVICT_OLDEST_UNUSED_SQL: &str = "DELETE FROM oauth_clients WHERE id IN (\
+     SELECT id FROM oauth_clients \
+     WHERE id != ? \
+       AND NOT EXISTS (\
+         SELECT 1 FROM auth_codes WHERE auth_codes.client_id = oauth_clients.id\
+       ) \
+     ORDER BY created_at ASC, id ASC \
+     LIMIT ?\
+   )";
+
 pub(crate) async fn create_oauth_client(
     db: &LibsqlDb,
     client: &OAuthClientRow,
@@ -88,11 +118,7 @@ pub(crate) async fn prune_and_create_oauth_client(
     let tx = db.write_tx().await?;
     let result = async {
         tx.execute(
-            "DELETE FROM oauth_clients \
-             WHERE id != ? AND created_at < ? \
-               AND NOT EXISTS (\
-                 SELECT 1 FROM auth_codes WHERE auth_codes.client_id = oauth_clients.id\
-               )",
+            PRUNE_UNUSED_SQL,
             libsql::params![builtin_client_id.to_string(), unused_before.to_string()],
         )
         .await
@@ -117,11 +143,7 @@ pub(crate) async fn prune_and_create_oauth_client(
 
             let mut unused_rows = tx
                 .query(
-                    "SELECT COUNT(*) FROM oauth_clients \
-                     WHERE id != ? \
-                       AND NOT EXISTS (\
-                         SELECT 1 FROM auth_codes WHERE auth_codes.client_id = oauth_clients.id\
-                       )",
+                    COUNT_UNUSED_SQL,
                     libsql::params![builtin_client_id.to_string()],
                 )
                 .await
@@ -138,15 +160,7 @@ pub(crate) async fn prune_and_create_oauth_client(
             }
 
             tx.execute(
-                "DELETE FROM oauth_clients WHERE id IN (\
-                   SELECT id FROM oauth_clients \
-                   WHERE id != ? \
-                     AND NOT EXISTS (\
-                       SELECT 1 FROM auth_codes WHERE auth_codes.client_id = oauth_clients.id\
-                     ) \
-                   ORDER BY created_at ASC, id ASC \
-                   LIMIT ?\
-                 )",
+                EVICT_OLDEST_UNUSED_SQL,
                 libsql::params![builtin_client_id.to_string(), needed as i64],
             )
             .await
