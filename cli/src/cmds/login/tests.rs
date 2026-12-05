@@ -228,3 +228,4 @@ mod identity;
 mod invite;
 mod paste;
 mod preflight;
+mod redirect;

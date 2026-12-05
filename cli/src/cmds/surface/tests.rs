@@ -112,33 +112,33 @@ async fn refresh_forces_a_new_token_even_when_the_cached_one_has_not_expired() {
 }
 
 #[tokio::test]
-async fn current_matches_a_shorter_stored_prefix_of_the_daemon_base_url() {
-    // The daemon base URL `CliBearerSource` is given need not be the exact
-    // string `localdb login` stored a credential under — only a
-    // path-segment prefix of it (same rule `fresh_bearer_for_url` applies
-    // to a request URL). `current` must apply that same longest-prefix
-    // match rather than requiring `base_url` to equal the stored key
-    // verbatim.
+async fn current_does_not_use_an_origin_credential_for_a_daemon_under_a_path() {
+    // A credential belongs to the exact daemon base URL it was stored
+    // under: an entry for the bare origin must not be sent to a daemon
+    // served under a path of it, which may be a different daemon.
     let dir = TempDir::new().unwrap();
     let config_file = dir.path().join("config.yaml");
     std::fs::write(&config_file, "version: 1\n").unwrap();
     let credentials_file = crate::credentials::credentials_path(&config_file);
     crate::credentials::write_entry(
         &credentials_file,
-        "https://example.com/team",
+        "https://example.com",
         crate::credentials::CredentialEntry {
-            secret: Some("ldb_team".to_string()),
-            access_token: None,
-            refresh_token: None,
-            access_expires_at: None,
+            secret: Some("ldb_root".to_string()),
+            ..Default::default()
         },
     )
     .unwrap();
 
-    let source = CliBearerSource {
+    let team = CliBearerSource {
         ctx: ctx_with_config(&config_file),
-        base_url: "https://example.com/team/mcp-route".to_string(),
+        base_url: "https://example.com/team".to_string(),
     };
+    assert_eq!(team.current().await, None);
 
-    assert_eq!(source.current().await.as_deref(), Some("ldb_team"));
+    let root = CliBearerSource {
+        ctx: ctx_with_config(&config_file),
+        base_url: "https://example.com/".to_string(),
+    };
+    assert_eq!(root.current().await.as_deref(), Some("ldb_root"));
 }

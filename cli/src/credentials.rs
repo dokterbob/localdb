@@ -78,7 +78,7 @@ struct CredentialsFile {
 impl Default for CredentialsFile {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: SUPPORTED_VERSION,
             credentials: BTreeMap::new(),
         }
     }
@@ -126,25 +126,76 @@ fn normalize_base_url(base_url: &str) -> &str {
 /// `remove_entry` replace a file they couldn't actually parse, destroying
 /// every other daemon's cached credential in it.
 fn load_file_for_write(credentials_file: &Path) -> std::io::Result<CredentialsFile> {
-    let contents = match std::fs::read_to_string(credentials_file) {
-        Ok(contents) => contents,
+    let cannot_read = |error: std::io::Error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("cannot read {}: {error}", credentials_file.display()),
+        )
+    };
+    let mut handle = match std::fs::File::open(credentials_file) {
+        Ok(handle) => handle,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(CredentialsFile::default());
         }
-        Err(error) => {
-            return Err(std::io::Error::new(
-                error.kind(),
-                format!("cannot read {}: {error}", credentials_file.display()),
-            ));
-        }
+        Err(error) => return Err(cannot_read(error)),
     };
+    let mut contents = String::new();
+    std::io::Read::read_to_string(&mut handle, &mut contents).map_err(cannot_read)?;
     let file: CredentialsFile = serde_json::from_str(&contents).map_err(|error| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             describe_parse_error(credentials_file, &error),
         )
     })?;
+    ensure_private_mode(credentials_file, &handle)?;
+    if file.version != SUPPORTED_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} has version {}, but this localdb reads only version {SUPPORTED_VERSION}; \
+                 it was probably written by a newer localdb — upgrade, or move the file aside",
+                credentials_file.display(),
+                file.version
+            ),
+        ));
+    }
     Ok(file.canonicalized())
+}
+
+/// The only `credentials.json` `version` this build reads or writes. A file
+/// with any other version is refused before anything is changed, so an
+/// older binary never rewrites a newer one's file in a shape it does not
+/// understand.
+const SUPPORTED_VERSION: u32 = 1;
+
+/// Refuse a credentials file that grants any permission to group or other
+/// (specs/03-config.md §6 requires `0600`): the secrets in it may already
+/// have been read by another local user, so it is not used until its owner
+/// restricts it. Checked on the open handle, so the mode belongs to the
+/// file whose contents were read. Every write replaces the file with a
+/// fresh `0600` one, so only a file created or loosened outside localdb
+/// can trip this.
+#[cfg(unix)]
+fn ensure_private_mode(credentials_file: &Path, handle: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mode = handle.metadata()?.permissions().mode() & 0o777;
+    if mode & 0o077 == 0 {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+            "refusing to use {path}: its permissions ({mode:03o}) give other users access; \
+             run `chmod 600 {path}`",
+            path = credentials_file.display()
+        ),
+    ))
+}
+
+#[cfg(not(unix))]
+fn ensure_private_mode(_credentials_file: &Path, _handle: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Describe a credentials-file parse failure by path, error category and
@@ -210,62 +261,12 @@ pub(crate) fn lookup_entry(credentials_file: &Path, base_url: &str) -> Option<Cr
     file.credentials.get(normalize_base_url(base_url)).cloned()
 }
 
-/// Normalize a request URL for prefix matching against a stored
-/// credentials-file key: drop any query string or fragment, then a trailing
-/// slash, so `https://x/team?foo=1` and `https://x/team/` compare the same
-/// way `https://x/team` does.
-fn normalize_request_url(url: &str) -> &str {
-    let without_fragment = url.split('#').next().unwrap_or(url);
-    let without_query = without_fragment
-        .split('?')
-        .next()
-        .unwrap_or(without_fragment);
-    without_query.trim_end_matches('/')
-}
-
-/// Find the stored key that is the longest path-segment prefix of `url`: an
-/// exact match, or a stored key immediately followed by `/` in `url` — so a
-/// daemon served at `https://example.com/team` matches a request to
-/// `https://example.com/team/v1/stores` but not to
-/// `https://example.com/teamX/v1`. A daemon served at a bare origin is
-/// covered the same way, since the origin is then the whole key. When
-/// several stored keys match (e.g. both an origin and a path under it), the
-/// longest one wins. Stored keys are already canonical (see
-/// [`CredentialsFile::canonicalized`]), so no further trimming is needed
-/// here.
-fn match_key<'a>(file: &'a CredentialsFile, url: &str) -> Option<&'a str> {
-    let url = normalize_request_url(url);
-    file.credentials
-        .keys()
-        .filter(|key| {
-            let key = key.as_str();
-            url == key || (url.starts_with(key) && url[key.len()..].starts_with('/'))
-        })
-        .max_by_key(|key| key.len())
-        .map(String::as_str)
-}
-
-/// Look up the cached entry whose key matches `url` by the longest
-/// path-segment prefix (see [`match_key`]), returning the matched key
-/// alongside the entry so a caller that refreshes and writes back a token
-/// writes under the same key the request matched, not a re-derived one.
-pub(crate) fn lookup_entry_for_url(
-    credentials_file: &Path,
-    url: &str,
-) -> Option<(String, CredentialEntry)> {
-    let file = load_file_for_read(credentials_file);
-    let key = match_key(&file, url)?.to_string();
-    let entry = file.credentials.get(&key)?.clone();
-    Some((key, entry))
-}
-
 /// Look up the cached secret for an exact `base_url` key: an `access_token`
 /// (from `localdb login`) is preferred when present, falling back to the
 /// legacy `secret` (API key) field. Any failure (missing file, malformed
 /// JSON, absent key) is a silent `None`. A test helper for asserting what a
 /// known key round-trips to; production code resolves a request's bearer
-/// through `daemon_client::fresh_bearer_for_url`'s path-segment-prefix match
-/// instead.
+/// through `daemon_client::fresh_bearer_for_url`, which also refreshes it.
 #[cfg(test)]
 pub(crate) fn lookup_secret(credentials_file: &Path, base_url: &str) -> Option<String> {
     let entry = lookup_entry(credentials_file, base_url)?;
@@ -337,14 +338,17 @@ pub(crate) fn write_entry(
 }
 
 /// Remove the entry for `base_url`, if any. Returns `true` if an entry was
-/// removed. Same atomic write as [`write_entry`].
+/// removed. Same atomic write as [`write_entry`]; when there is no entry to
+/// remove the file is left exactly as it was, not rewritten.
 pub(crate) fn remove_entry(credentials_file: &Path, base_url: &str) -> std::io::Result<bool> {
     let mut file = load_file_for_write(credentials_file)?;
     let removed = file
         .credentials
         .remove(normalize_base_url(base_url))
         .is_some();
-    write_file(credentials_file, &file)?;
+    if removed {
+        write_file(credentials_file, &file)?;
+    }
     Ok(removed)
 }
 

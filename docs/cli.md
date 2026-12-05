@@ -508,7 +508,11 @@ parses: a missing file is fine (the first login creates it), but an unreadable o
 fails immediately with a message naming the file (exit 2), before the browser flow or the invite
 redemption begins. The check does not prove the final write will succeed. Without this check, a
 malformed file would only surface at the very end, after the flow had already consumed a one-time
-authorization code, a bootstrap setup code, or an invite's single use.
+authorization code, a bootstrap setup code, or an invite's single use. The same check refuses a
+`credentials.json` whose permissions give group or other any access (fix with `chmod 600`, as the
+message says) or whose `version` this build does not read; other commands then warn and send no
+cached credential rather than use it. A cached credential is only ever sent to the exact daemon base
+URL it was stored for — not to another daemon served under a path of the same origin.
 
 With `--invite <token>` (T6): redeems the invite directly against `POST /v1/invites/redeem` — no
 browser round trip. `open`-mode invites persist the redeemed API key immediately; `closed`-mode
@@ -562,9 +566,10 @@ Options:
 Calls `POST /revoke` for the cached credentials (the refresh token first, which also revokes its
 paired access token) and removes the entry only after successful revocation. A revocation the
 daemon's rate limiter refuses (`429`) is resent after its `Retry-After`, clamped to between 1 and 60
-seconds, for up to 60 seconds in total. A network or server failure, or a rate limit that outlasts
-that deadline, returns an error and retains the cache so logout can be retried. Logout affects those
-credentials, not separate sessions on other clients.
+seconds, for up to 60 seconds in total. A network or server failure, a redirect (a `3xx` from a
+gateway in front of the daemon is never followed), or a rate limit that outlasts that deadline,
+returns an error and retains the cache so logout can be retried. Logout affects those credentials,
+not separate sessions on other clients.
 
 Credential mutations are serialized across CLI processes. Concurrent commands share one token
 refresh, and updates preserve credentials for other servers.

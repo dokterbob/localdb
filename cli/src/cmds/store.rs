@@ -45,7 +45,8 @@ impl DaemonAwareCommand for StoreAddCmd<'_> {
     async fn run_daemon(&self, ctx: &CliContext, base_url: &str) -> Result<Self::Outcome, Error> {
         let url = format!("{base_url}/v1/stores");
         let body = json!({ "name": self.name, "visibility": "private", "backend": "libsql" });
-        let v = daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await?;
+        let v =
+            daemon_request_async(ctx, base_url, reqwest::Method::POST, &url, Some(body)).await?;
         let name = v
             .get("name")
             .and_then(|n| n.as_str())
@@ -254,7 +255,7 @@ impl DaemonAwareCommand for StoreRemoveCmd<'_> {
         // comment (finding 1): an unescaped '#'/'?'/'/' would otherwise
         // retarget the DELETE at a different daemon endpoint entirely.
         let url = format!("{base_url}/v1/stores/{}", encode_path_segment(self.name));
-        daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await?;
+        daemon_request_async(ctx, base_url, reqwest::Method::DELETE, &url, None).await?;
         Ok(StoreRemoveOutcome {
             name: self.name.to_string(),
         })
@@ -344,7 +345,7 @@ pub(crate) async fn run_store_grant_async(ctx: &CliContext, store: &str, user: &
             store = encode_path_segment(store)
         );
         let body = json!({ "user": user });
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, Some(body)).await {
             Ok(v) => {
                 if ctx.json {
                     print_json(&v);
@@ -405,7 +406,7 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
             store = encode_path_segment(store),
             user = encode_path_segment(user)
         );
-        match daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
             Ok(_) => {
                 if ctx.json {
                     print_json(&json!({ "status": "ok", "store": store, "user": user }));

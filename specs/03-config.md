@@ -235,6 +235,16 @@ multiple daemons keeps a separate cached credential per one. Written by `localdb
 it is credential material, not declarative config. The `LOCALDB_API_KEY` environment variable, when
 set, overrides the cached credential for that invocation and is never refreshed.
 
+An entry is used only for the exact daemon base URL it is keyed by (a trailing `/` is
+insignificant): an entry for `https://example.com` is never sent to a daemon served at
+`https://example.com/team`, which may be a different daemon with different users. The file is
+refused while its mode grants any permission to group or other (Unix) — the error names the file and
+the `chmod 600` fix — and while its `version` is not one this build reads (only `1`): `login` and
+`logout` fail with exit 2 before doing anything, other commands warn and send no cached credential.
+Nothing rewrites a refused file, and a `logout` with no entry to remove leaves the file untouched.
+The CLI never follows an HTTP redirect from the daemon (an SSO gateway in front of it, say): a `3xx`
+is a failure, so a redirected `/revoke` keeps the cache and a redirected `/token` ends the login.
+
 Every daemon-bound request refreshes an already-expired, or about-to-expire, cached access token
 before sending it, through one shared helper (`cli::daemon_client::fresh_bearer_for_url`) — not just
 after the fact. A request still retries once more on an outright `401` (a token revoked out of band,

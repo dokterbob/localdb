@@ -1,11 +1,23 @@
 use super::*;
 use tempfile::TempDir;
 
+/// Write `body` as a credentials file with the `0600` mode localdb itself
+/// writes, which a read requires.
 fn write_credentials(dir: &TempDir, body: &str) -> PathBuf {
     let path = dir.path().join("credentials.json");
     std::fs::write(&path, body).unwrap();
+    set_mode(&path, 0o600);
     path
 }
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) {}
 
 #[test]
 fn credentials_path_is_sibling_of_config() {
@@ -429,87 +441,53 @@ fn legacy_secret_only_file_still_reads_via_lookup_entry() {
 }
 
 // -----------------------------------------------------------------
-// Path-prefixed daemon credentials: a stored key is the longest
-// path-segment prefix of the request URL, not just its origin.
+// A credential belongs to exactly one daemon base URL.
 // -----------------------------------------------------------------
 
 #[test]
-fn lookup_entry_for_url_matches_a_path_prefixed_daemon() {
+fn an_origin_entry_is_not_used_for_a_daemon_served_under_a_path_of_it() {
     let dir = TempDir::new().unwrap();
     let path = write_credentials(
         &dir,
-        r#"{"version":1,"credentials":{"https://example.com/team":{"secret":"ldb_team"}}}"#,
-    );
-    let (key, entry) = lookup_entry_for_url(&path, "https://example.com/team/v1/stores").unwrap();
-    assert_eq!(key, "https://example.com/team");
-    assert_eq!(entry.secret.as_deref(), Some("ldb_team"));
-}
-
-#[test]
-fn lookup_entry_for_url_requires_a_path_segment_boundary() {
-    let dir = TempDir::new().unwrap();
-    let path = write_credentials(
-        &dir,
-        r#"{"version":1,"credentials":{"https://example.com/team":{"secret":"ldb_team"}}}"#,
+        r#"{"version":1,"credentials":{"https://gw.example":{"secret":"ldb_root"}}}"#,
     );
     assert!(
-        lookup_entry_for_url(&path, "https://example.com/teamX/v1").is_none(),
-        "a sibling path that merely shares a string prefix must not match"
+        lookup_entry(&path, "https://gw.example/team").is_none(),
+        "a daemon at a path under the origin may be a different daemon"
+    );
+    assert_eq!(
+        lookup_secret(&path, "https://gw.example").as_deref(),
+        Some("ldb_root"),
+        "the exact base URL still finds its entry"
     );
 }
 
 #[test]
-fn lookup_entry_for_url_prefers_the_longest_matching_prefix() {
+fn a_path_prefixed_daemon_finds_only_its_own_entry() {
     let dir = TempDir::new().unwrap();
     let path = write_credentials(
         &dir,
         concat!(
             r#"{"version":1,"credentials":{"#,
-            r#""https://example.com":{"secret":"ldb_origin"},"#,
-            r#""https://example.com/team":{"secret":"ldb_team"}"#,
+            r#""https://gw.example":{"secret":"ldb_root"},"#,
+            r#""https://gw.example/team/":{"secret":"ldb_team"}"#,
             r#"}}"#
         ),
     );
-    let (key, entry) = lookup_entry_for_url(&path, "https://example.com/team/v1/stores").unwrap();
-    assert_eq!(key, "https://example.com/team");
-    assert_eq!(entry.secret.as_deref(), Some("ldb_team"));
-}
-
-#[test]
-fn lookup_entry_for_url_trailing_slash_on_stored_key_is_equivalent() {
-    let dir = TempDir::new().unwrap();
-    let path = write_credentials(
-        &dir,
-        r#"{"version":1,"credentials":{"https://example.com/team/":{"secret":"ldb_team"}}}"#,
-    );
-    let (key, entry) = lookup_entry_for_url(&path, "https://example.com/team/v1/stores").unwrap();
     assert_eq!(
-        key, "https://example.com/team",
-        "the matched key is always returned in its canonical (no trailing slash) spelling"
+        lookup_secret(&path, "https://gw.example/team").as_deref(),
+        Some("ldb_team"),
+        "a stored trailing slash is insignificant"
     );
-    assert_eq!(entry.secret.as_deref(), Some("ldb_team"));
+    assert_eq!(
+        lookup_secret(&path, "https://gw.example/team/").as_deref(),
+        Some("ldb_team")
+    );
+    assert!(lookup_entry(&path, "https://gw.example/teamX").is_none());
 }
 
 #[test]
-fn lookup_entry_for_url_matched_key_round_trips_through_lookup_entry() {
-    // `refresh_cached_bearer` passes the key `lookup_entry_for_url` returns
-    // straight into an exact `lookup_entry`/`CredentialLock::lookup` call, so
-    // the two must agree on spelling even when the file only ever stored the
-    // legacy trailing-slash form.
-    let dir = TempDir::new().unwrap();
-    let path = write_credentials(
-        &dir,
-        r#"{"version":1,"credentials":{"https://example.com/team/":{"secret":"ldb_team"}}}"#,
-    );
-    let (key, _) = lookup_entry_for_url(&path, "https://example.com/team/v1/stores").unwrap();
-    assert!(
-        lookup_entry(&path, &key).is_some(),
-        "the key returned by lookup_entry_for_url must be found by an exact lookup_entry call"
-    );
-}
-
-#[test]
-fn lookup_entry_for_url_prefers_canonical_entry_when_both_spellings_stored() {
+fn lookup_prefers_canonical_entry_when_both_spellings_stored() {
     let dir = TempDir::new().unwrap();
     let path = write_credentials(
         &dir,
@@ -520,9 +498,8 @@ fn lookup_entry_for_url_prefers_canonical_entry_when_both_spellings_stored() {
             r#"}}"#
         ),
     );
-    let (_, entry) = lookup_entry_for_url(&path, "https://example.com/team/v1/stores").unwrap();
     assert_eq!(
-        entry.secret.as_deref(),
+        lookup_secret(&path, "https://example.com/team").as_deref(),
         Some("ldb_canonical"),
         "when both spellings of a key are stored, the already-canonical entry wins deterministically"
     );
@@ -550,29 +527,6 @@ fn write_entry_canonicalizes_a_pre_existing_legacy_trailing_slash_key() {
         Some("ldb_team"),
         "an unrelated write canonicalizes every stored key, including one it didn't touch"
     );
-}
-
-#[test]
-fn lookup_entry_for_url_origin_only_entry_still_matches_origin_requests() {
-    let dir = TempDir::new().unwrap();
-    let path = write_credentials(
-        &dir,
-        r#"{"version":1,"credentials":{"http://127.0.0.1:7700":{"secret":"ldb_cached"}}}"#,
-    );
-    let (key, entry) = lookup_entry_for_url(&path, "http://127.0.0.1:7700/v1/status").unwrap();
-    assert_eq!(key, "http://127.0.0.1:7700");
-    assert_eq!(entry.secret.as_deref(), Some("ldb_cached"));
-}
-
-#[test]
-fn lookup_entry_for_url_matches_a_path_prefixed_daemon_request() {
-    let dir = TempDir::new().unwrap();
-    let path = write_credentials(
-        &dir,
-        r#"{"version":1,"credentials":{"https://example.com/team":{"secret":"ldb_team"}}}"#,
-    );
-    let (_, entry) = lookup_entry_for_url(&path, "https://example.com/team/v1/stores").unwrap();
-    assert_eq!(entry.secret.as_deref(), Some("ldb_team"));
 }
 
 #[tokio::test]
@@ -631,4 +585,63 @@ fn credential_entry_debug_redacts_every_secret() {
         "Debug output carried a cached credential"
     );
     assert!(debug.contains("2030-01-01T00:00:00Z"));
+}
+
+// -----------------------------------------------------------------
+// Refusing files that are not private, or not a version this reads.
+// -----------------------------------------------------------------
+
+const ONE_ENTRY: &str =
+    r#"{"version":1,"credentials":{"http://127.0.0.1:7700":{"secret":"ldb_cached"}}}"#;
+
+#[cfg(unix)]
+#[test]
+fn a_group_or_world_readable_file_is_refused_with_the_chmod_fix() {
+    let dir = TempDir::new().unwrap();
+    let path = write_credentials(&dir, ONE_ENTRY);
+    set_mode(&path, 0o644);
+
+    let error = ensure_loadable_for_write(&path).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    let message = error.to_string();
+    assert!(message.contains("chmod 600"), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    assert!(
+        lookup_entry(&path, "http://127.0.0.1:7700").is_none(),
+        "a read must not use the secrets of an exposed file"
+    );
+    assert!(write_entry(&path, "https://other.example", CredentialEntry::default()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        ONE_ENTRY,
+        "a refused file is left untouched"
+    );
+}
+
+#[test]
+fn an_unsupported_version_is_refused_before_any_mutation() {
+    let dir = TempDir::new().unwrap();
+    let body = r#"{"version":2,"credentials":{"http://127.0.0.1:7700":{"secret":"ldb_cached"}}}"#;
+    let path = write_credentials(&dir, body);
+
+    let error = write_entry(&path, "https://other.example", CredentialEntry::default())
+        .expect_err("a newer file must not be rewritten");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("version 2"), "{error}");
+    assert!(remove_entry(&path, "http://127.0.0.1:7700").is_err());
+    assert!(lookup_entry(&path, "http://127.0.0.1:7700").is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+}
+
+#[test]
+fn removing_an_absent_entry_leaves_the_file_untouched() {
+    let dir = TempDir::new().unwrap();
+    let path = write_credentials(&dir, ONE_ENTRY);
+
+    assert!(!remove_entry(&path, "https://absent.example").unwrap());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        ONE_ENTRY,
+        "a removal that changes nothing must not rewrite the file"
+    );
 }

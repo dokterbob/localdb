@@ -719,7 +719,18 @@ fn token_rate_limited() -> ExchangeError {
 /// `invalid_grant`, `invalid_client`, etc. — are all `4xx`) is a genuine
 /// authentication failure.
 fn classify_token_error(status: reqwest::StatusCode, message: String) -> Error {
-    if status.is_server_error() {
+    if status.is_redirection() {
+        // Redirects are never followed (`build_http_client`): the daemon
+        // never sends one, so this is a proxy or gateway in front of it.
+        Error::Internal {
+            message: format!(
+                "the /token request was redirected (HTTP {}); something in front of the daemon \
+                 may require its own sign-in",
+                status.as_u16()
+            ),
+            correlation_id: "login_token_redirect".to_string(),
+        }
+    } else if status.is_server_error() {
         Error::Internal {
             message: format!(
                 "daemon's /token endpoint returned {}: {message}",

@@ -76,7 +76,7 @@ pub(crate) async fn cancel_daemon_job(
     // (`cli/src/cmds/store.rs`, `cli/src/cmds/source.rs`), which this
     // mirrors.
     let url = format!("{base_url}/v1/jobs/{}", encode_path_segment(id));
-    let v = daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await?;
+    let v = daemon_request_async(ctx, base_url, reqwest::Method::DELETE, &url, None).await?;
     serde_json::from_value(v).map_err(|e| Error::Internal {
         message: format!("cannot parse job from daemon: {}", e),
         correlation_id: "daemon_job_cancel_parse".to_string(),
@@ -119,7 +119,7 @@ pub(crate) async fn list_daemon_jobs(
     base_url: &str,
 ) -> Result<Vec<IndexJob>, Error> {
     let url = format!("{base_url}/v1/jobs");
-    let v = daemon_request_async(ctx, reqwest::Method::GET, &url, None).await?;
+    let v = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
     serde_json::from_value(v).map_err(|e| Error::Internal {
         message: format!("cannot parse job list from daemon: {}", e),
         correlation_id: "daemon_job_list_parse".to_string(),

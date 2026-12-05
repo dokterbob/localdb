@@ -177,7 +177,7 @@ pub(crate) async fn run_invite_create_async(
             "max_uses": max_uses,
             "expires_at": expires_at,
         });
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, Some(body)).await {
             Ok(v) => {
                 print_created_invite(ctx, &v, true);
                 return;
@@ -251,7 +251,7 @@ pub(crate) async fn run_invite_list_async(ctx: &CliContext) {
 
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let url = format!("{base_url}/v1/invites");
-        match daemon_request_async(ctx, reqwest::Method::GET, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::GET, &url, None).await {
             Ok(v) => {
                 print_invite_list(ctx, v.as_array().cloned().unwrap_or_default());
                 return;
@@ -303,7 +303,7 @@ pub(crate) async fn run_invite_revoke_async(ctx: &CliContext, id: &str) {
 
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let url = format!("{base_url}/v1/invites/{id}", id = encode_path_segment(id));
-        match daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
             Ok(_) => {
                 if ctx.json {
                     print_json(&json!({ "status": "ok", "id": id }));
@@ -347,7 +347,7 @@ pub(crate) async fn run_invite_requests_async(ctx: &CliContext) {
 
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let url = format!("{base_url}/v1/invites/requests");
-        match daemon_request_async(ctx, reqwest::Method::GET, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::GET, &url, None).await {
             Ok(v) => {
                 print_requests_list(ctx, v.as_array().cloned().unwrap_or_default());
                 return;
@@ -396,7 +396,7 @@ pub(crate) async fn run_invite_approve_async(ctx: &CliContext, request_id: &str)
             "{base_url}/v1/invites/requests/{request_id}/approve",
             request_id = encode_path_segment(request_id)
         );
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, None).await {
             Ok(v) => {
                 if ctx.json {
                     print_json(&v);
@@ -443,7 +443,7 @@ pub(crate) async fn run_invite_deny_async(ctx: &CliContext, request_id: &str) {
             "{base_url}/v1/invites/requests/{request_id}/deny",
             request_id = encode_path_segment(request_id)
         );
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, None).await {
             Ok(_) => {
                 if ctx.json {
                     print_json(&json!({ "status": "ok", "id": request_id }));

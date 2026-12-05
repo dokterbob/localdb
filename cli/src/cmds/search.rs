@@ -67,7 +67,7 @@ async fn require_daemon_search_filter_support(
     base_url: &str,
 ) -> Result<(), Error> {
     let url = format!("{base_url}/v1/status");
-    let status = daemon_request_async(ctx, reqwest::Method::GET, &url, None).await?;
+    let status = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
     let supported = status
         .get("features")
         .and_then(|f| f.as_array())
@@ -131,7 +131,8 @@ impl DaemonAwareCommand for SearchCmd<'_> {
             message: format!("cannot serialize search request: {e}"),
             correlation_id: "daemon_search_request_shape".to_string(),
         })?;
-        let value = daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await?;
+        let value =
+            daemon_request_async(ctx, base_url, reqwest::Method::POST, &url, Some(body)).await?;
         let citations_json = value.get("citations").cloned().unwrap_or(json!([]));
         serde_json::from_value(citations_json).map_err(|e| Error::Internal {
             message: format!("cannot parse daemon search response citations: {e}"),

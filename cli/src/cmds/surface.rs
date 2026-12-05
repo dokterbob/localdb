@@ -18,11 +18,9 @@ use crate::{
 /// Each call re-reads `credentials.json` through the same `CredentialLock`
 /// serialization every other CLI credential access goes through
 /// (`daemon_client::fresh_bearer_for_url`/`try_refresh_and_persist`), so it
-/// never races a concurrent `localdb login`/refresh in another process, and
-/// resolves the credentials-file key fresh each call via the same
-/// longest-path-segment-prefix match every other daemon-bound request
-/// applies to its URL — `base_url` itself need not be the exact string
-/// `localdb login` stored a credential under.
+/// never races a concurrent `localdb login`/refresh in another process. The
+/// credential is the one stored under exactly `base_url`, as for every other
+/// daemon-bound request.
 struct CliBearerSource {
     ctx: CliContext,
     base_url: String,

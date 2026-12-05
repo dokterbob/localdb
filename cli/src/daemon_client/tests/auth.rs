@@ -5,11 +5,10 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-/// `fresh_bearer_for_url` matches the stored key against the full request
-/// URL by string prefix, with no URL reparsing on either side — a
-/// credential keyed by a bracketed IPv6 base URL (as `login` writes it,
-/// from `daemon.url`'s `SocketAddr` display) is found for a request built
-/// from that same base URL.
+/// `fresh_bearer_for_url` looks the daemon's base URL up as a plain string
+/// key, with no URL reparsing on either side — a credential keyed by a
+/// bracketed IPv6 base URL (as `login` writes it, from `daemon.url`'s
+/// `SocketAddr` display) is found again for that same base URL.
 #[tokio::test]
 async fn fresh_bearer_for_url_matches_credential_written_for_bracketed_ipv6_base_url() {
     let dir = TempDir::new().unwrap();
@@ -31,9 +30,8 @@ async fn fresh_bearer_for_url_matches_credential_written_for_bracketed_ipv6_base
     .unwrap();
 
     let ctx = ctx_with_config(&config_file);
-    let request_url = format!("{base_url}/v1/status");
     assert_eq!(
-        fresh_bearer_for_url(&ctx, &request_url).await.as_deref(),
+        fresh_bearer_for_url(&ctx, base_url).await.as_deref(),
         Some("ldb_ipv6_access"),
         "the credential written for the bracketed IPv6 base URL must be \
              found again when looked up via the same base URL derivation"
@@ -191,6 +189,7 @@ async fn rejected_access_token_is_retried_once_with_refreshed_token() {
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -237,6 +236,7 @@ async fn path_prefixed_daemon_credential_is_found_and_refreshed_under_the_same_k
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -285,6 +285,7 @@ async fn daemon_request_proactively_refreshes_an_already_expired_cached_token() 
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -335,6 +336,7 @@ async fn daemon_request_proactively_refreshes_a_token_expiring_within_the_margin
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -384,6 +386,7 @@ async fn path_prefixed_daemon_credential_gets_the_same_proactive_refresh() {
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -416,6 +419,7 @@ async fn no_refresh_token_available_surfaces_unauthorized_with_login_guidance() 
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -454,6 +458,7 @@ async fn stale_refresh_token_that_the_daemon_rejects_surfaces_unauthorized() {
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -494,6 +499,7 @@ async fn env_api_key_skips_refresh_attempt_entirely() {
 
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -710,6 +716,7 @@ fn refresh_process_worker() {
         } else {
             daemon_request_async(
                 &ctx,
+                &base,
                 reqwest::Method::GET,
                 &format!("{base}/v1/status"),
                 None,

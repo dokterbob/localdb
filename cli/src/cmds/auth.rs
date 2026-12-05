@@ -135,7 +135,7 @@ pub(crate) async fn run_user_add_async(ctx: &CliContext, name: &str, admin: bool
     {
         let url = format!("{base_url}/v1/users");
         let body = json!({ "name": name, "role": role_to_str(role) });
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, Some(body)).await {
             Ok(v) => {
                 if ctx.json {
                     print_json(&v);
@@ -202,7 +202,7 @@ pub(crate) async fn run_key_create_async(ctx: &CliContext, user_name: &str, dire
             "{base_url}/v1/users/{id}/keys",
             id = encode_path_segment(&id)
         );
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, None).await {
             Ok(v) => {
                 let secret = v.get("secret").and_then(|s| s.as_str()).unwrap_or("");
                 if ctx.json {
@@ -253,7 +253,7 @@ async fn resolve_user_id_for_key_create(
     user_name: &str,
 ) -> String {
     let me_url = format!("{base_url}/v1/auth/me");
-    if let Ok(me) = daemon_request_async(ctx, reqwest::Method::GET, &me_url, None).await {
+    if let Ok(me) = daemon_request_async(ctx, base_url, reqwest::Method::GET, &me_url, None).await {
         if me.get("name").and_then(|n| n.as_str()) == Some(user_name) {
             if let Some(id) = me.get("user_id").and_then(|i| i.as_str()) {
                 return id.to_string();
@@ -298,7 +298,7 @@ pub(crate) async fn run_user_list_async(ctx: &CliContext) {
 
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let url = format!("{base_url}/v1/users");
-        match daemon_request_async(ctx, reqwest::Method::GET, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::GET, &url, None).await {
             Ok(v) => {
                 let users = v.as_array().cloned().unwrap_or_default();
                 print_user_list(ctx, &users);
@@ -322,7 +322,7 @@ pub(crate) async fn run_user_list_async(ctx: &CliContext) {
 /// via `AuthStore::get_user_by_name`).
 async fn resolve_user_id_via_daemon(ctx: &CliContext, base_url: &str, name: &str) -> String {
     let url = format!("{base_url}/v1/users");
-    let v = match daemon_request_async(ctx, reqwest::Method::GET, &url, None).await {
+    let v = match daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await {
         Ok(v) => v,
         Err(e) => exit_err(&e, ctx.json),
     };
@@ -359,7 +359,7 @@ pub(crate) async fn run_user_remove_async(ctx: &CliContext, name: &str) {
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let id = resolve_user_id_via_daemon(ctx, &base_url, name).await;
         let url = format!("{base_url}/v1/users/{id}", id = encode_path_segment(&id));
-        match daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
             Ok(_) => {
                 if ctx.json {
                     print_json(&json!({ "status": "ok", "name": name }));
@@ -416,7 +416,7 @@ pub(crate) async fn run_user_set_role_async(ctx: &CliContext, name: &str, role: 
         let id = resolve_user_id_via_daemon(ctx, &base_url, name).await;
         let url = format!("{base_url}/v1/users/{id}", id = encode_path_segment(&id));
         let body = json!({ "role": role_to_str(role) });
-        match daemon_request_async(ctx, reqwest::Method::PATCH, &url, Some(body)).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::PATCH, &url, Some(body)).await {
             Ok(v) => {
                 if ctx.json {
                     print_json(&v);
@@ -507,11 +507,18 @@ pub(crate) async fn run_key_list_async(ctx: &CliContext, user_name: Option<&str>
         // Resolve which user(s) to list keys for: the named one, or every
         // user (admin introspection — `key list` with no filter).
         let users_url = format!("{base_url}/v1/users");
-        let all_users =
-            match daemon_request_async(ctx, reqwest::Method::GET, &users_url, None).await {
-                Ok(v) => v.as_array().cloned().unwrap_or_default(),
-                Err(e) => exit_err(&e, ctx.json),
-            };
+        let all_users = match daemon_request_async(
+            ctx,
+            &base_url,
+            reqwest::Method::GET,
+            &users_url,
+            None,
+        )
+        .await
+        {
+            Ok(v) => v.as_array().cloned().unwrap_or_default(),
+            Err(e) => exit_err(&e, ctx.json),
+        };
         let targets: Vec<(String, String)> = all_users
             .iter()
             .filter(|u| user_name.is_none_or(|n| u["name"] == n))
@@ -539,7 +546,8 @@ pub(crate) async fn run_key_list_async(ctx: &CliContext, user_name: Option<&str>
                 "{base_url}/v1/users/{id}/keys",
                 id = encode_path_segment(id)
             );
-            match daemon_request_async(ctx, reqwest::Method::GET, &keys_url, None).await {
+            match daemon_request_async(ctx, &base_url, reqwest::Method::GET, &keys_url, None).await
+            {
                 Ok(v) => {
                     for mut k in v.as_array().cloned().unwrap_or_default() {
                         if let Some(obj) = k.as_object_mut() {
@@ -608,7 +616,7 @@ pub(crate) async fn run_key_revoke_async(ctx: &CliContext, key_id: &str) {
             "{base_url}/v1/keys/{key_id}",
             key_id = encode_path_segment(key_id)
         );
-        match daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
             Ok(_) => {
                 if ctx.json {
                     print_json(&json!({ "status": "ok", "id": key_id }));

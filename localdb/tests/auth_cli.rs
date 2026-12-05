@@ -367,11 +367,10 @@ fn credentials_json_is_used_when_env_key_absent() {
     // credentials.json lives next to config.yaml, keyed by daemon base URL
     // (specs/03-config.md §6). `localdb login` writes it; hand-rolled here
     // since the command this test exercises (`store add`) only reads it.
-    std::fs::write(
-        dir.path().join("credentials.json"),
-        format!(r#"{{"version":1,"credentials":{{"{base_url}":{{"secret":"ldb_cached_key"}}}}}}"#),
-    )
-    .unwrap();
+    write_private_credentials(
+        &dir.path().join("credentials.json"),
+        &format!(r#"{{"version":1,"credentials":{{"{base_url}":{{"secret":"ldb_cached_key"}}}}}}"#),
+    );
 
     let output = cmd_with_dir(&dir)
         .env("LOCALDB_DAEMON_URL", &base_url)
@@ -899,7 +898,7 @@ fn logout_url_flag_reports_failed_revocation_and_retains_cache() {
     let path = dir.path().join("credentials.json");
     let credentials =
         serde_json::json!({"version":1,"credentials":{base.clone():{"secret":"ldb_stale"}}});
-    std::fs::write(&path, credentials.to_string()).unwrap();
+    write_private_credentials(&path, &credentials.to_string());
     let output = cmd_with_dir(&dir)
         .args(["logout", "--url", &base])
         .output()
@@ -914,4 +913,15 @@ fn logout_url_flag_reports_failed_revocation_and_retains_cache() {
         retained, credentials,
         "failed revocation must remain retryable"
     );
+}
+
+/// Write a hand-rolled `credentials.json` with the `0600` mode localdb
+/// requires of it (specs/03-config.md §6).
+fn write_private_credentials(path: &std::path::Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }

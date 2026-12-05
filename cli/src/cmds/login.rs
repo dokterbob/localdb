@@ -753,6 +753,12 @@ async fn revoke_and_remove(path: &std::path::Path, base_url: &str) -> Result<boo
     let lock = crate::credentials::CredentialLock::acquire(path)
         .await
         .map_err(storage_error)?;
+    // An unusable file (malformed, an unsupported version, or readable by
+    // other users) is a usage error naming the fix, as it is for login —
+    // not "nothing cached", which a plain lookup would report.
+    crate::credentials::ensure_loadable_for_write(path).map_err(|e| Error::InvalidConfig {
+        message: format!("{e}; fix or remove the file before logging out"),
+    })?;
     if let Some(mut entry) = lock.lookup(base_url) {
         let client = build_http_client(std::time::Duration::from_secs(10))?;
         let deadline_at = tokio::time::Instant::now() + LOGOUT_REVOKE_DEADLINE;
