@@ -15,7 +15,7 @@ use tracing::{error, info, warn};
 use localdb_core::{
     config::{
         loader::ResolvedPaths,
-        schema::{RawConfig, ServerAuthMode},
+        schema::{RawConfig, ServerAuthMode, ServerConfig},
     },
     Embedder, Error,
 };
@@ -77,7 +77,7 @@ pub async fn start_daemon(
     let socket_guard = bind_socket_guard(&options)?;
     let (listener, bound_addr) = bind_tcp_listener(bind_addr, port).await?;
     warn_if_unspecified(bound_addr);
-    let auth_mode = resolve_auth_mode(bound_addr, options.config.server.auth)?;
+    let auth_mode = resolve_auth_mode(bound_addr, &options.config.server)?;
     let (state, url_scheduler) = build_daemon_state(&options, auth_mode).await?;
     let setup_code = auth::generate_setup_code_if_needed(&state).await?;
     let mcp_embedder = mcp_bridge::build_mcp_embedder(&state);
@@ -93,7 +93,7 @@ pub async fn start_daemon(
         state.clone(),
         std::sync::Arc::new(crate::mcp_bridge::AppStateStoreProvider::new(state.clone())),
         mcp_embedder,
-        mcp_allowed_hosts(bound_addr),
+        mcp_allowed_hosts(bound_addr, options.config.server.public_url.as_deref()),
     );
     let url_file_guard =
         UrlFileGuard::new(&options.paths.url_path(), &client_base_url(bound_addr))?;
@@ -417,10 +417,33 @@ async fn log_rejected_responses(request: Request, next: Next) -> Response {
 }
 
 /// Resolve authentication against the actual bound address.
-pub fn resolve_auth_mode(bound: SocketAddr, mode_cfg: ServerAuthMode) -> Result<AuthMode, Error> {
+///
+/// `auto` on a loopback bind would resolve to open auth, where every caller
+/// is the local-trust admin. That is refused when `server.public_url` or
+/// `server.abuse_limits.trusted_proxies` is set: both describe a reverse
+/// proxy, and a proxy on the same host forwards remote callers through
+/// loopback, so open auth would make every one of them admin. The operator
+/// must choose explicitly — `required`, or `off` to run without auth behind
+/// the proxy on purpose. The check lives here rather than in config
+/// validation because it depends on the actually-bound address, which a
+/// wildcard alias only resolves to once bound.
+pub fn resolve_auth_mode(bound: SocketAddr, server: &ServerConfig) -> Result<AuthMode, Error> {
     let loopback = bound.ip().is_loopback();
-    match mode_cfg {
+    let behind_proxy =
+        server.public_url.is_some() || !server.abuse_limits.trusted_proxies.is_empty();
+    match server.auth {
         ServerAuthMode::Required => Ok(AuthMode::Enforced),
+        ServerAuthMode::Auto if loopback && behind_proxy => Err(Error::InvalidConfig {
+            message: format!(
+                "server.auth is 'auto' and the daemon is bound to the loopback address {}, \
+                 which would run it without authentication, every caller an admin — but \
+                 server.public_url or server.abuse_limits.trusted_proxies is set, so a reverse \
+                 proxy may be forwarding remote callers through loopback. Set server.auth to \
+                 'required', or to 'off' to run without authentication behind the proxy on \
+                 purpose.",
+                bound.ip()
+            ),
+        }),
         ServerAuthMode::Auto if loopback => Ok(AuthMode::Open),
         ServerAuthMode::Auto => Ok(AuthMode::Enforced),
         ServerAuthMode::Off if loopback => Ok(AuthMode::Open),
@@ -447,7 +470,7 @@ pub fn resolve_auth_mode(bound: SocketAddr, mode_cfg: ServerAuthMode) -> Result<
 /// raw config string, for the same reason `warn_if_unspecified` and
 /// `client_base_url` do: wildcard aliases (`"0"`, `"[::]"`) only resolve to
 /// a concrete unspecified address once actually bound.
-fn mcp_allowed_hosts(bound_addr: SocketAddr) -> Vec<String> {
+fn mcp_allowed_hosts(bound_addr: SocketAddr, public_url: Option<&str>) -> Vec<String> {
     if bound_addr.ip().is_unspecified() {
         // Wildcard bind: `warn_if_unspecified` already warns this is
         // reachable from any network and accepts connections from anywhere.
@@ -463,12 +486,28 @@ fn mcp_allowed_hosts(bound_addr: SocketAddr) -> Vec<String> {
     // alongside the bind address — otherwise local access (e.g. `localdb
     // mcp` proxying to a daemon bound to a LAN IP, or a human curling it
     // locally) would break.
-    vec![
+    //
+    // A configured `public_url`'s authority is allowed too: a reverse proxy
+    // that preserves the client's `Host` header forwards it unchanged.
+    let mut hosts = vec![
         "localhost".to_string(),
         "127.0.0.1".to_string(),
         "::1".to_string(),
         bound_addr.ip().to_string(),
-    ]
+    ];
+    hosts.extend(public_url.and_then(public_url_authority));
+    hosts
+}
+
+/// `public_url`'s `host[:port]` — the port only when the URL names a
+/// non-default one, so an entry without a port matches the host on any port.
+fn public_url_authority(public_url: &str) -> Option<String> {
+    let url = url::Url::parse(public_url).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
 }
 
 /// The daemon's client-reachable base URL for a bound address.

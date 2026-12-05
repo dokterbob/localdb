@@ -15,11 +15,15 @@ server:
   port: 7700
   auth:
     auto # auto | required | off — default auto: enforced iff bound non-loopback;
+    #   a hard error on a loopback bind when public_url or trusted_proxies is set
+    #   (a reverse proxy would forward remote callers as local-trust admins).
     #   required: always enforced; off: hard error if bind is non-loopback.
-    #   See 05-surfaces.md §3.1.
+    #   See 05-surfaces.md §3.
   # public_url: https://localdb.example.com   # optional; only set behind a TLS-terminating
   #   reverse proxy — used as the OAuth issuer/resource identifier in
-  #   the .well-known responses (05-surfaces.md §3.1). Must be an absolute HTTP(S) URL
+  #   the .well-known responses (05-surfaces.md §3.1); its host is also allowed
+  #   by the /mcp Host check. Requires auth: required (or an explicit off) on a
+  #   loopback bind. Must be an absolute HTTP(S) URL
   #   without credentials, query, or fragment; optional path prefixes are allowed.
   job_workers: 1 # daemon job-queue workers; see §5
   abuse_limits: # limits on the public, unauthenticated auth routes (05-surfaces.md §3.1)

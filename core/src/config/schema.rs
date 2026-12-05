@@ -82,16 +82,21 @@ pub struct ServerConfig {
 
     /// Auth enforcement mode (specs/03-config.md §1, specs/05-surfaces.md §3):
     /// `auto` (default) enforces auth iff the daemon's actually-bound address
-    /// is non-loopback; `required` always enforces; `off` never enforces and
-    /// is a hard startup error (`invalid_config`) combined with a
-    /// non-loopback bind.
+    /// is non-loopback, and is a hard startup error (`invalid_config`) on a
+    /// loopback bind when `public_url` or `abuse_limits.trusted_proxies` is
+    /// set — a reverse proxy would forward remote callers through loopback as
+    /// local-trust admins, so set `required` there; `required` always
+    /// enforces; `off` never enforces and is a hard startup error combined
+    /// with a non-loopback bind.
     #[serde(default)]
     pub auth: ServerAuthMode,
 
     /// Optional client-reachable public base URL (specs/03-config.md §1).
     /// Only meaningful behind a TLS-terminating reverse proxy; used as the
     /// OAuth issuer/resource identifier in discovery responses and consent
-    /// links. Surfaced to admins via `GET /v1/config`.
+    /// links, and its host is allowed by the `/mcp` Host check. On a loopback
+    /// bind it requires `auth: required` (or an explicit `off`). Surfaced to
+    /// admins via `GET /v1/config`.
     #[serde(default)]
     pub public_url: Option<String>,
     /// Number of daemon job-queue workers. Jobs for the same store never run
@@ -321,7 +326,9 @@ fn default_abuse_burst() -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerAuthMode {
-    /// Enforce auth iff the actually-bound address is non-loopback.
+    /// Enforce auth iff the actually-bound address is non-loopback; refuse
+    /// to start on a loopback bind behind a configured reverse proxy
+    /// (`public_url` or `trusted_proxies` set).
     #[default]
     Auto,
     /// Always enforce auth, including on loopback binds.

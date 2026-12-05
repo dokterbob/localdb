@@ -118,3 +118,24 @@ async fn wildcard_bind_starts_successfully_with_warning() {
     let recorded = std::fs::read_to_string(paths.url_path()).unwrap();
     assert_eq!(recorded, format!("http://127.0.0.1:{}", handle.addr.port()));
 }
+
+/// `auth: auto` on a loopback bind with `public_url` set would run open
+/// behind a reverse proxy: the daemon refuses to start, as invalid config.
+#[tokio::test]
+async fn auto_auth_on_loopback_behind_a_public_url_refuses_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+
+    let paths = make_resolved_paths(dir.path());
+    let mut config = RawConfig::default();
+    config.server.bind = "127.0.0.1".to_string();
+    config.server.port = 0;
+    config.server.public_url = Some("https://localdb.example.com".to_string());
+
+    let result = start_daemon(DaemonOptions { paths, config }).await;
+    assert!(
+        matches!(result, Err(Error::InvalidConfig { .. })),
+        "expected InvalidConfig, got: {:?}",
+        result.err()
+    );
+}

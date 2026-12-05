@@ -60,6 +60,10 @@ The daemon binds `127.0.0.1` by default. Whether requests need a bearer token is
 | `required`       | Enforced                            | Enforced                                                                                                            |
 | `off`            | Open                                | **Hard error at startup** (`invalid_config`) — the daemon refuses to expose an unauthenticated surface to a network |
 
+`auto` on a loopback bind is also a hard error at startup when a reverse proxy is configured
+(`server.public_url` or `server.abuse_limits.trusted_proxies` set) — see
+[Base URL resolution](#oauth-discovery--dynamic-client-registration) below.
+
 Binding to a specific non-loopback address is a deliberate trust decision and is accepted (auth
 enforced automatically under the default `auto`). Binding to `0.0.0.0`/`::` (all interfaces)
 additionally logs a startup warning, since that's reachable from every network the machine is on.
@@ -252,8 +256,17 @@ behind TLS:
 
 ```yaml
 server:
+  auth: required # a proxy on the same host forwards every remote caller through loopback
   public_url: https://localdb.example.com # only set behind a TLS-terminating reverse proxy
 ```
+
+**Set `auth: required` behind a reverse proxy.** A proxy on the same host connects to the daemon
+over loopback, so under the default `auto` every remote caller it forwards would get open,
+local-trust admin access. The daemon therefore refuses to start (`invalid_config`, exit 2) when
+`auth` is `auto`, the bind is loopback, and `server.public_url` or
+`server.abuse_limits.trusted_proxies` is set. Set `auth: required`, or `auth: off` only if you
+deliberately want no authentication behind the proxy. `public_url`'s host is allowed by the `/mcp`
+`Host` check, so `/mcp` works behind a proxy that preserves the client's `Host` header.
 
 Without `public_url`, the `Host` header is attacker-influencable (these are, by design, some of the
 few unauthenticated routes) — a malformed or hostile header (embedded path, scheme, userinfo, or

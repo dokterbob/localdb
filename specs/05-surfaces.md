@@ -329,7 +329,12 @@ later if a consumer demands it).
 
 - **Bind & trust:** `127.0.0.1` by default. `server.auth: auto` trusts loopback callers and requires
   authentication on non-loopback binds. `required` enforces authentication everywhere; `off` is
-  rejected on a non-loopback bind. The daemon checks the address actually bound and warns on
+  rejected on a non-loopback bind. `auto` on a loopback bind is also rejected (`invalid_config`,
+  exit 2) when `server.public_url` or `server.abuse_limits.trusted_proxies` is set: both describe a
+  reverse proxy, and a proxy on the same host forwards remote callers through loopback, so open auth
+  would make every one of them the local-trust admin. The error names the two explicit choices —
+  `required`, or `off` to run without authentication behind the proxy on purpose (an explicit `off`
+  on a loopback bind still starts). The daemon checks the address actually bound and warns on
   wildcard binds. It records a client-reachable base URL in its discovery file (loopback substituted
   for a wildcard bind) so CLI/MCP clients can find it regardless of address or port.
 - **Resources** (`/v1`): `GET/POST /stores`, `GET/PATCH/DELETE /stores/{name}`,
