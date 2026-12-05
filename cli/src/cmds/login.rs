@@ -32,6 +32,7 @@ use crate::{
 
 mod callback;
 mod flow;
+mod no_echo;
 
 use flow::perform_login;
 
@@ -121,15 +122,16 @@ pub(crate) async fn run_login_async(
 /// `/proc/<pid>/cmdline`).
 const INVITE_FROM_STDIN: &str = "-";
 
-/// Read the `--invite -` token. On a terminal (stdin, with the prompt on
-/// stderr) it is read without echo, so the token never lands on screen or
-/// in the scrollback; from a pipe it is the first line, with no prompt.
+/// Read the `--invite -` token. Whether it is echoed is decided by stdin
+/// alone: when stdin is a terminal the token is read from it without echo,
+/// so it never lands on screen or in the scrollback — wherever stderr goes,
+/// even `2>login.log`. The prompt goes to stderr. From a pipe it is the
+/// first line, with no prompt.
 fn read_invite_token_from_stdin() -> Result<String, Error> {
     use std::io::IsTerminal as _;
-    let term = console::Term::stderr();
-    if std::io::stdin().is_terminal() && term.is_term() {
+    if std::io::stdin().is_terminal() {
         eprint!("Invite token: ");
-        let line = term.read_secure_line().map_err(read_error)?;
+        let line = no_echo::read_stdin_line_without_echo().map_err(read_error)?;
         return invite_token_from_line(&line);
     }
     read_invite_token(std::io::stdin().lock())

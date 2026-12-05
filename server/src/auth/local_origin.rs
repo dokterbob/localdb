@@ -23,7 +23,9 @@
 //! the daemon's direct origin `http://<Host>`: scheme `http` (the daemon
 //! serves plain HTTP), the `Host` header's host, and its port, or 80 when
 //! `Host` names none. A page served by another local program on another port
-//! or scheme is therefore refused.
+//! or scheme is therefore refused, as is an `Origin` that is not a bare
+//! serialized origin (a path, query, fragment or user info after the host),
+//! and a `Host` whose port is present but invalid.
 //!
 //! Enforced mode is deliberately not guarded: every protected route there
 //! needs an `Authorization` header a cross-site page cannot attach, so there
@@ -126,8 +128,7 @@ impl LocalOriginGuard {
     }
 
     fn is_own_origin(&self, origin: &str, host: &HostPort) -> bool {
-        let Ok(url) = url::Url::parse(origin) else {
-            // Includes the opaque `null` origin.
+        let Some(url) = parse_bare_origin(origin) else {
             return false;
         };
         if self.public_origin.as_deref() == Some(url.origin().ascii_serialization().as_str()) {
@@ -148,14 +149,51 @@ impl LocalOriginGuard {
     }
 }
 
+/// Parse `origin` as a bare serialized origin (RFC 6454): scheme `http` or
+/// `https`, a host and an optional port, with nothing after them — no path
+/// (not even `/`), query, fragment or user info. Anything else, including
+/// the opaque `null` origin, is `None`: a browser never sends one, so it is
+/// not a value to be lenient with.
+fn parse_bare_origin(origin: &str) -> Option<url::Url> {
+    let (_, authority) = origin.split_once("://")?;
+    if authority.is_empty() || authority.contains(['/', '?', '#', '@']) {
+        return None;
+    }
+    let url = url::Url::parse(origin).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
 /// The request's target `host[:port]`: the `Host` header, or the URI
-/// authority an HTTP/2 request carries instead.
+/// authority an HTTP/2 request carries instead. `None` when it is missing
+/// or malformed — including a port that is present but not a valid port
+/// number (`localhost:65536`), which must not read as "no port".
 fn request_host(request: &Request) -> Option<HostPort> {
     let authority = match request.headers().get(header::HOST) {
         Some(value) => Authority::try_from(value.to_str().ok()?).ok()?,
         None => request.uri().authority()?.clone(),
     };
-    Some(HostPort::new(authority.host(), authority.port_u16()))
+    Some(HostPort::new(authority.host(), authority_port(&authority)?))
+}
+
+/// The port `authority` names: `Some(None)` when it names none,
+/// `Some(Some(port))` for a valid one, and `None` when the text after the
+/// host is anything but `:` and a `u16` (an out-of-range, empty or
+/// non-numeric port). `Authority::port_u16` alone cannot tell the last case
+/// from the first.
+fn authority_port(authority: &Authority) -> Option<Option<u16>> {
+    let text = authority.as_str();
+    let host_port = text
+        .rsplit_once('@')
+        .map_or(text, |(_, host_port)| host_port);
+    let after_host = host_port.get(authority.host().len()..)?;
+    if after_host.is_empty() {
+        return Some(None);
+    }
+    let port = after_host.strip_prefix(':')?;
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().map(Some)
 }
 
 /// The ASCII serialization of `url`'s origin (scheme, host, port).

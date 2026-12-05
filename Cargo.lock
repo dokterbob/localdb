@@ -3022,7 +3022,6 @@ dependencies = [
  "axum",
  "clap",
  "clap_complete",
- "console 0.15.11",
  "fs2",
  "futures",
  "httpdate",
@@ -3046,6 +3045,7 @@ dependencies = [
  "tracing",
  "url",
  "webbrowser",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

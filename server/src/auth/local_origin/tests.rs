@@ -262,3 +262,69 @@ async fn enforced_mode_is_not_guarded() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+/// An `Origin` is a bare serialized origin: anything after the host and
+/// port — a path, even a lone `/`, a query, a fragment — or user info is
+/// refused, even when the scheme, host and port match the daemon's own.
+#[tokio::test]
+async fn open_mode_refuses_an_origin_that_is_not_a_bare_origin() {
+    let (_dir, app) = app(AuthMode::Open, Some(PUBLIC_URL)).await;
+    for origin in [
+        "http://localhost:7700/report",
+        "http://localhost:7700/",
+        "http://localhost:7700?x=1",
+        "http://localhost:7700#top",
+        "http://user@localhost:7700",
+        "https://localdb.example.com/report",
+        "ftp://localhost:7700",
+        "localhost:7700",
+    ] {
+        let status = send(
+            app.clone(),
+            Method::POST,
+            APPROVE,
+            &[("host", "localhost:7700"), ("origin", origin)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "origin {origin}");
+    }
+}
+
+/// A `Host` whose port is present but not a valid port number is
+/// malformed, not "no port": it must not be defaulted to 80 and then match
+/// an `http://localhost` origin.
+#[tokio::test]
+async fn open_mode_refuses_a_host_with_an_invalid_port() {
+    let (_dir, app) = app(AuthMode::Open, None).await;
+    for host in ["localhost:65536", "localhost:", "localhost:http"] {
+        for origin in [None, Some("http://localhost")] {
+            let mut headers = vec![("host", host)];
+            headers.extend(origin.map(|origin| ("origin", origin)));
+            let status = send(app.clone(), Method::POST, APPROVE, &headers).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "host {host}, origin {origin:?}"
+            );
+        }
+    }
+}
+
+/// An IPv6 `Host` with and without a port still parses.
+#[tokio::test]
+async fn open_mode_serves_an_ipv6_loopback_host() {
+    let (_dir, app) = app(AuthMode::Open, None).await;
+    for (host, origin) in [
+        ("[::1]:7700", "http://[::1]:7700"),
+        ("[::1]", "http://[::1]"),
+    ] {
+        let status = send(
+            app.clone(),
+            Method::POST,
+            APPROVE,
+            &[("host", host), ("origin", origin)],
+        )
+        .await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "host {host}");
+    }
+}

@@ -32,10 +32,6 @@ clap_complete = "4"
 # post `application/x-www-form-urlencoded` bodies.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "form"] }
 indicatif = { workspace = true }
-# `login --invite -` reads the token from a terminal without echo
-# (`Term::read_secure_line`). Already compiled as indicatif 0.17's own
-# dependency; no features beyond what that build enables.
-console = { version = "0.15", default-features = false }
 async-trait = { workspace = true }
 url = { workspace = true }
 webbrowser = "1"
@@ -53,8 +49,15 @@ futures = { workspace = true }
 # `tcgetpgrp`/`getpgrp`/`pthread_sigmask`: `localdb login` reads pastes from
 # the terminal only while it is the terminal's foreground job, with SIGTTIN
 # blocked on the reading thread, so a backgrounded login never stops on
-# SIGTTIN.
+# SIGTTIN. `tcgetattr`/`tcsetattr`: `login --invite -` turns terminal echo
+# off while reading the token.
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# `login --invite -` turns console echo off while reading the token
+# (`cmds::login::no_echo`). Already compiled with exactly these features as
+# `console`'s own Windows dependency (via `indicatif`).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # On macOS, auto-enable CoreML so any localdb build (release tarball or cargo install)
