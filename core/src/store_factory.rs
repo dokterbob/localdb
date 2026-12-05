@@ -21,7 +21,6 @@ pub fn default_store_row(
             correlation_id: "store_factory_serialize".into(),
         })?,
         policy_version: policy_version.to_string(),
-        acl: "{}".to_string(),
         created_at: now_rfc3339(),
     })
 }

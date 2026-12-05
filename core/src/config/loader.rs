@@ -133,7 +133,7 @@ pub fn refuse_legacy_layout(data_dir: &Path) -> Result<(), Error> {
 /// Used by tests and by the file loader.
 pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
     // Parse with strict unknown-key rejection
-    let config: RawConfig = serde_yaml::from_str(yaml).map_err(|e| {
+    let mut config: RawConfig = serde_yaml::from_str(yaml).map_err(|e| {
         let msg = format!("{}", e);
         // Augment missing-version errors with a hint to match spec §5 requirement.
         if msg.contains("missing field") && msg.contains("version") {
@@ -148,6 +148,28 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
         }
     })?;
 
+    if let Some(public_url) = &mut config.server.public_url {
+        let invalid = || {
+            Error::InvalidConfig { message: "server.public_url must be an absolute HTTP(S) URL without credentials, query, or fragment".into() }
+        };
+        let parsed = url::Url::parse(public_url).map_err(|_| invalid())?;
+        let authority = public_url.split_once("://").map(|(_, rest)| rest);
+        if authority.is_none_or(|rest| rest.is_empty() || rest.starts_with('/'))
+            || public_url.contains('\\')
+            || !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || public_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(invalid());
+        }
+        *public_url = parsed.as_str().trim_end_matches('/').to_string();
+    }
     validate_config(&config)?;
 
     Ok(config)

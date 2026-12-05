@@ -66,6 +66,41 @@ async fn app_db_store_add_list_remove() {
     assert!(db.backend().delete_store(&id).await.unwrap());
 }
 
+// -----------------------------------------------------------------------
+// AppDbStoreProvider — realtime MCP store resolution
+// -----------------------------------------------------------------------
+
+#[tokio::test]
+async fn app_db_store_provider_reflects_stores_added_after_construction() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(tmp_app_db(&dir).await);
+    let provider = AppDbStoreProvider::new(db.clone(), vec![]);
+
+    let before = provider.available_stores().await.unwrap();
+    assert!(before.is_empty(), "no stores yet");
+
+    let store = default_store_row("late-store", &db).unwrap();
+    db.backend().upsert_store(&store).await.unwrap();
+
+    let after = provider.available_stores().await.unwrap();
+    assert_eq!(after.len(), 1, "the newly added store must be visible");
+    assert_eq!(after[0].descriptor.name, "late-store");
+}
+
+#[tokio::test]
+async fn app_db_store_provider_narrows_by_store_names() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(tmp_app_db(&dir).await);
+    for name in ["alpha", "beta"] {
+        let store = default_store_row(name, &db).unwrap();
+        db.backend().upsert_store(&store).await.unwrap();
+    }
+
+    let provider = AppDbStoreProvider::new(db.clone(), vec!["beta".to_string()]);
+    let stores = provider.available_stores().await.unwrap();
+    assert_eq!(stores.len(), 1);
+    assert_eq!(stores[0].descriptor.name, "beta");
+}
 fn test_ctx(stores: Vec<&str>) -> CliContext {
     CliContext {
         config: None,
@@ -74,6 +109,7 @@ fn test_ctx(stores: Vec<&str>) -> CliContext {
         yes: false,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     }
 }
 
@@ -259,13 +295,12 @@ async fn scope_default_store_present_returns_it() {
     assert_eq!(rows[0].name, DEFAULT_STORE_NAME);
 }
 
-/// Finding 5 (Codex review): an invalid `--store` name must be rejected
-/// as `Error::InvalidRequest` (exit 2) *before* the daemon store list is
-/// fetched — the daemon base URL here (`127.0.0.1:0`) is guaranteed
-/// connection-refused (see `daemon_client::tests::probe_stale_removes_both_socket_and_url_file`
-/// for the same idiom), so if validation ran after the fetch this would
-/// surface `Error::DaemonUnreachable` (exit 5) instead — exactly the
-/// ordering bug the function's doc comment already promised was fixed.
+/// An invalid `--store` name must be rejected as `Error::InvalidRequest`
+/// (exit 2) *before* the daemon store list is fetched — the daemon base URL
+/// here (`127.0.0.1:0`) is guaranteed connection-refused (see
+/// `daemon_client::tests::probe_stale_removes_both_socket_and_url_file` for
+/// the same idiom), so if validation ran after the fetch this would surface
+/// `Error::DaemonUnreachable` (exit 5) instead.
 #[tokio::test]
 async fn resolve_daemon_store_scope_inner_validates_before_fetching() {
     let ctx = test_ctx(vec!["../bad"]);

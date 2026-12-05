@@ -98,6 +98,44 @@ fn server_config_defaults() {
     assert_eq!(s.bind, "127.0.0.1");
     assert_eq!(s.port, 7700);
     assert_eq!(s.job_workers, 1);
+    assert_eq!(s.auth, ServerAuthMode::Auto);
+    assert_eq!(s.public_url, None);
+}
+
+#[test]
+fn server_auth_mode_parses_all_values() {
+    for (yaml_value, expected) in [
+        ("auto", ServerAuthMode::Auto),
+        ("required", ServerAuthMode::Required),
+        ("off", ServerAuthMode::Off),
+    ] {
+        let yaml = format!("version: 1\nserver:\n  auth: {yaml_value}\n");
+        let cfg: RawConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(cfg.server.auth, expected, "auth: {yaml_value}");
+    }
+}
+
+#[test]
+fn server_auth_mode_defaults_to_auto_when_absent() {
+    let cfg: RawConfig = serde_yaml::from_str("version: 1\n").unwrap();
+    assert_eq!(cfg.server.auth, ServerAuthMode::Auto);
+}
+
+#[test]
+fn server_auth_mode_rejects_unknown_value() {
+    let yaml = "version: 1\nserver:\n  auth: sometimes\n";
+    let result: Result<RawConfig, _> = serde_yaml::from_str(yaml);
+    assert!(result.is_err(), "unknown auth mode should be rejected");
+}
+
+#[test]
+fn server_public_url_parses() {
+    let yaml = "version: 1\nserver:\n  public_url: https://localdb.example.com\n";
+    let cfg: RawConfig = serde_yaml::from_str(yaml).unwrap();
+    assert_eq!(
+        cfg.server.public_url.as_deref(),
+        Some("https://localdb.example.com")
+    );
 }
 
 /// This list is duplicated in `extract::registry::default_parser_ids`

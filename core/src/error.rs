@@ -131,6 +131,19 @@ pub enum Error {
         correlation_id: String,
     },
 
+    /// Missing or invalid credentials on a request that requires authentication.
+    ///
+    /// HTTP 401. CLI exit code: 6.
+    #[error("unauthorized: {message}")]
+    Unauthorized { message: String },
+
+    /// Valid credentials, but the principal lacks permission for the requested
+    /// operation (e.g. a member attempting an admin-only action, or attempting
+    /// to access a store they hold no grant for).
+    ///
+    /// HTTP 403. CLI exit code: 6.
+    #[error("forbidden: {message}")]
+    Forbidden { message: String },
     /// Upstream rate limit exceeded; retries exhausted.
     ///
     /// CLI exit code: 5
@@ -160,6 +173,8 @@ impl Error {
             Error::JobCancelled => "job_cancelled",
             Error::JobAlreadyTerminal => "job_already_terminal",
             Error::Internal { .. } => "internal",
+            Error::Unauthorized { .. } => "unauthorized",
+            Error::Forbidden { .. } => "forbidden",
             Error::RateLimited { .. } => "rate_limited",
         }
     }
@@ -205,6 +220,8 @@ impl Error {
             "daemon_capability_unavailable" => Error::DaemonCapabilityUnavailable { message },
             "model_missing" => Error::ModelMissing { message },
             "rate_limited" => Error::RateLimited { message },
+            "unauthorized" => Error::Unauthorized { message },
+            "forbidden" => Error::Forbidden { message },
             _ => return None,
         })
     }
@@ -242,7 +259,9 @@ impl Error {
             | Error::ProviderUnavailable { message }
             | Error::DaemonCapabilityUnavailable { message }
             | Error::ModelMissing { message }
-            | Error::RateLimited { message } => Some(message),
+            | Error::RateLimited { message }
+            | Error::Unauthorized { message }
+            | Error::Forbidden { message } => Some(message),
             Error::RuntimeStateLocked
             | Error::DaemonRunning
             | Error::DaemonUnreachable
@@ -275,6 +294,7 @@ impl Error {
             | Error::ModelMissing { .. }
             | Error::RateLimited { .. } => 5,
             Error::UnsupportedFormat { .. } | Error::ExtractionFailed { .. } => 2,
+            Error::Unauthorized { .. } | Error::Forbidden { .. } => 6,
         }
     }
 }

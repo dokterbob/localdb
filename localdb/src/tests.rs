@@ -246,9 +246,9 @@ fn search_query_accepts_unquoted_multiple_words() {
 }
 
 /// A flag typed *after* the query words must still be parsed as a flag,
-/// not silently absorbed into the query (issue #224). Before the fix,
-/// `trailing_var_arg = true` made `--limit 5` here part of the query
-/// text instead of setting `limit`.
+/// not silently absorbed into the query: `trailing_var_arg = true` would
+/// otherwise make `--limit 5` here part of the query text instead of
+/// setting `limit`.
 #[test]
 fn search_flags_after_query_words_still_parse() {
     let cli = Cli::try_parse_from(["localdb", "search", "rank", "fusion", "--limit", "5"]).unwrap();
@@ -378,7 +378,7 @@ fn kind_path_and_url_parse() {
 /// `Command::Add` and `SourceCommand::Add` must expose identical arg
 /// names/requirements for the shared flags — they are hand-synced clap
 /// structs, and drift between them would silently desync `localdb add`
-/// from `localdb source add` (issue #116).
+/// from `localdb source add`.
 #[test]
 fn add_and_source_add_flags_are_in_parity() {
     use clap::CommandFactory;
@@ -428,9 +428,9 @@ fn add_and_source_add_flags_are_in_parity() {
             .get(*flag)
             .unwrap_or_else(|| panic!("`source add` is missing --{flag}"));
         assert_eq!(
-                add_shape, source_add_shape,
-                "`--{flag}` differs between `add` and `source add`: {add_shape:?} vs {source_add_shape:?}"
-            );
+            add_shape, source_add_shape,
+            "`--{flag}` differs between `add` and `source add`: {add_shape:?} vs {source_add_shape:?}"
+        );
     }
 }
 
@@ -499,6 +499,38 @@ fn short_store_flag_after_subcommand() {
         assert_eq!(query.join(" "), "neural networks");
     } else {
         panic!("expected Search command");
+    }
+}
+
+/// The setup code is only ever entered on the browser consent page, never
+/// in argv: `--setup-code` is not a flag, so passing it is a usage error
+/// (exit 2).
+#[test]
+fn login_setup_code_flag_does_not_exist() {
+    let error = Cli::try_parse_from(["localdb", "login", "--setup-code", "ldb_setup"])
+        .expect_err("--setup-code must be rejected");
+    assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+}
+
+/// `--invite` drives an entirely separate, browser-free redemption path
+/// (`cli::cmds::login::perform_invite_login`) — combining it with
+/// `--no-browser`, which only makes sense for the interactive OAuth flow,
+/// must be rejected at the clap level (exit 2), never silently ignored.
+#[test]
+fn login_invite_conflicts_with_no_browser() {
+    let result = Cli::try_parse_from(["localdb", "login", "--invite", "ldb_token", "--no-browser"]);
+    assert!(
+        result.is_err(),
+        "--invite and --no-browser together must be rejected"
+    );
+}
+
+#[test]
+fn login_invite_alone_still_parses() {
+    let cli = Cli::try_parse_from(["localdb", "login", "--invite", "ldb_token"]).unwrap();
+    match cli.command {
+        Command::Login { invite, .. } => assert_eq!(invite, Some("ldb_token".to_string())),
+        other => panic!("expected Login command, got: {other:?}"),
     }
 }
 

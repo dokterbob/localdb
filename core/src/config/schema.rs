@@ -79,6 +79,20 @@ pub struct ServerConfig {
     #[serde(default = "default_port")]
     pub port: u16,
 
+    /// Auth enforcement mode (specs/03-config.md §1, specs/05-surfaces.md §3):
+    /// `auto` (default) enforces auth iff the daemon's actually-bound address
+    /// is non-loopback; `required` always enforces; `off` never enforces and
+    /// is a hard startup error (`invalid_config`) combined with a
+    /// non-loopback bind.
+    #[serde(default)]
+    pub auth: ServerAuthMode,
+
+    /// Optional client-reachable public base URL (specs/03-config.md §1).
+    /// Only meaningful behind a TLS-terminating reverse proxy; used as the
+    /// OAuth issuer/resource identifier in discovery responses and consent
+    /// links. Surfaced to admins via `GET /v1/config`.
+    #[serde(default)]
+    pub public_url: Option<String>,
     /// Number of daemon job-queue workers. Jobs for the same store never run
     /// concurrently regardless of this setting; values greater than 1 enable
     /// cross-store parallelism. Default 1. Must be at least 1 —
@@ -98,9 +112,26 @@ impl Default for ServerConfig {
         Self {
             bind: default_bind(),
             port: default_port(),
+            auth: ServerAuthMode::default(),
+            public_url: None,
             job_workers: default_job_workers(),
         }
     }
+}
+
+/// `server.auth` values (specs/05-surfaces.md §3). Unknown values are
+/// rejected at parse time like any other invalid enum content, consistent
+/// with the strict unknown-key policy (specs/03-config.md §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerAuthMode {
+    /// Enforce auth iff the actually-bound address is non-loopback.
+    #[default]
+    Auto,
+    /// Always enforce auth, including on loopback binds.
+    Required,
+    /// Never enforce auth; refuse to start on a non-loopback bind.
+    Off,
 }
 
 fn default_bind() -> String {

@@ -468,3 +468,36 @@ fn refuses_to_open_with_legacy_stores_dir() {
         other => panic!("expected InvalidConfig, got: {other:?}"),
     }
 }
+
+#[test]
+fn validates_and_normalizes_oauth_public_url() {
+    for value in [
+        "https:host",
+        "https:///host",
+        "localdb.example.com",
+        "ftp://host",
+        "https://user:pass@host",
+        "https://host/?q=x",
+        "https://host/#x",
+        "",
+        "https://ho st",
+    ] {
+        let yaml = format!("version: 1\nserver:\n  public_url: {value:?}\n");
+        assert!(load_config_from_str(&yaml).is_err(), "accepted {value}");
+    }
+    for (input, expected) in [
+        ("https://db.example.com/", "https://db.example.com"),
+        ("http://[::1]:7700/", "http://[::1]:7700"),
+        ("https://host/localdb///", "https://host/localdb"),
+    ] {
+        let yaml = format!("version: 1\nserver:\n  public_url: {input:?}\n");
+        assert_eq!(
+            load_config_from_str(&yaml)
+                .unwrap()
+                .server
+                .public_url
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
