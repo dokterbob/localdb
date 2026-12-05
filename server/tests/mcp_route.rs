@@ -25,7 +25,7 @@ use std::sync::{
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use localdb_core::auth::AuthStore as _;
-use mcp::proxy::BearerSource;
+use mcp::proxy::{BearerSource, RefreshRateLimited};
 use rmcp::{
     model::{CallToolRequestParams, CallToolResult, ClientConfig},
     transport::{
@@ -822,11 +822,11 @@ impl BearerSource for CountingBearerSource {
         Some(self.current.lock().await.clone())
     }
 
-    async fn refresh(&self, _rejected: &str) -> Option<String> {
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
         let mut guard = self.current.lock().await;
         *guard = self.replacement.clone();
-        Some(guard.clone())
+        Ok(Some(guard.clone()))
     }
 }
 
@@ -842,10 +842,59 @@ impl BearerSource for UnrefreshableBearerSource {
         Some(self.secret.clone())
     }
 
-    async fn refresh(&self, _rejected: &str) -> Option<String> {
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
         self.refresh_attempts.fetch_add(1, Ordering::SeqCst);
-        None
+        Ok(None)
     }
+}
+
+/// A `BearerSource` whose token endpoint rate-limits every refresh.
+struct RateLimitedBearerSource;
+
+#[async_trait]
+impl BearerSource for RateLimitedBearerSource {
+    async fn current(&self) -> Option<String> {
+        Some("ldb_not-a-live-token".to_string())
+    }
+
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
+        Err(RefreshRateLimited)
+    }
+}
+
+/// A rejected handshake whose refresh was rate-limited is a retryable
+/// `RefreshRateLimited`, not `Unauthorized`: the login is intact, so the
+/// CLI must not tell the user to log in again.
+#[tokio::test]
+async fn proxy_connect_reports_a_rate_limited_refresh_as_such() {
+    let (_dir, _state, app) = common::make_enforced_app().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let result = mcp::proxy::ProxyHandler::connect_with_auth(
+        &base,
+        &[],
+        Some(Arc::new(RateLimitedBearerSource)),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::RefreshRateLimited)),
+        "a rate-limited refresh must not read as a missing login"
+    );
+
+    let unrefreshable = Arc::new(UnrefreshableBearerSource {
+        secret: "ldb_not-a-live-token".to_string(),
+        refresh_attempts: AtomicUsize::new(0),
+    });
+    let result = mcp::proxy::ProxyHandler::connect_with_auth(&base, &[], Some(unrefreshable)).await;
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::Unauthorized)),
+        "a refresh with no replacement is still unauthorized"
+    );
+    server_task.abort();
 }
 
 /// The token the proxy's upstream connection is sending can go stale mid

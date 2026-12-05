@@ -14,6 +14,7 @@
 //! source to refresh and retrying once.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -37,9 +38,17 @@ pub trait BearerSource: Send + Sync + 'static {
     /// Force a refresh because `rejected` (the token a request just sent)
     /// was turned down by the upstream. Returns the replacement, or `None`
     /// if no replacement is available — in which case the caller must not
-    /// retry.
-    async fn refresh(&self, rejected: &str) -> Option<String>;
+    /// retry. `Err(RefreshRateLimited)` means the token endpoint refused the
+    /// refresh before looking at it: no replacement now, but the session is
+    /// not over.
+    async fn refresh(&self, rejected: &str) -> Result<Option<String>, RefreshRateLimited>;
 }
+
+/// A [`BearerSource::refresh`] the token endpoint rate-limited: the refresh
+/// credential is unspent, so the caller should report a retryable
+/// condition, not a missing login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshRateLimited;
 
 /// A fixed bearer token, never refreshed — for a caller that holds its own
 /// secret outside the credentials-file refresh flow (a static
@@ -52,8 +61,8 @@ impl BearerSource for StaticBearer {
         Some(self.0.clone())
     }
 
-    async fn refresh(&self, _rejected: &str) -> Option<String> {
-        None
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
+        Ok(None)
     }
 }
 
@@ -68,6 +77,11 @@ impl BearerSource for StaticBearer {
 pub(crate) struct RefreshingHttpClient {
     inner: reqwest::Client,
     source: Arc<dyn BearerSource>,
+    /// Set once a refresh was rate-limited, shared by every clone: a
+    /// rejected call surfaces only as the upstream's 401, so this is how
+    /// `ProxyHandler::connect_with_auth` tells a rate-limited refresh from
+    /// a missing login.
+    refresh_rate_limited: Arc<AtomicBool>,
 }
 
 impl RefreshingHttpClient {
@@ -88,7 +102,14 @@ impl RefreshingHttpClient {
                 .build()
                 .expect("building the proxy's reqwest client"),
             source,
+            refresh_rate_limited: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// The flag this client (and its clones) sets when a refresh is
+    /// rate-limited.
+    pub(crate) fn refresh_rate_limited_flag(&self) -> Arc<AtomicBool> {
+        self.refresh_rate_limited.clone()
     }
 }
 
@@ -209,11 +230,18 @@ pub(super) fn is_auth_rejection(error: &StreamableHttpError<reqwest::Error>) -> 
 impl RefreshingHttpClient {
     /// The replacement token for a single retry, or `None` when the caller
     /// must give up: no token was sent in the first place, the source has
-    /// nothing new to offer, or it handed back the exact token that was
+    /// nothing new to offer (or was rate-limited, which also sets
+    /// `refresh_rate_limited`), or it handed back the exact token that was
     /// just rejected (retrying with the same token would just fail again).
-    async fn retry_token(&self, sent: Option<String>) -> Option<String> {
+    pub(super) async fn retry_token(&self, sent: Option<String>) -> Option<String> {
         let old = sent?;
-        let new = self.source.refresh(&old).await?;
+        let new = match self.source.refresh(&old).await {
+            Ok(new) => new?,
+            Err(RefreshRateLimited) => {
+                self.refresh_rate_limited.store(true, Ordering::SeqCst);
+                return None;
+            }
+        };
         (new != old).then_some(new)
     }
 }

@@ -47,7 +47,7 @@ use rmcp::{
 
 mod auth;
 use auth::RefreshingHttpClient;
-pub use auth::{BearerSource, StaticBearer};
+pub use auth::{BearerSource, RefreshRateLimited, StaticBearer};
 
 /// One store the upstream daemon exposes over MCP, as reported by its own
 /// `list_stores` tool.
@@ -172,6 +172,12 @@ pub enum ProxyConnectError {
     /// is a problem `localdb login`/`LOCALDB_API_KEY` fixes, not one that
     /// goes away by retrying or restarting the daemon.
     Unauthorized,
+    /// The upstream rejected the handshake's bearer and the bearer source's
+    /// refresh was rate-limited -> `rate_limited`, exit 5. The refresh
+    /// credential is unspent, so the login is intact and a later retry can
+    /// succeed; reporting `Unauthorized` would wrongly send the user to log
+    /// in again.
+    RefreshRateLimited,
     /// A `--store` name the daemon does not have -> `store_not_found`, exit 3.
     StoreNotFound(String),
 }
@@ -183,6 +189,10 @@ impl std::fmt::Display for ProxyConnectError {
             Self::Unauthorized => write!(
                 f,
                 "mcp proxy: upstream rejected the connection as unauthenticated"
+            ),
+            Self::RefreshRateLimited => write!(
+                f,
+                "mcp proxy: the token refresh was rate-limited; retry shortly"
             ),
             Self::StoreNotFound(name) => write!(f, "store not found: {name}"),
         }
@@ -295,14 +305,20 @@ impl ProxyHandler {
             // picked up on the very next request rather than only at the
             // next `connect`.
             Some(source) => {
-                let transport = StreamableHttpClientTransport::with_client(
-                    RefreshingHttpClient::new(source),
-                    config,
-                );
+                let client = RefreshingHttpClient::new(source);
+                let refresh_rate_limited = client.refresh_rate_limited_flag();
+                let transport = StreamableHttpClientTransport::with_client(client, config);
                 rmcp::model::ClientConfig::default()
                     .serve(transport)
                     .await
-                    .map_err(connect_error_from_initialize)?
+                    .map_err(|error| match connect_error_from_initialize(error) {
+                        ProxyConnectError::Unauthorized
+                            if refresh_rate_limited.load(std::sync::atomic::Ordering::SeqCst) =>
+                        {
+                            ProxyConnectError::RefreshRateLimited
+                        }
+                        other => other,
+                    })?
             }
             None => {
                 let transport = StreamableHttpClientTransport::from_config(config);

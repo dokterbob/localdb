@@ -79,8 +79,7 @@ pub(crate) async fn run_login_async(
 
     if let Some(token) = invite {
         let token = if token == INVITE_FROM_STDIN {
-            prompt_for_invite_on_terminal();
-            match read_invite_token(std::io::stdin().lock()) {
+            match read_invite_token_from_stdin() {
                 Ok(token) => token,
                 Err(e) => exit_err(&e, ctx.json),
             }
@@ -122,12 +121,23 @@ pub(crate) async fn run_login_async(
 /// `/proc/<pid>/cmdline`).
 const INVITE_FROM_STDIN: &str = "-";
 
-/// Prompt on stderr for the invite token, when stdin is a terminal (a pipe
-/// needs no prompt).
-fn prompt_for_invite_on_terminal() {
+/// Read the `--invite -` token. On a terminal (stdin, with the prompt on
+/// stderr) it is read without echo, so the token never lands on screen or
+/// in the scrollback; from a pipe it is the first line, with no prompt.
+fn read_invite_token_from_stdin() -> Result<String, Error> {
     use std::io::IsTerminal as _;
-    if std::io::stdin().is_terminal() {
+    let term = console::Term::stderr();
+    if std::io::stdin().is_terminal() && term.is_term() {
         eprint!("Invite token: ");
+        let line = term.read_secure_line().map_err(read_error)?;
+        return invite_token_from_line(&line);
+    }
+    read_invite_token(std::io::stdin().lock())
+}
+
+fn read_error(e: std::io::Error) -> Error {
+    Error::InvalidRequest {
+        message: format!("cannot read the invite token from stdin: {e}"),
     }
 }
 
@@ -135,11 +145,12 @@ fn prompt_for_invite_on_terminal() {
 /// line or no input at all is a usage error (exit 2).
 fn read_invite_token(mut reader: impl std::io::BufRead) -> Result<String, Error> {
     let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| Error::InvalidRequest {
-            message: format!("cannot read the invite token from stdin: {e}"),
-        })?;
+    reader.read_line(&mut line).map_err(read_error)?;
+    invite_token_from_line(&line)
+}
+
+/// The trimmed token on `line`; an empty one is a usage error (exit 2).
+fn invite_token_from_line(line: &str) -> Result<String, Error> {
     let token = line.trim();
     if token.is_empty() {
         return Err(Error::InvalidRequest {

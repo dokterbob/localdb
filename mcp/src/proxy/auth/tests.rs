@@ -9,7 +9,7 @@ async fn static_bearer_current_returns_the_configured_secret() {
 #[tokio::test]
 async fn static_bearer_never_refreshes() {
     let source = StaticBearer("ldb_static".to_string());
-    assert_eq!(source.refresh("ldb_static").await, None);
+    assert_eq!(source.refresh("ldb_static").await, Ok(None));
 }
 
 /// A `BearerSource` whose `refresh` answer is configured up front, so
@@ -25,8 +25,8 @@ impl BearerSource for ScriptedSource {
         None
     }
 
-    async fn refresh(&self, _rejected: &str) -> Option<String> {
-        self.on_refresh.clone()
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
+        Ok(self.on_refresh.clone())
     }
 }
 
@@ -91,10 +91,10 @@ impl BearerSource for CountingSource {
         Some(self.initial.clone())
     }
 
-    async fn refresh(&self, _rejected: &str) -> Option<String> {
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
         self.refresh_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.on_refresh.clone()
+        Ok(self.on_refresh.clone())
     }
 }
 
@@ -252,4 +252,30 @@ async fn get_stream_does_not_follow_a_redirect_with_the_bearer() {
         "the redirect target must never be requested"
     );
     server.abort();
+}
+
+/// A `BearerSource` whose refresh the token endpoint rate-limits.
+struct RateLimitedSource;
+
+#[async_trait]
+impl BearerSource for RateLimitedSource {
+    async fn current(&self) -> Option<String> {
+        None
+    }
+
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
+        Err(RefreshRateLimited)
+    }
+}
+
+#[tokio::test]
+async fn retry_token_records_a_rate_limited_refresh() {
+    let client = RefreshingHttpClient::new(Arc::new(RateLimitedSource));
+    let flag = client.refresh_rate_limited_flag();
+    assert!(!flag.load(Ordering::SeqCst));
+    assert_eq!(client.retry_token(Some("ldb_old".to_string())).await, None);
+    assert!(
+        flag.load(Ordering::SeqCst),
+        "a rate-limited refresh must be visible to the connect path"
+    );
 }

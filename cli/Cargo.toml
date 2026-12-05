@@ -32,6 +32,10 @@ clap_complete = "4"
 # post `application/x-www-form-urlencoded` bodies.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "form"] }
 indicatif = { workspace = true }
+# `login --invite -` reads the token from a terminal without echo
+# (`Term::read_secure_line`). Already compiled as indicatif 0.17's own
+# dependency; no features beyond what that build enables.
+console = { version = "0.15", default-features = false }
 async-trait = { workspace = true }
 url = { workspace = true }
 webbrowser = "1"

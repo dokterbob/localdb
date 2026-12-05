@@ -103,9 +103,55 @@ async fn refresh_forces_a_new_token_even_when_the_cached_one_has_not_expired() {
         base_url,
     };
 
-    assert_eq!(
-        source.refresh("rejected_access").await.as_deref(),
-        Some("new_access")
+    assert!(
+        source.refresh("rejected_access").await == Ok(Some("new_access".to_string())),
+        "the refresh must hand back the rotated access token"
+    );
+
+    server.abort();
+}
+
+/// A `/token` that rate-limits the refresh is reported as such, not as "no
+/// replacement": the proxy must not tell the user to log in again.
+#[tokio::test]
+async fn refresh_reports_a_rate_limited_token_endpoint() {
+    let app = axum::Router::new().route(
+        "/token",
+        axum::routing::post(|| async {
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "1")],
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let config_file = dir.path().join("config.yaml");
+    std::fs::write(&config_file, "version: 1\n").unwrap();
+    crate::credentials::write_entry(
+        &crate::credentials::credentials_path(&config_file),
+        &base_url,
+        crate::credentials::CredentialEntry {
+            secret: None,
+            access_token: Some("rejected_access".to_string()),
+            refresh_token: Some("old_refresh".to_string()),
+            access_expires_at: Some(localdb_core::auth::rfc3339_from_now(3600)),
+        },
+    )
+    .unwrap();
+
+    let source = CliBearerSource {
+        ctx: ctx_with_config(&config_file),
+        base_url,
+    };
+    assert!(
+        source.refresh("rejected_access").await == Err(mcp::proxy::RefreshRateLimited),
+        "a rate-limited refresh must surface as RefreshRateLimited"
     );
 
     server.abort();
