@@ -5,7 +5,7 @@ use localdb_core::Error;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
 /// Parsed global CLI flags, forwarded to every command handler.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CliContext {
     /// Path to config file (if --config was given).
     pub config: Option<PathBuf>,
@@ -23,6 +23,22 @@ pub struct CliContext {
     /// any `credentials.json` entry for daemon-attached requests
     /// (specs/03-config.md §6).
     pub api_key: Option<String>,
+}
+
+/// Redacts `api_key`: a derived `Debug` would print the bearer secret into
+/// logs and test failure output.
+impl std::fmt::Debug for CliContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CliContext")
+            .field("config", &self.config)
+            .field("json", &self.json)
+            .field("stores", &self.stores)
+            .field("yes", &self.yes)
+            .field("daemon_url", &self.daemon_url)
+            .field("config_env", &self.config_env)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Result of probing the daemon socket.

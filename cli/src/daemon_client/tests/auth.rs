@@ -902,3 +902,17 @@ async fn soon_expiring_credentials_fall_back_to_the_cached_bearer_when_the_lock_
         "a bearer the daemon already rejected must never be reused, lock or no lock"
     );
 }
+
+#[test]
+fn cli_context_debug_redacts_the_api_key() {
+    let ctx = CliContext {
+        api_key: Some("ldb_SENTINEL-env-api-key".to_string()),
+        ..crate::tests::context()
+    };
+    let debug = format!("{ctx:?}");
+    assert!(
+        !debug.contains("SENTINEL"),
+        "Debug output carried the API key"
+    );
+    assert!(debug.contains("<redacted>"));
+}

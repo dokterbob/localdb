@@ -4,6 +4,9 @@
 //! `token` and grant logic in `principal` — no direct I/O of its own.
 
 mod invites;
+mod outcomes;
+
+pub use outcomes::{AuthorizeInviteOutcome, PollOutcome, RedeemOutcome};
 
 use std::sync::Arc;
 
@@ -948,74 +951,6 @@ impl<S: AuthStore> AuthService<S> {
     ) -> bool {
         principal.can_read_store(store_name, visibility)
     }
-}
-
-/// Outcome of `AuthService::redeem_invite`.
-#[derive(Debug, Clone)]
-pub enum RedeemOutcome {
-    /// `open`-mode invite: the user, its store grants (echoed back for
-    /// display), and a show-once API-key credential, all created
-    /// immediately.
-    Open {
-        user: UserRow,
-        grants: Vec<String>,
-        credential: Box<IssuedToken>,
-    },
-    /// `closed`-mode invite: a pending access request was filed. The
-    /// requester polls `AuthService::poll_request` with `request_secret`
-    /// until an admin decides.
-    Closed {
-        request_id: String,
-        request_secret: String,
-    },
-}
-
-/// Outcome of `AuthService::redeem_invite_for_authorize` — the OAuth
-/// consent page's invite branch only (`server::auth::oauth::
-/// handle_invite_authorize`); `AuthService::redeem_invite`'s own
-/// `RedeemOutcome` is unaffected and keeps its existing behavior for
-/// `POST /v1/invites/redeem` and `/join`.
-#[derive(Debug, Clone)]
-pub enum AuthorizeInviteOutcome {
-    /// `open`-mode invite: the new user, its store grants (echoed back for
-    /// display), and the first authorization code issued to it, minted
-    /// together with the redemption as one transaction.
-    Issued {
-        user: UserRow,
-        grants: Vec<String>,
-        issued: Box<IssuedAuthCode>,
-    },
-    /// `closed`-mode invite: identical to `RedeemOutcome::Closed` — a
-    /// pending access request was filed; no code is issued until an admin
-    /// later approves it.
-    Closed {
-        request_id: String,
-        request_secret: String,
-    },
-    /// `client_id` is not the built-in client and has no row in
-    /// `oauth_clients` — evicted (by a concurrent registration at the
-    /// dynamic-client cap) or never registered. Nothing committed: not the
-    /// mint, not the invite's use. The caller should treat this exactly
-    /// like an unknown `client_id` at `/authorize` validation time.
-    UnknownClient,
-}
-
-/// Outcome of `AuthService::poll_request`: invites redeem without a bearer
-/// token, and a `closed`-mode invite resolves through this request/poll
-/// flow rather than completing immediately.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PollOutcome {
-    Pending,
-    /// The credential is handed back exactly once, on the poll that
-    /// observes the `Approved` transition (see `poll_request`'s doc
-    /// comment).
-    Approved {
-        credential: String,
-    },
-    Denied,
-    /// The request was approved, but its credential was already collected
-    /// by an earlier successful poll — terminal state.
-    AlreadyCollected,
 }
 
 #[cfg(test)]

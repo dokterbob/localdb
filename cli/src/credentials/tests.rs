@@ -616,3 +616,19 @@ async fn locked_mutations_preserve_concurrent_origins_and_release_on_drop() {
         Some("second")
     );
 }
+
+#[test]
+fn credential_entry_debug_redacts_every_secret() {
+    let entry = CredentialEntry {
+        secret: Some("ldb_SENTINEL-api-key".to_string()),
+        access_token: Some("ldb_SENTINEL-access".to_string()),
+        refresh_token: Some("ldb_SENTINEL-refresh".to_string()),
+        access_expires_at: Some("2030-01-01T00:00:00Z".to_string()),
+    };
+    let debug = format!("{entry:?}");
+    assert!(
+        !debug.contains("SENTINEL"),
+        "Debug output carried a cached credential"
+    );
+    assert!(debug.contains("2030-01-01T00:00:00Z"));
+}

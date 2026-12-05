@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 /// and the login-token shape (`access_token`/`refresh_token`/
 /// `access_expires_at`) — and tolerates whichever fields a future version
 /// adds, since unknown fields are simply absent here rather than rejected.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CredentialEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
@@ -53,6 +53,20 @@ pub(crate) struct CredentialEntry {
     pub refresh_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_expires_at: Option<String>,
+}
+
+/// Shows which secrets are present, never their values: a derived `Debug`
+/// would print bearer credentials into logs and test failure output.
+impl std::fmt::Debug for CredentialEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |secret: &Option<String>| secret.as_ref().map(|_| "<redacted>");
+        f.debug_struct("CredentialEntry")
+            .field("secret", &redacted(&self.secret))
+            .field("access_token", &redacted(&self.access_token))
+            .field("refresh_token", &redacted(&self.refresh_token))
+            .field("access_expires_at", &self.access_expires_at)
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

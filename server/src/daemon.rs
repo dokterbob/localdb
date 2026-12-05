@@ -287,9 +287,14 @@ pub fn build_router(
             "/v1/users/{id}",
             patch(handlers::patch_user).delete(handlers::delete_user),
         )
+        // The two management routes whose response carries a show-once
+        // secret get the same no-store/anti-framing headers as the public
+        // auth routes, so no cache keeps a copy of the key or invite.
         .route(
             "/v1/users/{id}/keys",
-            get(handlers::list_keys).post(handlers::create_key),
+            post(handlers::create_key)
+                .layer(middleware::from_fn(auth::middleware::protect_auth_response))
+                .get(handlers::list_keys),
         )
         .route("/v1/keys/{id}", delete(handlers::revoke_key))
         .route(
@@ -302,7 +307,9 @@ pub fn build_router(
         )
         .route(
             "/v1/invites",
-            get(handlers::list_invites).post(handlers::create_invite),
+            post(handlers::create_invite)
+                .layer(middleware::from_fn(auth::middleware::protect_auth_response))
+                .get(handlers::list_invites),
         )
         .route("/v1/invites/{id}", delete(handlers::revoke_invite))
         .route("/v1/invites/requests", get(handlers::list_access_requests))

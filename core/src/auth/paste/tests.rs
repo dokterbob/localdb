@@ -288,3 +288,13 @@ fn the_callback_form_applies_the_same_rules() {
         })
     );
 }
+
+#[test]
+fn pasted_code_debug_redacts_the_code() {
+    let debug = format!("{:?}", PastedAuth::Code("ldb_SENTINEL-code".to_string()));
+    assert!(
+        !debug.contains("SENTINEL"),
+        "Debug output carried the authorization code"
+    );
+    assert!(debug.contains("<redacted>"));
+}

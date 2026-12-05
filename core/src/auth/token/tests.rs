@@ -224,3 +224,17 @@ fn near_misses_do_not_have_the_minted_syntax() {
         );
     }
 }
+
+#[test]
+fn minted_secret_debug_redacts_the_plaintext() {
+    let minted = MintedSecret {
+        secret: "ldb_SENTINEL-minted-secret-must-not-leak".to_string(),
+        hash: "hash-is-fine".to_string(),
+    };
+    let debug = format!("{minted:?}");
+    assert!(
+        !debug.contains("SENTINEL"),
+        "Debug output carried the plaintext secret"
+    );
+    assert!(debug.contains("hash-is-fine"));
+}

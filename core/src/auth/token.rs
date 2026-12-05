@@ -26,10 +26,21 @@ pub const AUTH_CODE_TTL_SECS: i64 = 10 * 60;
 
 /// A freshly minted secret: the plaintext (shown once to the caller) and its
 /// blake3 hash (the only form persisted at rest).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MintedSecret {
     pub secret: String,
     pub hash: String,
+}
+
+/// Redacts the plaintext: a derived `Debug` would print it into logs, panic
+/// messages and test failure output.
+impl std::fmt::Debug for MintedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MintedSecret")
+            .field("secret", &"<redacted>")
+            .field("hash", &self.hash)
+            .finish()
+    }
 }
 
 /// Mint a new opaque bearer secret: 32 bytes from `OsRng`, `ldb_`-prefixed,
