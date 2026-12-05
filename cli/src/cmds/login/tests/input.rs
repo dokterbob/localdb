@@ -17,20 +17,26 @@ fn a_plain_base_url_is_accepted_without_its_trailing_slash() {
 
 #[test]
 fn a_url_with_user_info_query_or_fragment_is_a_usage_error_that_does_not_echo_it() {
-    for url in [
-        "https://alice:hunter2@gw.example",
-        "https://alice@gw.example",
-        "https://gw.example/?token=hunter2",
-        "https://gw.example/#hunter2",
-        "ftp://gw.example",
-        "gw.example:7700",
+    // Labels, not the URLs, in every failure message: some carry a password.
+    for (case, url) in [
+        ("password", "https://alice:hunter2@gw.example"),
+        ("user name", "https://alice@gw.example"),
+        ("query", "https://gw.example/?token=hunter2"),
+        ("fragment", "https://gw.example/#hunter2"),
+        ("scheme", "ftp://gw.example"),
+        ("relative", "gw.example:7700"),
     ] {
-        let error = checked_base_url(url, "--url").expect_err(url);
-        assert!(matches!(error, Error::InvalidRequest { .. }), "{url}");
-        assert_eq!(error.exit_code(), 2, "{url}");
+        let Err(error) = checked_base_url(url, "--url") else {
+            panic!("case {case}: the URL must be refused");
+        };
+        assert!(
+            matches!(error, Error::InvalidRequest { .. }),
+            "case {case}: expected invalid_request"
+        );
+        assert!(error.exit_code() == 2, "case {case}: expected exit 2");
         assert!(
             !error.to_string().contains("hunter2"),
-            "the error must not repeat the URL"
+            "case {case}: the error must not repeat the URL"
         );
     }
 }

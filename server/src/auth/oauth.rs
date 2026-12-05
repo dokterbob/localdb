@@ -728,7 +728,7 @@ fn append_query(redirect_uri: &str, pairs: &[(&str, &str)]) -> String {
 // POST /token
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct TokenForm {
     pub grant_type: Option<String>,
     pub code: Option<String>,
@@ -920,7 +920,7 @@ async fn issue_token_pair(
 // POST /revoke (RFC 7009)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct RevokeForm {
     pub token: Option<String>,
     #[allow(dead_code)]

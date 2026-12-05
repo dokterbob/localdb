@@ -587,11 +587,14 @@ async fn a_rate_limited_token_exchange_is_retried_with_the_same_code() {
 
 #[tokio::test]
 async fn a_token_retry_that_would_end_past_the_deadline_gives_up_at_once() {
+    // The deadline is well short of the 30 s `Retry-After` yet leaves the
+    // first request ample room: the first HTTP client a process builds pays
+    // a one-time TLS setup that takes seconds on some machines.
     let (base_url, codes) = rate_limited_token_endpoint(usize::MAX, "30").await;
-    let deadline_at = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline_at = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
 
     let result = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(25),
         exchange_code_for_tokens(
             &base_url,
             "unused-code",
@@ -616,53 +619,48 @@ async fn a_token_retry_that_would_end_past_the_deadline_gives_up_at_once() {
 
 /// A backoff sleep that wakes at or past the deadline gives up without
 /// resending, even though the wait looked like it would end in time. The
-/// first request runs on a live clock: a clock paused from the start would
-/// auto-advance to the HTTP client's timeout whenever the runtime idles
-/// while the loopback socket is pending, failing the exchange as
-/// unreachable before any `429`. Only once the exchange has passed its
-/// pre-sleep check and created its backoff sleep is the clock paused and
-/// jumped past the deadline, standing in for a suspended machine or a
-/// stalled runtime; only the post-sleep check can then end the exchange
-/// without a resend. The default current-thread runtime is what makes
-/// pausing mid-test legal.
-#[tokio::test]
-async fn a_token_retry_that_wakes_past_the_deadline_is_not_sent() {
-    // The 10 s backoff cannot elapse on its own before the clock is paused,
-    // and the 60 s deadline leaves the real request ample room.
-    let (base_url, codes) = rate_limited_token_endpoint(usize::MAX, "10").await;
+/// sends are scripted `429`s with no socket, so the clock can be paused
+/// from the start: once the retry loop has passed its pre-sleep check and
+/// created its backoff sleep, the clock jumps past the deadline, standing
+/// in for a suspended machine or a stalled runtime; only the post-sleep
+/// check can then end the loop without a resend.
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_wakes_past_the_deadline_is_not_sent() {
     let secs = std::time::Duration::from_secs;
     let deadline_at = tokio::time::Instant::now() + secs(60);
     let sleeping = Arc::new(tokio::sync::Notify::new());
     let entered_sleep = sleeping.clone();
     tokio::spawn(async move {
         entered_sleep.notified().await;
-        tokio::time::pause();
         let past_deadline = deadline_at.saturating_duration_since(tokio::time::Instant::now());
         tokio::time::advance(past_deadline + secs(1)).await;
     });
+    let sends = std::cell::Cell::new(0usize);
 
     let result = RATE_LIMIT_RETRY_SLEEPING
         .scope(
             sleeping,
-            exchange_code_for_tokens(
-                &base_url,
-                "unused-code",
-                "http://127.0.0.1:1/callback",
-                "verifier",
+            send_until_not_rate_limited(
+                || {
+                    sends.set(sends.get() + 1);
+                    let response = axum::http::Response::builder()
+                        .status(axum::http::StatusCode::TOO_MANY_REQUESTS)
+                        .header("retry-after", "10")
+                        .body(String::new())
+                        .unwrap();
+                    async move { Ok(reqwest::Response::from(response)) }
+                },
                 deadline_at,
             ),
         )
         .await;
 
     assert!(
-        matches!(
-            result,
-            Err(ExchangeError::Failed(Error::RateLimited { .. }))
-        ),
-        "a retry whose sleep overran the deadline must end the login as rate_limited"
+        matches!(result, Ok(None)),
+        "a retry whose sleep overran the deadline must give up as still rate-limited"
     );
     assert!(tokio::time::Instant::now() >= deadline_at);
-    assert_eq!(codes.lock().unwrap().len(), 1, "no retry is sent");
+    assert_eq!(sends.get(), 1, "no retry is sent");
 }
 
 /// End to end: the browser's callback delivers a code, `/token` refuses the

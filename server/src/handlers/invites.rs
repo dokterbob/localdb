@@ -145,7 +145,7 @@ fn default_max_uses() -> u32 {
 /// (D1) — and `consent_url` is a ready-made link to the standalone join page
 /// (`server::auth::join`) pre-filled with it, for a browser invitee with no
 /// CLI and no OAuth client.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct CreateInviteResponse {
     pub id: String,
     pub mode: &'static str,

@@ -186,5 +186,8 @@ async fn current_does_not_use_an_origin_credential_for_a_daemon_under_a_path() {
         ctx: ctx_with_config(&config_file),
         base_url: "https://example.com/".to_string(),
     };
-    assert_eq!(root.current().await.as_deref(), Some("ldb_root"));
+    assert!(
+        root.current().await.as_deref() == Some("ldb_root"),
+        "the origin's own daemon still gets the origin's credential"
+    );
 }

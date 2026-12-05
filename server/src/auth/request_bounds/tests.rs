@@ -83,3 +83,44 @@ async fn a_request_past_the_in_flight_cap_is_refused_503_and_the_slot_frees_up()
     let resp = app.oneshot(post_body(Body::from("x"))).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
+
+/// A body stream that fails after one byte.
+fn failing_body() -> Body {
+    let stream = futures::stream::iter([
+        Ok(axum::body::Bytes::from_static(b"x")),
+        Err(std::io::Error::other("connection reset")),
+    ]);
+    Body::from_stream(stream)
+}
+
+/// A body that fails mid-read is not "too large": it gets the route's own
+/// `400` body-error shape, never a plain-text `413`.
+#[tokio::test]
+async fn an_unreadable_body_is_answered_400_in_the_routes_shape() {
+    let bounds = RequestBounds::new(SHORT_DEADLINE, 1024, 4);
+    let app = Router::new()
+        .route("/token", post(|body: String| async move { body }))
+        .route("/register", post(|body: String| async move { body }))
+        .route(
+            "/v1/invites/redeem",
+            post(|body: String| async move { body }),
+        )
+        .layer(middleware::from_fn_with_state(bounds, bound_request));
+    let cases = [
+        ("/token", "error", "invalid_request"),
+        ("/register", "error", "invalid_client_metadata"),
+        ("/v1/invites/redeem", "code", "invalid_request"),
+    ];
+    for (path, field, code) in cases {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .body(failing_body())
+            .unwrap();
+        let resp = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "path {path}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body[field], code, "path {path}");
+    }
+}

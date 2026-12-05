@@ -455,9 +455,8 @@ fn an_origin_entry_is_not_used_for_a_daemon_served_under_a_path_of_it() {
         lookup_entry(&path, "https://gw.example/team").is_none(),
         "a daemon at a path under the origin may be a different daemon"
     );
-    assert_eq!(
-        lookup_secret(&path, "https://gw.example").as_deref(),
-        Some("ldb_root"),
+    assert!(
+        lookup_secret(&path, "https://gw.example").as_deref() == Some("ldb_root"),
         "the exact base URL still finds its entry"
     );
 }
@@ -474,14 +473,13 @@ fn a_path_prefixed_daemon_finds_only_its_own_entry() {
             r#"}}"#
         ),
     );
-    assert_eq!(
-        lookup_secret(&path, "https://gw.example/team").as_deref(),
-        Some("ldb_team"),
+    assert!(
+        lookup_secret(&path, "https://gw.example/team").as_deref() == Some("ldb_team"),
         "a stored trailing slash is insignificant"
     );
-    assert_eq!(
-        lookup_secret(&path, "https://gw.example/team/").as_deref(),
-        Some("ldb_team")
+    assert!(
+        lookup_secret(&path, "https://gw.example/team/").as_deref() == Some("ldb_team"),
+        "a trailing slash on the lookup is insignificant"
     );
     assert!(lookup_entry(&path, "https://gw.example/teamX").is_none());
 }
@@ -611,9 +609,8 @@ fn a_group_or_world_readable_file_is_refused_with_the_chmod_fix() {
         "a read must not use the secrets of an exposed file"
     );
     assert!(write_entry(&path, "https://other.example", CredentialEntry::default()).is_err());
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        ONE_ENTRY,
+    assert!(
+        std::fs::read_to_string(&path).unwrap() == ONE_ENTRY,
         "a refused file is left untouched"
     );
 }
@@ -630,7 +627,10 @@ fn an_unsupported_version_is_refused_before_any_mutation() {
     assert!(error.to_string().contains("version 2"), "{error}");
     assert!(remove_entry(&path, "http://127.0.0.1:7700").is_err());
     assert!(lookup_entry(&path, "http://127.0.0.1:7700").is_none());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    assert!(
+        std::fs::read_to_string(&path).unwrap() == body,
+        "a refused file is left untouched"
+    );
 }
 
 #[test]
@@ -639,9 +639,8 @@ fn removing_an_absent_entry_leaves_the_file_untouched() {
     let path = write_credentials(&dir, ONE_ENTRY);
 
     assert!(!remove_entry(&path, "https://absent.example").unwrap());
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        ONE_ENTRY,
+    assert!(
+        std::fs::read_to_string(&path).unwrap() == ONE_ENTRY,
         "a removal that changes nothing must not rewrite the file"
     );
 }

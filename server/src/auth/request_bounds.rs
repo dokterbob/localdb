@@ -91,16 +91,13 @@ pub async fn bound_request(
         return response;
     };
     let (parts, body) = req.into_parts();
-    let read = axum::body::to_bytes(body, bounds.max_body_bytes);
+    let read = read_body(body, bounds.max_body_bytes);
     let bytes = match tokio::time::timeout(bounds.body_deadline, read).await {
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body too large or unreadable",
-            )
-                .into_response()
+        Ok(Err(BodyError::TooLarge)) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response()
         }
+        Ok(Err(BodyError::Unreadable)) => return unreadable_body_response(parts.uri.path()),
         Err(_elapsed) => {
             return (
                 StatusCode::REQUEST_TIMEOUT,
@@ -111,6 +108,58 @@ pub async fn bound_request(
     };
     next.run(Request::from_parts(parts, Body::from(bytes)))
         .await
+}
+
+/// Why [`read_body`] gave up.
+enum BodyError {
+    /// The body grew past the size cap.
+    TooLarge,
+    /// The body stream failed (the client reset the connection, a malformed
+    /// chunked encoding).
+    Unreadable,
+}
+
+/// Collect `body`, refusing it once it grows past `max_bytes`. A read
+/// failure is kept apart from the size cap: only an oversized body is a
+/// `413`.
+async fn read_body(body: Body, max_bytes: usize) -> Result<axum::body::Bytes, BodyError> {
+    use futures::StreamExt as _;
+    let mut stream = body.into_data_stream();
+    let mut collected = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| BodyError::Unreadable)?;
+        if collected.len() + chunk.len() > max_bytes {
+            return Err(BodyError::TooLarge);
+        }
+        collected.extend_from_slice(&chunk);
+    }
+    Ok(collected.into())
+}
+
+/// The `400` for a body that could not be read, in the shape the route
+/// answers its own body errors with: RFC 6749 §5.2 `invalid_request` on the
+/// OAuth endpoints, RFC 7591 §3.2.2 `invalid_client_metadata` on
+/// `/register`, and the standard error envelope everywhere else. The
+/// description is fixed: nothing about the failed read is echoed.
+fn unreadable_body_response(path: &str) -> Response {
+    let oauth = |code: &'static str| {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": code,
+                "error_description": "the request body could not be read",
+            })),
+        )
+            .into_response()
+    };
+    match path {
+        "/token" | "/revoke" => oauth("invalid_request"),
+        "/register" => oauth("invalid_client_metadata"),
+        _ => crate::error::ApiError(localdb_core::Error::InvalidRequest {
+            message: "the request body could not be read".to_string(),
+        })
+        .into_response(),
+    }
 }
 
 #[cfg(test)]

@@ -114,27 +114,18 @@ async fn a_rate_limited_revocation_is_resent_after_its_retry_after() {
     );
 }
 
-/// The daemon never stops answering `429`. Each request runs on a live
-/// clock: a clock paused while a loopback request is pending would
-/// auto-advance to the HTTP client's timeout. Only once logout has created
-/// its backoff sleep is the clock paused and jumped past the whole logout
-/// deadline, so the test does not wait the deadline out in real time.
+/// The daemon never stops answering `429`, with a `Retry-After` longer than
+/// the whole logout deadline. Live clock throughout, on a short deadline:
+/// the wait would end past it, so logout gives up at once rather than
+/// sleeping.
 #[tokio::test]
 async fn a_revocation_still_rate_limited_at_the_deadline_keeps_the_cache() {
     let (base_url, tokens) = revoke_endpoint(|_| rate_limited("10")).await;
     let dir = tempfile::TempDir::new().unwrap();
     let path = cached_session(&dir, &base_url);
-    let sleeping = Arc::new(tokio::sync::Notify::new());
-    let entered_sleep = sleeping.clone();
-    tokio::spawn(async move {
-        entered_sleep.notified().await;
-        tokio::time::pause();
-        tokio::time::advance(LOGOUT_REVOKE_DEADLINE + std::time::Duration::from_secs(1)).await;
-    });
 
-    let result = RATE_LIMIT_RETRY_SLEEPING
-        .scope(sleeping, revoke_and_remove(&path, &base_url))
-        .await;
+    let result =
+        revoke_and_remove_within(&path, &base_url, std::time::Duration::from_secs(3)).await;
 
     assert!(
         matches!(&result, Err(e @ Error::RateLimited { .. }) if e.exit_code() == 5),
@@ -222,6 +213,9 @@ async fn a_revocation_still_unanswered_at_the_deadline_keeps_the_cache() {
     });
     let dir = tempfile::TempDir::new().unwrap();
     let path = cached_session(&dir, &base_url);
+    // The first HTTP client a process builds pays a one-time TLS setup that
+    // takes seconds on some machines; pay it before the stopwatch starts.
+    let _ = build_http_client(std::time::Duration::from_secs(1));
     let started = std::time::Instant::now();
 
     let result =

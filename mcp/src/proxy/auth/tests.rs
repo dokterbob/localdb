@@ -9,7 +9,10 @@ async fn static_bearer_current_returns_the_configured_secret() {
 #[tokio::test]
 async fn static_bearer_never_refreshes() {
     let source = StaticBearer("ldb_static".to_string());
-    assert_eq!(source.refresh("ldb_static").await, Ok(None));
+    assert!(
+        source.refresh("ldb_static").await == Ok(None),
+        "a static bearer never has a replacement"
+    );
 }
 
 /// A `BearerSource` whose `refresh` answer is configured up front, so
@@ -273,7 +276,13 @@ async fn retry_token_records_a_rate_limited_refresh() {
     let client = RefreshingHttpClient::new(Arc::new(RateLimitedSource));
     let flag = client.refresh_rate_limited_flag();
     assert!(!flag.load(Ordering::SeqCst));
-    assert_eq!(client.retry_token(Some("ldb_old".to_string())).await, None);
+    assert!(
+        client
+            .retry_token(Some("ldb_old".to_string()))
+            .await
+            .is_none(),
+        "a rate-limited refresh offers no retry token"
+    );
     assert!(
         flag.load(Ordering::SeqCst),
         "a rate-limited refresh must be visible to the connect path"
