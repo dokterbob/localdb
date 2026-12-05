@@ -239,7 +239,10 @@ manually-typed client ID:
    request.
 
 5. It runs the ordinary code+PKCE flow (`GET/POST /authorize` → `POST /token`) using the `client_id`
-   from step 4.
+   from step 4. The consent page shows the `client_name` from step 4, labelled as self-reported and
+   unverified (anyone can register any name), and the origin of the redirect URI the authorization
+   code will be sent to. For a non-loopback redirect it also warns that the code goes to that
+   external site: continue only if you started the sign-in yourself.
 
 **Base URL resolution.** `<base>` in every URL above is `server.public_url` when configured (trimmed
 of a trailing slash), or otherwise derived from the request's own `Host` header. Set

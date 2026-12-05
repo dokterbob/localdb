@@ -311,8 +311,9 @@ fn unsupported_entry<'a>(requested: &'a [String], supported: &[&str]) -> Option<
 }
 
 /// `http://127.0.0.1:<port>/<anything>` or `http://localhost:<port>/<anything>`,
-/// port required and numeric, path optional.
-fn is_loopback_redirect(redirect_uri: &str) -> bool {
+/// port required and numeric, path optional: a redirect that delivers the
+/// authorization code to a process on this same machine.
+pub fn is_loopback_redirect(redirect_uri: &str) -> bool {
     let Some(rest) = redirect_uri.strip_prefix("http://") else {
         return false;
     };

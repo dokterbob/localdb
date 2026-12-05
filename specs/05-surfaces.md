@@ -726,6 +726,15 @@ while its other, valid redirects keep working; and `/token` re-checks the redire
 code is bound to before redeeming it, so an unexpired code bound to the OOB sentinel is refused
 (`invalid_grant`).
 
+**Consent page — who is asking and where the code goes:** for a dynamically registered client, the
+`/authorize` consent page shows the `client_name` it gave at `POST /register` (or "none given"),
+labelled as self-reported and unverified — anyone can register any name — and the origin (scheme,
+host, port) of the redirect URI the authorization code will be sent to. When that redirect is not a
+loopback `http://127.0.0.1:<port>`/`http://localhost:<port>` URI, the page also warns that the code
+will be sent to that external site and to continue only if the user started this sign-in. Every
+interpolated value is HTML-escaped. The built-in `localdb-cli` client's page shows none of this: its
+redirect is always the CLI's own loopback listener.
+
 **Dynamic Client Registration (T7, RFC 7591):** `POST /register` is public/unauthenticated, so it
 enforces per-request size caps on registration metadata — at most 5 `redirect_uris`, each at most
 2048 characters, and an optional `client_name` at most 256 characters (`core::auth::client`'s

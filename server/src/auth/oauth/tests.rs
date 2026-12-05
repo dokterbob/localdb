@@ -417,6 +417,7 @@ fn consent_page_has_a_viewport_meta_tag() {
         redirect_uri: "http://127.0.0.1:1/cb".to_string(),
         state: "xyz".to_string(),
         code_challenge: "c".to_string(),
+        client_name: None,
     };
     let html = render_consent_page(&params, None, None).0;
     assert!(
@@ -431,11 +432,91 @@ fn consent_page_escapes_hostile_state_and_client_id() {
         redirect_uri: "http://127.0.0.1:1/cb".to_string(),
         state: "\"><script>alert(2)</script>".to_string(),
         code_challenge: "c".to_string(),
+        client_name: None,
     };
     let html = render_consent_page(&params, None, None).0;
     assert!(
         !html.contains("<script>"),
         "raw script tag must never appear: {html}"
+    );
+}
+
+fn registered_client_params(redirect_uri: &str, client_name: Option<&str>) -> ValidParams {
+    ValidParams {
+        client_id: "01JCLIENTULID0000000000000".to_string(),
+        redirect_uri: redirect_uri.to_string(),
+        state: "xyz".to_string(),
+        code_challenge: "c".to_string(),
+        client_name: client_name.map(str::to_string),
+    }
+}
+
+#[test]
+fn consent_page_shows_the_unverified_client_name_and_redirect_origin() {
+    let params = registered_client_params("https://app.example:8443/cb?x=1", Some("Notes & Co"));
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        html.contains("self-reported by the application, not verified"),
+        "the client name must be labelled unverified: {html}"
+    );
+    assert!(html.contains("<strong>Notes &amp; Co</strong>"), "{html}");
+    assert!(
+        html.contains("<strong>https://app.example:8443</strong>"),
+        "the redirect origin must be shown: {html}"
+    );
+}
+
+#[test]
+fn consent_page_warns_about_an_external_redirect() {
+    let params = registered_client_params("https://app.example/cb", None);
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        html.contains("will be sent to the external site"),
+        "a non-loopback redirect must carry the warning: {html}"
+    );
+    assert!(html.contains("<em>none given</em>"), "{html}");
+}
+
+#[test]
+fn consent_page_does_not_warn_about_a_loopback_redirect() {
+    let params = registered_client_params("http://127.0.0.1:4711/cb", Some("Desktop app"));
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        html.contains("<strong>http://127.0.0.1:4711</strong>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("external site"),
+        "a loopback redirect must not carry the warning: {html}"
+    );
+}
+
+#[test]
+fn consent_page_for_the_builtin_cli_client_stays_simple() {
+    let params = ValidParams {
+        client_id: "localdb-cli".to_string(),
+        redirect_uri: "http://127.0.0.1:4711/cb".to_string(),
+        state: "xyz".to_string(),
+        code_challenge: "c".to_string(),
+        client_name: None,
+    };
+    let html = render_consent_page(&params, None, None).0;
+    assert!(!html.contains("self-reported"), "{html}");
+    assert!(!html.contains("external site"), "{html}");
+}
+
+#[test]
+fn consent_page_escapes_a_hostile_client_name() {
+    let params =
+        registered_client_params("https://app.example/cb", Some("<script>alert(1)</script>"));
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        !html.contains("<script>"),
+        "raw script tag must never appear: {html}"
+    );
+    assert!(
+        html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{html}"
     );
 }
 

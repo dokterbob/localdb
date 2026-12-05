@@ -20,7 +20,7 @@ mod store;
 mod token;
 
 pub use client::{
-    is_known_client, registration_client_name_within_bounds,
+    is_known_client, is_loopback_redirect, registration_client_name_within_bounds,
     registration_redirect_uris_within_bounds, validate_redirect_uri,
     validate_registration_redirect_uri, validate_registration_request, RegistrationError,
     RegistrationPolicy, LOCALDB_CLI_CLIENT_ID, MAX_REGISTRATION_CLIENT_NAME_LEN,

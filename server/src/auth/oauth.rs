@@ -78,13 +78,15 @@ pub struct AuthorizeForm {
 
 /// The subset of `/authorize` params needed once validated: known-good
 /// `client_id`/`redirect_uri`/`code_challenge`, plus the round-tripped
-/// (untouched) CSRF `state`.
+/// (untouched) CSRF `state` and the registered client's self-reported
+/// `client_name`, which the consent page shows.
 #[derive(Debug)]
 struct ValidParams {
     client_id: String,
     redirect_uri: String,
     state: String,
     code_challenge: String,
+    client_name: Option<String>,
 }
 
 #[derive(Debug)]
@@ -183,11 +185,18 @@ async fn validate_authorize_params<S: localdb_core::auth::AuthStore>(
             )
         })?;
 
+    let client_name = match auth.registered_client_name(client_id).await {
+        Ok(name) => name,
+        Err(e) if super::is_internal_class_error(&e) => return Err(OAuthError::server_error()),
+        Err(_) => None,
+    };
+
     Ok(ValidParams {
         client_id: client_id.to_string(),
         redirect_uri: redirect_uri.to_string(),
         state: state.unwrap_or_default().to_string(),
         code_challenge: code_challenge.to_string(),
+        client_name,
     })
 }
 
@@ -220,9 +229,45 @@ pub(super) fn escape_html(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Who is asking and where the code goes, for a dynamically registered
+/// client: its self-reported `client_name`, labelled as unverified (anyone
+/// can register any name), and the origin (scheme, host, port) of the
+/// redirect URI the authorization code will be sent to. A redirect that
+/// leaves this machine also gets a warning, since the code is then handed to
+/// an external site. Empty for the built-in `localdb-cli` client, whose
+/// redirect is always a loopback listener of the CLI's own login.
+fn render_client_details(params: &ValidParams) -> String {
+    if auth::is_known_client(&params.client_id) {
+        return String::new();
+    }
+    let name = match &params.client_name {
+        Some(name) => format!("<strong>{}</strong>", escape_html(name)),
+        None => "<em>none given</em>".to_string(),
+    };
+    let target = url::Url::parse(&params.redirect_uri)
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_else(|_| params.redirect_uri.clone());
+    let target = escape_html(&target);
+    let warning = if auth::is_loopback_redirect(&params.redirect_uri) {
+        String::new()
+    } else {
+        format!(
+            "\n<p class=\"error\">The authorization code will be sent to the external site \
+             <strong>{target}</strong>, not to a program on this computer. Continue only if you \
+             started this sign-in yourself.</p>"
+        )
+    };
+    format!(
+        "<p>Name (self-reported by the application, not verified): {name}</p>\n\
+         <p>After you authorize, you will be sent to <strong>{target}</strong>.</p>{warning}\n"
+    )
+}
+
 /// A minimal, dependency-free (inline CSS only) consent page. Every
 /// interpolated value is HTML-escaped. The hidden fields round-trip the
-/// full set of OAuth params the POST handler re-validates.
+/// full set of OAuth params the POST handler re-validates. A dynamically
+/// registered client's page also says who is asking and where the code
+/// goes (`render_client_details`).
 ///
 /// The credential field never carries a value: a setup code or API key is
 /// only ever typed or pasted into it, so neither travels in a URL.
@@ -241,6 +286,7 @@ fn render_consent_page(
     let redirect_uri = escape_html(&params.redirect_uri);
     let state = escape_html(&params.state);
     let code_challenge = escape_html(&params.code_challenge);
+    let client_details = render_client_details(params);
     let error_html = match error {
         Some(e) => format!("<p class=\"error\">{}</p>", escape_html(e)),
         None => String::new(),
@@ -266,7 +312,7 @@ fn render_consent_page(
         &format!(
             r#"<h1>Authorize &ldquo;{client_id}&rdquo;</h1>
 <p>This application is requesting access to your localdb data.</p>
-{error_html}
+{client_details}{error_html}
 <form method="post" action="">
 <input type="hidden" name="response_type" value="code">
 <input type="hidden" name="client_id" value="{client_id}">

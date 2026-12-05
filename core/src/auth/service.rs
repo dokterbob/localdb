@@ -587,6 +587,22 @@ impl<S: AuthStore> AuthService<S> {
         Ok(self.store.find_oauth_client(client_id).await?.is_some())
     }
 
+    /// The `client_name` a dynamically registered client gave itself at
+    /// `POST /register`, if any. Self-reported and unverified — shown on the
+    /// consent page only as a label the registrant chose. `None` for the
+    /// built-in `localdb-cli` client, an unknown client, or a client that
+    /// registered without a name.
+    pub async fn registered_client_name(&self, client_id: &str) -> Result<Option<String>, Error> {
+        if client::is_known_client(client_id) {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .find_oauth_client(client_id)
+            .await?
+            .and_then(|row| row.client_name))
+    }
+
     /// Validate `redirect_uri` for `client_id`, extending
     /// `client::validate_redirect_uri`: the built-in `localdb-cli` client
     /// keeps its RFC 8252 §7.3 loopback-any-port
