@@ -154,21 +154,72 @@ fn the_max_consecutive_429_gives_up() {
 }
 
 #[test]
-fn poll_response_needs_body_skips_only_a_429() {
-    assert!(
-        !poll_response_needs_body(reqwest::StatusCode::TOO_MANY_REQUESTS),
-        "a 429's body is never inspected, so it must not be read"
-    );
-    for status in [
-        reqwest::StatusCode::OK,
-        reqwest::StatusCode::NOT_FOUND,
-        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-    ] {
-        assert!(
-            poll_response_needs_body(status),
-            "a non-429 status ({status}) must still have its body read"
+fn poll_response_needs_body_skips_only_a_throttled_poll() {
+    let retry_after = Some(std::time::Duration::from_secs(1));
+    let cases = [
+        ("429", reqwest::StatusCode::TOO_MANY_REQUESTS, None, false),
+        (
+            "429 with Retry-After",
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            retry_after,
+            false,
+        ),
+        (
+            "503 with Retry-After",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            retry_after,
+            false,
+        ),
+        (
+            "503 without Retry-After",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            None,
+            true,
+        ),
+        ("200", reqwest::StatusCode::OK, None, true),
+        ("404", reqwest::StatusCode::NOT_FOUND, None, true),
+        (
+            "500",
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            None,
+            true,
+        ),
+    ];
+    for (label, status, retry_after, needs_body) in cases {
+        assert_eq!(
+            poll_response_needs_body(status, retry_after),
+            needs_body,
+            "case: {label}"
         );
     }
+}
+
+/// The in-flight cap's `503` + `Retry-After` is a throttle like a `429`; a
+/// bare `503` is an ordinary failure the loop surfaces.
+#[test]
+fn a_503_is_throttled_only_with_retry_after() {
+    let poll_interval = std::time::Duration::from_millis(100);
+    assert_eq!(
+        next_poll_step(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            Some(std::time::Duration::from_secs(1)),
+            poll_interval,
+            0,
+        ),
+        PollStep::WaitAndRetry {
+            wait: std::time::Duration::from_secs(1),
+            new_count: 1,
+        }
+    );
+    assert_eq!(
+        next_poll_step(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            None,
+            poll_interval,
+            0
+        ),
+        PollStep::Proceed
+    );
 }
 
 #[test]
@@ -284,6 +335,87 @@ async fn nineteen_consecutive_429s_then_pending_then_one_more_429_still_succeeds
     // response carries a `Retry-After` header.
     assert_eq!(waits.len(), 21);
     assert!(waits.iter().all(|&w| w == poll_interval));
+}
+
+/// A `503` + `Retry-After` from the in-flight cap is waited out and the
+/// same poll sent again, so the request's approval is still collected.
+#[tokio::test]
+async fn an_in_flight_503_then_approved_succeeds() {
+    let poll_interval = std::time::Duration::from_millis(50);
+    let script = vec![
+        PollResponse {
+            status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            retry_after: Some(std::time::Duration::from_secs(1)),
+            body: serde_json::Value::Null,
+        },
+        approved_response(),
+    ];
+
+    let (result, calls, waits) = run_scripted(poll_interval, script).await;
+
+    assert!(
+        result.is_ok_and(|key| key == "ldb_minted"),
+        "the approval after the 503 must be collected"
+    );
+    assert_eq!(calls, 2);
+    assert_eq!(waits, vec![std::time::Duration::from_secs(1)]);
+}
+
+/// The same over a real socket: the daemon's in-flight cap answers `503`
+/// with `Retry-After` before the poll handler runs, and the loop keeps
+/// polling the same request with the same secret until it is approved.
+#[tokio::test]
+async fn poll_until_decided_survives_an_in_flight_503() {
+    let secrets = Arc::new(Mutex::new(Vec::new()));
+    let recorded = secrets.clone();
+    let app = axum::Router::new().route(
+        "/v1/invites/requests/{id}/poll",
+        axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+            let recorded = recorded.clone();
+            async move {
+                let mut seen = recorded.lock().unwrap();
+                seen.push(body["secret"].as_str().unwrap_or_default().to_string());
+                if seen.len() == 1 {
+                    return (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        [("retry-after", "0")],
+                        "too many requests in progress; retry shortly",
+                    )
+                        .into_response();
+                }
+                axum::Json(serde_json::json!({ "state": "approved", "api_key": "ldb_minted" }))
+                    .into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client =
+        crate::daemon_client::build_http_client(std::time::Duration::from_secs(5)).unwrap();
+
+    let result = poll_until_decided(
+        &client,
+        &base_url,
+        "req-1",
+        "poll-secret",
+        std::time::Duration::from_millis(10),
+    )
+    .await;
+
+    assert!(
+        result.is_ok_and(|key| key == "ldb_minted"),
+        "the approval after the 503 must be collected"
+    );
+    let seen = secrets.lock().unwrap();
+    assert_eq!(seen.len(), 2, "the throttled poll is sent again once");
+    assert!(
+        seen.iter().all(|secret| secret == "poll-secret"),
+        "every poll carries the same request secret"
+    );
+    server.abort();
 }
 
 #[tokio::test]

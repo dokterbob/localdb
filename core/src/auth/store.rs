@@ -63,6 +63,20 @@ pub enum DemoteOutcome {
     NotFound,
 }
 
+/// Outcome of `AuthStore::collect_access_request`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectOutcome {
+    /// The request was marked collected and the credential inserted.
+    Collected,
+    /// The request is unknown, not approved, or already collected. Nothing
+    /// was written.
+    NotCollectable,
+    /// The request is approved and uncollected, but the user the credential
+    /// is minted for no longer exists — an admin deleted it after the caller
+    /// read the request, withdrawing the access. Nothing was written.
+    UserDeleted,
+}
+
 /// Outcome of `AuthStore::rotate_tokens`.
 ///
 /// `AuthService::rotate_refresh_token` already rejects a wrong-kind,
@@ -396,14 +410,15 @@ pub trait AuthStore: Send + Sync + 'static {
     async fn create_auth_code(&self, code: &AuthCodeRow) -> Result<(), Error>;
     async fn find_auth_code_by_hash(&self, code_hash: &str) -> Result<Option<AuthCodeRow>, Error>;
     /// Mark the code consumed iff it is not already consumed and has not
-    /// expired by `consumed_at` (`expires_at >= consumed_at`, the same
-    /// boundary as `token::is_expired`). Returns `true` if this call
-    /// consumed it, `false` if it was already consumed, expired, or unknown
-    /// — this is the atomic "consume-once" guard against a
-    /// concurrent-redemption race (see `AuthService::redeem_auth_code`), and
-    /// it re-checks expiry under the write so a code that expires while the
-    /// caller waits for the writer is never redeemed.
-    async fn consume_auth_code(&self, id: &str, consumed_at: &str) -> Result<bool, Error>;
+    /// expired (`expires_at >= now`, the same boundary as
+    /// `token::is_expired`), recording `now` as its `consumed_at`. Returns
+    /// `true` if this call consumed it, `false` if it was already consumed,
+    /// expired, or unknown — this is the atomic "consume-once" guard against
+    /// a concurrent-redemption race (see `AuthService::redeem_auth_code`).
+    /// Implementations read `now` only once they hold the write (the
+    /// writer, a write lock), so a code that expires while the caller waits
+    /// for it is never redeemed.
+    async fn consume_auth_code(&self, id: &str) -> Result<bool, Error>;
 
     // ------------------------------------------------------------------
     // OAuth2 dynamic client registration (RFC 7591)
@@ -553,19 +568,20 @@ pub trait AuthStore: Send + Sync + 'static {
     /// collected, iff it hasn't been already (the "handed out exactly once"
     /// contract — mirrors `consume_auth_code`'s single-use guard), and
     /// insert the freshly minted `credential` together as one transaction —
-    /// modelled on `approve_access_request`. Returns `true` only if this
-    /// call performed the transition and the insert; `false` if the request
-    /// is unknown, not yet approved, or already collected, in which case
-    /// `credential` was never persisted — `AuthService::poll_request` treats
-    /// every `false` outcome as `PollOutcome::AlreadyCollected` rather than
-    /// distinguishing further, since by the time this is called the caller
-    /// has already proven knowledge of the request secret.
+    /// modelled on `approve_access_request`. Returns `Collected` only if
+    /// this call performed the transition and the insert;
+    /// `NotCollectable` if the request is unknown, not yet approved, or
+    /// already collected; `UserDeleted` if it is collectable but
+    /// `credential.user_id` no longer exists, checked inside the same
+    /// transaction so a user deleted after the caller read the request
+    /// never fails the insert half-way. On either refusal `credential` was
+    /// never persisted and the request is untouched.
     async fn collect_access_request(
         &self,
         id: &str,
         collected_at: &str,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error>;
+    ) -> Result<CollectOutcome, Error>;
 }
 
 // ---------------------------------------------------------------------------

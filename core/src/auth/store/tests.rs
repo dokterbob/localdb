@@ -339,6 +339,7 @@ fn credential(id: &str, user_id: &str, secret_hash: &str) -> AuthTokenRow {
 #[tokio::test]
 async fn poison_next_collect_makes_collect_access_request_report_false_once() {
     let store = FakeAuthStore::new();
+    store.create_user(&user("u1", "requester")).await.unwrap();
     store
         .create_access_request(&access_request("ar1", "i1"))
         .await
@@ -355,10 +356,13 @@ async fn poison_next_collect_makes_collect_access_request_report_false_once() {
     let token = credential("t1", "u1", "hash-1");
 
     store.poison_next_collect("ar1").await;
-    assert!(!store
-        .collect_access_request("ar1", "2026-06-11T00:00:01Z", &token)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .collect_access_request("ar1", "2026-06-11T00:00:01Z", &token)
+            .await
+            .unwrap(),
+        CollectOutcome::NotCollectable
+    );
     let untouched = store.find_access_request("ar1").await.unwrap().unwrap();
     assert!(untouched.collected_at.is_none());
     assert!(
@@ -367,10 +371,13 @@ async fn poison_next_collect_makes_collect_access_request_report_false_once() {
     );
 
     // Single-shot: the next call behaves normally and mints the token.
-    assert!(store
-        .collect_access_request("ar1", "2026-06-11T00:00:02Z", &token)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .collect_access_request("ar1", "2026-06-11T00:00:02Z", &token)
+            .await
+            .unwrap(),
+        CollectOutcome::Collected
+    );
     assert!(store.find_token("t1").await.unwrap().is_some());
 }
 
@@ -521,6 +528,7 @@ async fn redeem_open_invite_refuses_a_credential_minted_by_a_compromised_family(
 #[tokio::test]
 async fn collect_access_request_refuses_a_credential_minted_by_a_compromised_family() {
     let store = FakeAuthStore::new();
+    store.create_user(&user("u1", "requester")).await.unwrap();
     store.revoke_compromised_family("fam-x").await.unwrap();
     store
         .create_access_request(&access_request("ar1", "i1"))

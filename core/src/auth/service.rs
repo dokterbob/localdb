@@ -18,9 +18,9 @@ use crate::Error;
 use super::client;
 use super::principal::{Principal, Role, SessionOrigin, StoreAccess};
 use super::store::{
-    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, DemoteOutcome,
-    InviteMode, InviteRow, OAuthClientRow, RedeemAndIssueCodeOutcome, RegisterClientOutcome,
-    RotateOutcome, StoreGrantRow, TokenKind, UserRow,
+    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, CollectOutcome,
+    DemoteOutcome, InviteMode, InviteRow, OAuthClientRow, RedeemAndIssueCodeOutcome,
+    RegisterClientOutcome, RotateOutcome, StoreGrantRow, TokenKind, UserRow,
 };
 use super::token::{
     hash_secret, is_expired, mint_secret, rfc3339_from_now, verify_pkce_s256, verify_secret,
@@ -799,10 +799,7 @@ impl<S: AuthStore> AuthService<S> {
             });
         }
 
-        let consumed = self
-            .store
-            .consume_auth_code(&row.id, &now_rfc3339())
-            .await?;
+        let consumed = self.store.consume_auth_code(&row.id).await?;
         if !consumed {
             return Err(Error::Unauthorized {
                 message: "authorization code already used".to_string(),

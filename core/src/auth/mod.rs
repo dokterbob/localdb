@@ -41,8 +41,9 @@ pub use service::{
 pub use store::FakeAuthStore;
 pub use store::{
     first_unused_name, AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow,
-    DemoteOutcome, InviteMode, InviteRow, OAuthClientRow, RedeemAndIssueCodeOutcome,
-    RegisterClientOutcome, RotateOutcome, StoreGrantRow, TokenKind, UserRow,
+    CollectOutcome, DemoteOutcome, InviteMode, InviteRow, OAuthClientRow,
+    RedeemAndIssueCodeOutcome, RegisterClientOutcome, RotateOutcome, StoreGrantRow, TokenKind,
+    UserRow,
 };
 pub use token::{
     expires_within, generate_pkce_pair, has_minted_secret_syntax, hash_secret, is_expired,

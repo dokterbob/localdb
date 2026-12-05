@@ -584,11 +584,14 @@ impl AuthStore for FakeAuthStore {
             .cloned())
     }
 
-    async fn consume_auth_code(&self, id: &str, consumed_at: &str) -> Result<bool, Error> {
+    async fn consume_auth_code(&self, id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
+        // Read only once the write lock is held, as the libsql store reads
+        // it only once it holds the writer.
+        let now = crate::auth::rfc3339_from_now(0);
         match inner.auth_codes.iter_mut().find(|c| c.id == id) {
-            Some(c) if c.consumed_at.is_none() && c.expires_at.as_str() >= consumed_at => {
-                c.consumed_at = Some(consumed_at.to_string());
+            Some(c) if c.consumed_at.is_none() && c.expires_at >= now => {
+                c.consumed_at = Some(now);
                 Ok(true)
             }
             _ => Ok(false),
@@ -946,20 +949,23 @@ impl AuthStore for FakeAuthStore {
         id: &str,
         collected_at: &str,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error> {
+    ) -> Result<CollectOutcome, Error> {
         let mut inner = self.inner.write().await;
         if inner.poisoned_collects.remove(id) {
             // See `FakeAuthStore::poison_next_collect`. Nothing is minted
             // for a losing racer — matching the real store's "collect and
             // insert commit together" transaction, there is no freshly
             // minted credential left over to clean up.
-            return Ok(false);
+            return Ok(CollectOutcome::NotCollectable);
         }
         let Some(index) = inner.access_requests.iter().position(|r| {
             r.id == id && r.state == AccessRequestState::Approved && r.collected_at.is_none()
         }) else {
-            return Ok(false);
+            return Ok(CollectOutcome::NotCollectable);
         };
+        if !inner.users.iter().any(|u| u.id == credential.user_id) {
+            return Ok(CollectOutcome::UserDeleted);
+        }
         if inner.poison_next_insert_token {
             inner.poison_next_insert_token = false;
             return Err(Error::Internal {
@@ -978,6 +984,6 @@ impl AuthStore for FakeAuthStore {
         }
         inner.access_requests[index].collected_at = Some(collected_at.to_string());
         inner.tokens.push(credential.clone());
-        Ok(true)
+        Ok(CollectOutcome::Collected)
     }
 }

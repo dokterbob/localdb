@@ -522,7 +522,7 @@ async fn poll_until_decided(
                 .map_err(|_| Error::DaemonUnreachable)?;
             let status = resp.status();
             let retry_after = retry_after_duration(resp.headers());
-            let body = if poll_response_needs_body(status) {
+            let body = if poll_response_needs_body(status, retry_after) {
                 resp.json().await.unwrap_or(serde_json::Value::Null)
             } else {
                 serde_json::Value::Null
@@ -571,13 +571,15 @@ where
     let mut consecutive_rate_limits = 0u32;
     loop {
         let resp = poll_one().await?;
-        // A 429 from the daemon's per-IP rate limiter (specs/05-surfaces.md
-        // §3.1) is not a decision failure — it means this poll loop itself
-        // is the thing being throttled (e.g. several concurrent logins
-        // sharing one IP behind NAT). Wait the suggested delay, clamped to
-        // a sane range, and keep polling rather than surfacing an error for
-        // a condition this loop caused and can resolve by itself — unless
-        // it keeps happening (see `MAX_CONSECUTIVE_RATE_LIMITS`).
+        // A throttled poll (`poll_was_throttled`: a 429 from the daemon's
+        // per-IP rate limiter, or a 503 with `Retry-After` from its
+        // in-flight cap — specs/05-surfaces.md §3.1) is not a decision
+        // failure: it never reached the handler, so the request is still
+        // undecided and the same poll can be sent again. Wait the suggested
+        // delay, clamped to a sane range, and keep polling rather than
+        // surfacing an error — giving up would lose the poll secret of a
+        // single-use invite — unless it keeps happening (see
+        // `MAX_CONSECUTIVE_RATE_LIMITS`).
         match next_poll_step(
             resp.status,
             resp.retry_after,
@@ -657,13 +659,30 @@ fn retry_after_duration(headers: &reqwest::header::HeaderMap) -> Option<std::tim
         .map(std::time::Duration::from_secs)
 }
 
-/// Whether a poll response's body is worth reading at all. A `429`'s body
-/// is never inspected — `next_poll_step` decides purely from `status` and
-/// `Retry-After` — so the caller skips reading it: a proxy that returns the
-/// `429` status and headers promptly but stalls the body can otherwise hold
-/// up a retry for as long as the request timeout, every time it happens.
-fn poll_response_needs_body(status: reqwest::StatusCode) -> bool {
-    status != reqwest::StatusCode::TOO_MANY_REQUESTS
+/// Whether the daemon turned a poll away before its handler ran: a `429`
+/// from the per-address rate limiter, or a `503` carrying `Retry-After`
+/// from the public auth routes' in-flight cap. Either way the poll had no
+/// effect and the identical poll may be sent again. A `503` without
+/// `Retry-After` is an ordinary failure.
+fn poll_was_throttled(
+    status: reqwest::StatusCode,
+    retry_after: Option<std::time::Duration>,
+) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
+}
+
+/// Whether a poll response's body is worth reading at all. A throttled
+/// poll's body is never inspected — `next_poll_step` decides purely from
+/// `status` and `Retry-After` — so the caller skips reading it: a proxy
+/// that returns the status and headers promptly but stalls the body can
+/// otherwise hold up a retry for as long as the request timeout, every time
+/// it happens.
+fn poll_response_needs_body(
+    status: reqwest::StatusCode,
+    retry_after: Option<std::time::Duration>,
+) -> bool {
+    !poll_was_throttled(status, retry_after)
 }
 
 /// What `poll_until_decided`'s loop does next for one poll response. Pure
@@ -678,7 +697,7 @@ enum PollStep {
         wait: std::time::Duration,
         new_count: u32,
     },
-    /// Too many consecutive `429`s — give up.
+    /// Too many consecutive throttled polls — give up.
     GiveUp,
     /// Not rate-limited: interpret the response body; the counter resets.
     Proceed,
@@ -694,7 +713,7 @@ fn next_poll_step(
     poll_interval: std::time::Duration,
     consecutive_rate_limits: u32,
 ) -> PollStep {
-    if status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+    if !poll_was_throttled(status, retry_after) {
         return PollStep::Proceed;
     }
     let new_count = consecutive_rate_limits + 1;

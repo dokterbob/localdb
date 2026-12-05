@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::invite_fixtures::{credential_for, seed_invite};
 use crate::auth::{
     mint_secret, rfc3339_from_now, AccessRequestRow, AccessRequestState, AuthService, AuthStore,
-    InviteMode, RedeemOutcome, Role, StoreGrantRow, UserRow,
+    CollectOutcome, InviteMode, RedeemOutcome, Role, StoreGrantRow, UserRow,
 };
 use crate::ids::new_ulid;
 use crate::Error;
@@ -362,7 +362,7 @@ pub async fn collect_access_request_on_pending_request_is_false<S: AuthStore>(st
         .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
         .await
         .unwrap();
-    assert!(!ok);
+    assert_eq!(ok, CollectOutcome::NotCollectable);
     assert!(store.find_token(&credential.id).await.unwrap().is_none());
 }
 
@@ -402,7 +402,7 @@ pub async fn collect_access_request_on_denied_request_is_false<S: AuthStore>(sto
         .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
         .await
         .unwrap();
-    assert!(!ok);
+    assert_eq!(ok, CollectOutcome::NotCollectable);
     assert!(store.find_token(&credential.id).await.unwrap().is_none());
 }
 
@@ -428,7 +428,31 @@ pub async fn collect_access_request_unknown_id_is_false<S: AuthStore>(store: Arc
         )
         .await
         .unwrap();
-    assert!(!ok);
+    assert_eq!(ok, CollectOutcome::NotCollectable);
+    assert!(store.find_token(&credential.id).await.unwrap().is_none());
+}
+
+/// The approved request's user is deleted after a poll read the request
+/// but before it collects: the collect reports `UserDeleted` and writes
+/// nothing — no `collected_at`, no credential, no error from a dangling
+/// foreign key.
+pub async fn collect_access_request_for_a_deleted_user_writes_nothing<S: AuthStore>(store: Arc<S>) {
+    let (request, user) =
+        seed_approved_request(&*store, "invites-closed-store-collect-deleted-user").await;
+    assert!(store.delete_user(&user.id).await.unwrap());
+
+    let credential = credential_for(&user.id);
+    let outcome = store
+        .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
+        .await
+        .unwrap();
+    assert_eq!(outcome, CollectOutcome::UserDeleted);
+    let reloaded = store
+        .find_access_request(&request.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reloaded.collected_at.is_none());
     assert!(store.find_token(&credential.id).await.unwrap().is_none());
 }
 
@@ -449,8 +473,9 @@ pub async fn collect_access_request_direct_twice_sequential_succeeds_then_refuse
         .collect_access_request(&request.id, &first_collected_at, &first_credential)
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         first,
+        CollectOutcome::Collected,
         "the first collect of a freshly approved request must succeed"
     );
 
@@ -460,8 +485,9 @@ pub async fn collect_access_request_direct_twice_sequential_succeeds_then_refuse
         .collect_access_request(&request.id, &second_collected_at, &second_credential)
         .await
         .unwrap();
-    assert!(
-        !second,
+    assert_eq!(
+        second,
+        CollectOutcome::NotCollectable,
         "a second collect of an already-collected request must refuse"
     );
 
@@ -537,11 +563,11 @@ pub async fn collect_access_request_direct_concurrent_collect_yields_one_credent
     for h in handles {
         let (result, credential_id, collected_at) = h.await.unwrap();
         match result {
-            Ok(true) => {
+            Ok(CollectOutcome::Collected) => {
                 successes += 1;
                 winner = Some((credential_id, collected_at));
             }
-            Ok(false) => {}
+            Ok(_) => {}
             Err(e) => panic!("unexpected error racing collect_access_request: {e:?}"),
         }
     }

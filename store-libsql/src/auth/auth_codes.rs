@@ -63,21 +63,17 @@ pub(crate) async fn find_auth_code_by_hash(
     }
 }
 
-pub(crate) async fn consume_auth_code(
-    db: &LibsqlDb,
-    id: &str,
-    consumed_at: &str,
-) -> Result<bool, Error> {
+/// Consume the code iff unconsumed and unexpired. `now` is read only once
+/// the writer is held: a timestamp taken before waiting for it would let a
+/// code that expired during the wait still be redeemed.
+pub(crate) async fn consume_auth_code(db: &LibsqlDb, id: &str) -> Result<bool, Error> {
     let conn = db.writer().await;
+    let now = localdb_core::auth::rfc3339_from_now(0);
     let n = conn
         .execute(
             "UPDATE auth_codes SET consumed_at = ?
              WHERE id = ? AND consumed_at IS NULL AND expires_at >= ?",
-            libsql::params![
-                consumed_at.to_string(),
-                id.to_string(),
-                consumed_at.to_string()
-            ],
+            libsql::params![now.clone(), id.to_string(), now],
         )
         .await
         .map_err(map_libsql_err)?;

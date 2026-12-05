@@ -11,6 +11,10 @@ use crate::auth::{mint_secret, rfc3339_from_now, AuthCodeRow, AuthStore, Role, U
 use crate::ids::new_ulid;
 
 async fn seed_code<S: AuthStore>(store: &S) -> AuthCodeRow {
+    seed_code_expiring_in(store, 600).await
+}
+
+async fn seed_code_expiring_in<S: AuthStore>(store: &S, ttl_secs: i64) -> AuthCodeRow {
     let user = UserRow {
         id: new_ulid(),
         name: format!("auth-codes-store-{}", new_ulid()),
@@ -27,7 +31,7 @@ async fn seed_code<S: AuthStore>(store: &S) -> AuthCodeRow {
         code_challenge: "irrelevant-to-this-case".to_string(),
         code_challenge_method: "S256".to_string(),
         redirect_uri: "http://127.0.0.1:1/cb".to_string(),
-        expires_at: rfc3339_from_now(600),
+        expires_at: rfc3339_from_now(ttl_secs),
         consumed_at: None,
         created_at: rfc3339_from_now(0),
         minted_by_family: None,
@@ -38,10 +42,7 @@ async fn seed_code<S: AuthStore>(store: &S) -> AuthCodeRow {
 
 pub async fn consume_fresh_code_direct_succeeds<S: AuthStore>(store: Arc<S>) {
     let code = seed_code(&*store).await;
-    let consumed = store
-        .consume_auth_code(&code.id, &rfc3339_from_now(0))
-        .await
-        .unwrap();
+    let consumed = store.consume_auth_code(&code.id).await.unwrap();
     assert!(consumed);
     let reloaded = store
         .find_auth_code_by_hash(&code.code_hash)
@@ -53,16 +54,16 @@ pub async fn consume_fresh_code_direct_succeeds<S: AuthStore>(store: Arc<S>) {
 
 pub async fn consume_already_consumed_code_direct_fails<S: AuthStore>(store: Arc<S>) {
     let code = seed_code(&*store).await;
-    let first_consumed_at = rfc3339_from_now(0);
-    assert!(store
-        .consume_auth_code(&code.id, &first_consumed_at)
+    assert!(store.consume_auth_code(&code.id).await.unwrap());
+    let first_consumed_at = store
+        .find_auth_code_by_hash(&code.code_hash)
         .await
-        .unwrap());
+        .unwrap()
+        .unwrap()
+        .consumed_at;
+    assert!(first_consumed_at.is_some());
 
-    let second = store
-        .consume_auth_code(&code.id, &rfc3339_from_now(0))
-        .await
-        .unwrap();
+    let second = store.consume_auth_code(&code.id).await.unwrap();
     assert!(
         !second,
         "a second consume of the same code must report false"
@@ -73,20 +74,16 @@ pub async fn consume_already_consumed_code_direct_fails<S: AuthStore>(store: Arc
         .unwrap()
         .unwrap();
     assert_eq!(
-        reloaded.consumed_at,
-        Some(first_consumed_at),
+        reloaded.consumed_at, first_consumed_at,
         "a losing consume must not change consumed_at"
     );
 }
 
+/// The store judges expiry against its own clock, read under the write: a
+/// code that expired before the call is refused.
 pub async fn consume_expired_code_direct_is_false<S: AuthStore>(store: Arc<S>) {
-    let code = seed_code(&*store).await;
-    let after_expiry = rfc3339_from_now(601);
-    assert!(code.expires_at < after_expiry);
-    let consumed = store
-        .consume_auth_code(&code.id, &after_expiry)
-        .await
-        .unwrap();
+    let code = seed_code_expiring_in(&*store, -60).await;
+    let consumed = store.consume_auth_code(&code.id).await.unwrap();
     assert!(!consumed, "a code past its expiry must not be consumed");
     let reloaded = store
         .find_auth_code_by_hash(&code.code_hash)
@@ -101,7 +98,7 @@ pub async fn consume_expired_code_direct_is_false<S: AuthStore>(store: Arc<S>) {
 
 pub async fn consume_unknown_id_direct_is_false<S: AuthStore>(store: Arc<S>) {
     let consumed = store
-        .consume_auth_code("auth-codes-store-unknown-id", &rfc3339_from_now(0))
+        .consume_auth_code("auth-codes-store-unknown-id")
         .await
         .unwrap();
     assert!(!consumed);
@@ -120,9 +117,8 @@ pub async fn concurrent_consume_same_code_yields_exactly_one_success<S: AuthStor
         let id = code.id.clone();
         let barrier = barrier.clone();
         handles.push(tokio::spawn(async move {
-            let consumed_at = rfc3339_from_now(0);
             barrier.wait().await;
-            store.consume_auth_code(&id, &consumed_at).await
+            store.consume_auth_code(&id).await
         }));
     }
     let mut successes = 0u32;

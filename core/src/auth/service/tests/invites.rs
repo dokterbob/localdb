@@ -959,3 +959,51 @@ async fn redeem_invite_for_authorize_revoked_or_expired_is_rejected_like_redeem_
         .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 }
+
+/// Files a pending request for a closed invite straight into the store,
+/// with a `requested_name` the redeem path would never have accepted.
+async fn file_request_with_stored_name(svc: &AuthService<FakeAuthStore>, name: &str) -> String {
+    let issued = make_closed_invite(svc, 1).await;
+    let id = new_ulid();
+    svc.store
+        .create_access_request(&AccessRequestRow {
+            id: id.clone(),
+            invite_id: issued.row.id.clone(),
+            requested_name: name.to_string(),
+            secret_hash: mint_secret().hash,
+            state: AccessRequestState::Pending,
+            resulting_user_id: None,
+            created_at: now_rfc3339(),
+            decided_at: None,
+            collected_at: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn approve_request_refuses_an_invalid_stored_name_and_leaves_it_pending() {
+    let svc = service();
+    let request_id = file_request_with_stored_name(&svc, "bad\u{7}name").await;
+
+    let err = svc.approve_request(&request_id).await.unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest { .. }), "{err:?}");
+    let request = svc
+        .store
+        .find_access_request(&request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.state, AccessRequestState::Pending);
+    assert!(svc.store.list_users().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn approve_request_uses_the_trimmed_stored_name() {
+    let svc = service();
+    let request_id = file_request_with_stored_name(&svc, "  requester  ").await;
+
+    let user = svc.approve_request(&request_id).await.unwrap();
+    assert_eq!(user.name, "requester");
+}

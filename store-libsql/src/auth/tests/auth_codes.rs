@@ -69,35 +69,54 @@ async fn consume_auth_code_marks_consumed_once() {
         .create_user(&make_user("u1", "alice", Role::Admin))
         .await
         .unwrap();
-    let code = make_auth_code("c1", "u1", "code-hash-1");
+    let mut code = make_auth_code("c1", "u1", "code-hash-1");
+    code.expires_at = localdb_core::auth::rfc3339_from_now(600);
     store.create_auth_code(&code).await.unwrap();
 
-    assert!(store
-        .consume_auth_code("c1", "2026-06-10T12:05:00Z")
-        .await
-        .unwrap());
+    let before = localdb_core::auth::rfc3339_from_now(0);
+    assert!(store.consume_auth_code("c1").await.unwrap());
     let found = store
         .find_auth_code_by_hash("code-hash-1")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(found.consumed_at.as_deref(), Some("2026-06-10T12:05:00Z"));
+    let consumed_at = found.consumed_at.expect("the code is marked consumed");
+    assert!(
+        consumed_at >= before,
+        "consumed_at is the store's own clock"
+    );
 
     // Second consume is a no-op (already consumed) — the atomic "consume
     // iff unconsumed" guard `AuthService::redeem_auth_code` relies on.
-    assert!(!store
-        .consume_auth_code("c1", "2026-06-10T12:06:00Z")
+    assert!(!store.consume_auth_code("c1").await.unwrap());
+}
+
+/// Expiry is judged against the store's clock read under the writer, so an
+/// already-expired code is refused and left unmarked.
+#[tokio::test]
+async fn consume_auth_code_refuses_an_expired_code() {
+    let (_dir, _backend, store) = make_store().await;
+    store
+        .create_user(&make_user("u1", "alice", Role::Admin))
         .await
-        .unwrap());
+        .unwrap();
+    let mut code = make_auth_code("c1", "u1", "code-hash-1");
+    code.expires_at = localdb_core::auth::rfc3339_from_now(-1);
+    store.create_auth_code(&code).await.unwrap();
+
+    assert!(!store.consume_auth_code("c1").await.unwrap());
+    let found = store
+        .find_auth_code_by_hash("code-hash-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(found.consumed_at.is_none());
 }
 
 #[tokio::test]
 async fn consume_auth_code_missing_returns_false() {
     let (_dir, _backend, store) = make_store().await;
-    assert!(!store
-        .consume_auth_code("nope", "2026-06-10T12:00:00Z")
-        .await
-        .unwrap());
+    assert!(!store.consume_auth_code("nope").await.unwrap());
 }
 
 #[tokio::test]

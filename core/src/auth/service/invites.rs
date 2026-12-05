@@ -381,9 +381,13 @@ impl<S: AuthStore> AuthService<S> {
                 correlation_id: "approve_request_missing_invite".to_string(),
             })?;
 
+        // The stored name is re-validated, not trusted: a row written by an
+        // older build, or by hand, must not become a user name the create
+        // paths would refuse. An invalid one leaves the request pending.
+        let name = crate::auth::validate_user_name(&request.requested_name)?.to_string();
         let user = UserRow {
             id: new_ulid(),
-            name: request.requested_name.clone(),
+            name,
             role: Role::Member,
             created_at: now_rfc3339(),
         };
@@ -481,16 +485,18 @@ impl<S: AuthStore> AuthService<S> {
 
                 let credential =
                     Self::prepare_token(user_id, TokenKind::ApiKey, None, None, None, None);
-                let collected = self
+                match self
                     .store
                     .collect_access_request(request_id, &now_rfc3339(), &credential.row)
-                    .await?;
-                if collected {
-                    Ok(PollOutcome::Approved {
+                    .await?
+                {
+                    CollectOutcome::Collected => Ok(PollOutcome::Approved {
                         credential: credential.secret,
-                    })
-                } else {
-                    Ok(PollOutcome::AlreadyCollected)
+                    }),
+                    CollectOutcome::NotCollectable => Ok(PollOutcome::AlreadyCollected),
+                    // Deleted between the read above and the collect: the
+                    // same withdrawn access as a null `resulting_user_id`.
+                    CollectOutcome::UserDeleted => Ok(PollOutcome::Denied),
                 }
             }
         }

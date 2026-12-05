@@ -510,11 +510,12 @@ async fn collect_access_request_marks_collected_and_mints_the_credential_togethe
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
 
     // Not yet approved: collecting must fail and mint nothing.
-    assert!(
-        !store
+    assert_eq!(
+        store
             .collect_access_request("ar1", "2026-06-11T00:00:00Z", &credential)
             .await
             .unwrap(),
+        CollectOutcome::NotCollectable,
         "a pending request's credential cannot be collected"
     );
     assert!(store
@@ -533,11 +534,12 @@ async fn collect_access_request_marks_collected_and_mints_the_credential_togethe
         .await
         .unwrap();
 
-    assert!(
+    assert_eq!(
         store
             .collect_access_request("ar1", "2026-06-11T00:00:01Z", &credential)
             .await
             .unwrap(),
+        CollectOutcome::Collected,
         "the first collection attempt after approval must succeed"
     );
     let found = store.find_access_request("ar1").await.unwrap().unwrap();
@@ -551,11 +553,12 @@ async fn collect_access_request_marks_collected_and_mints_the_credential_togethe
     // A second collection attempt must fail (single-use guard) and mint
     // nothing more.
     let second_credential = make_token("t2", "u1", TokenKind::ApiKey, "hash-cred-2");
-    assert!(
-        !store
+    assert_eq!(
+        store
             .collect_access_request("ar1", "2026-06-11T00:00:02Z", &second_credential)
             .await
             .unwrap(),
+        CollectOutcome::NotCollectable,
         "a second collection attempt must fail (single-use guard)"
     );
     assert!(store
@@ -575,10 +578,13 @@ async fn collect_access_request_marks_collected_and_mints_the_credential_togethe
 async fn collect_access_request_unknown_id_returns_false() {
     let (_dir, _backend, store) = make_store().await;
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
-    assert!(!store
-        .collect_access_request("nonexistent", "2026-06-11T00:00:00Z", &credential)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .collect_access_request("nonexistent", "2026-06-11T00:00:00Z", &credential)
+            .await
+            .unwrap(),
+        CollectOutcome::NotCollectable
+    );
 }
 
 /// `AuthService::redeem_invite`'s documented concurrency choice: a

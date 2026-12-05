@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use localdb_core::auth::{
-    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, DemoteOutcome,
-    InviteRow, OAuthClientRow, RedeemAndIssueCodeOutcome, RegisterClientOutcome, Role,
-    RotateOutcome, StoreGrantRow, UserRow,
+    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, CollectOutcome,
+    DemoteOutcome, InviteRow, OAuthClientRow, RedeemAndIssueCodeOutcome, RegisterClientOutcome,
+    Role, RotateOutcome, StoreGrantRow, UserRow,
 };
 use localdb_core::Error;
 
@@ -164,8 +164,8 @@ impl AuthStore for LibsqlAuthStore {
         auth_codes::find_auth_code_by_hash(&self.conn, code_hash).await
     }
 
-    async fn consume_auth_code(&self, id: &str, consumed_at: &str) -> Result<bool, Error> {
-        auth_codes::consume_auth_code(&self.conn, id, consumed_at).await
+    async fn consume_auth_code(&self, id: &str) -> Result<bool, Error> {
+        auth_codes::consume_auth_code(&self.conn, id).await
     }
 
     async fn create_oauth_client(&self, client: &OAuthClientRow) -> Result<(), Error> {
@@ -304,7 +304,7 @@ impl AuthStore for LibsqlAuthStore {
         id: &str,
         collected_at: &str,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error> {
+    ) -> Result<CollectOutcome, Error> {
         atomic::collect_access_request(&self.conn, id, collected_at, credential).await
     }
 }

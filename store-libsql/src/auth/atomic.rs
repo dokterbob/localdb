@@ -1,7 +1,7 @@
 //! Auth mutations whose invariants span multiple rows. Policy stays in core.
 use localdb_core::auth::{
-    AccessRequestRow, AuthCodeRow, AuthTokenRow, RedeemAndIssueCodeOutcome, RotateOutcome,
-    StoreGrantRow, UserRow,
+    AccessRequestRow, AuthCodeRow, AuthTokenRow, CollectOutcome, RedeemAndIssueCodeOutcome,
+    RotateOutcome, StoreGrantRow, UserRow,
 };
 use localdb_core::Error;
 
@@ -383,24 +383,54 @@ pub(super) async fn redeem_closed_invite(
 /// Mark an approved access request collected and insert the freshly minted
 /// `credential`, committed together: a losing racer's conditional UPDATE
 /// affects nothing, so nothing is minted for it either — there is no
-/// leftover credential to revoke.
+/// leftover credential to revoke. The credential's user is checked inside
+/// the transaction first: one deleted since the caller read the request
+/// is `UserDeleted`, with nothing written, rather than a request marked
+/// collected and then a foreign-key failure on the insert.
 pub(super) async fn collect_access_request(
     db: &LibsqlDb,
     id: &str,
     collected_at: &str,
     credential: &AuthTokenRow,
-) -> Result<bool, Error> {
+) -> Result<CollectOutcome, Error> {
     let tx = db.write_tx().await?;
     let result = async {
+        let mut rows = tx
+            .query(
+                "SELECT \
+                   EXISTS(SELECT 1 FROM access_requests \
+                          WHERE id = ? AND state = 'approved' AND collected_at IS NULL), \
+                   EXISTS(SELECT 1 FROM users WHERE id = ?)",
+                libsql::params![id.to_string(), credential.user_id.clone()],
+            )
+            .await
+            .map_err(map_libsql_err)?;
+        let row = rows
+            .next()
+            .await
+            .map_err(map_libsql_err)?
+            .ok_or_else(|| Error::Internal {
+                message: "collect precheck returned no row".to_string(),
+                correlation_id: "collect_access_request_precheck".to_string(),
+            })?;
+        let collectable: i64 = row.get(0).map_err(map_libsql_err)?;
+        let user_exists: i64 = row.get(1).map_err(map_libsql_err)?;
+        drop(rows);
+        if collectable == 0 {
+            return Ok(CollectOutcome::NotCollectable);
+        }
+        if user_exists == 0 {
+            return Ok(CollectOutcome::UserDeleted);
+        }
         if !mark_access_request_collected_on(&tx, id, collected_at).await? {
-            return Ok(false);
+            return Ok(CollectOutcome::NotCollectable);
         }
         if !insert_token_on(&tx, credential).await? {
             return Err(Error::Unauthorized {
                 message: "session revoked".to_string(),
             });
         }
-        Ok(true)
+        Ok(CollectOutcome::Collected)
     }
     .await;
     finish(tx, result).await
