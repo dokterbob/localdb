@@ -48,7 +48,7 @@ const JOB_LIST_REJECT_MESSAGE: &str =
 /// *remote* daemon that never needed the local config at all.
 async fn resolve_daemon_base_url_or_exit(ctx: &CliContext) -> String {
     if let Some(url) = ctx.daemon_url.as_deref() {
-        return url.to_string();
+        return crate::credentials::normalize_base_url(url).to_string();
     }
     let config_loader = load_config_scaffolded(ctx).await;
     // `ctx.daemon_url` is `None` here (handled above), so this call is

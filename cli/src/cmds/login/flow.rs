@@ -262,7 +262,7 @@ pub(super) async fn perform_login(
     // flow consumes a single-use authorization code (and, for the first
     // admin, the setup code). This does not check that the final write
     // will succeed.
-    let credentials_file = credentials_file_ready(ctx)?;
+    let credentials_file = credentials_file_ready(ctx, "logging in")?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

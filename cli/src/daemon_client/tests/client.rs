@@ -50,6 +50,33 @@ fn probe_daemon_env_var_bypasses_socket_check() {
     );
 }
 
+/// A trailing `/` on the override is dropped once, here, so the credentials
+/// key and every endpoint built from the base URL agree.
+#[test]
+fn probe_daemon_drops_a_trailing_slash_from_the_override() {
+    let dir = TempDir::new().unwrap();
+    let state = probe_daemon(dir.path(), Some("https://gateway.example/team/"));
+    assert!(
+        matches!(state, DaemonState::Running { base_url } if base_url == "https://gateway.example/team")
+    );
+}
+
+#[test]
+fn probe_running_drops_a_trailing_slash_from_the_discovery_file() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("daemon.sock"), b"").unwrap();
+    std::fs::write(dir.path().join("daemon.url"), format!("{base_url}/\n")).unwrap();
+
+    let state = probe_daemon(dir.path(), None);
+    assert!(
+        matches!(state, DaemonState::Running { base_url: found } if found == base_url),
+        "expected the discovery URL without its trailing slash"
+    );
+}
+
 #[test]
 fn probe_running_reads_base_url_from_discovery_file() {
     // Simulate a daemon bound to a non-default port: `daemon.sock` marks a

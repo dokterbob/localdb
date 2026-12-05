@@ -108,10 +108,16 @@ pub(crate) fn probe_daemon_health_inner(base_url: &str) -> Option<bool> {
 ///
 /// Returns `DaemonState::NotRunning` if neither the override is set nor the
 /// socket file exists.
+///
+/// The returned `base_url` has no trailing `/`, whichever source it came
+/// from: it is both the credentials key and the prefix every endpoint path
+/// is appended to, so `https://gateway.example/team/` must yield
+/// `https://gateway.example/team` — the key `login` stored — and
+/// `…/team/token`, not `…/team//token`.
 pub fn probe_daemon(data_dir: &Path, daemon_url_override: Option<&str>) -> DaemonState {
     if let Some(url) = daemon_url_override {
         return DaemonState::Running {
-            base_url: url.to_string(),
+            base_url: crate::credentials::normalize_base_url(url).to_string(),
         };
     }
 
@@ -123,7 +129,7 @@ pub fn probe_daemon(data_dir: &Path, daemon_url_override: Option<&str>) -> Daemo
         // discovery works for non-default binds/ports, not just 127.0.0.1:7700.
         let base_url = std::fs::read_to_string(&url_path)
             .ok()
-            .map(|s| s.trim().to_string())
+            .map(|s| crate::credentials::normalize_base_url(s.trim()).to_string())
             .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
             .unwrap_or_else(|| "http://127.0.0.1:7700".to_string());
 

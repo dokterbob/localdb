@@ -115,7 +115,7 @@ pub(crate) fn credentials_path(config_file: &Path) -> PathBuf {
 
 /// Normalize a daemon base URL for use as a credentials key: trailing
 /// slashes are insignificant (`http://x:7700/` ≡ `http://x:7700`).
-fn normalize_base_url(base_url: &str) -> &str {
+pub(crate) fn normalize_base_url(base_url: &str) -> &str {
     base_url.trim_end_matches('/')
 }
 

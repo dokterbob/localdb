@@ -24,7 +24,9 @@ server:
   #   the .well-known responses (05-surfaces.md §3.1); its host is also allowed
   #   by the /mcp Host check. Requires auth: required (or an explicit off) on a
   #   loopback bind. Must be an absolute HTTP(S) URL
-  #   without credentials, query, or fragment; optional path prefixes are allowed.
+  #   without credentials, query, fragment, or an empty path segment (`//`, which
+  #   would turn a path built under it into a scheme-relative URL naming another
+  #   host); optional path prefixes are allowed.
   job_workers: 1 # daemon job-queue workers; see §5
   abuse_limits: # limits on the public, unauthenticated auth routes (05-surfaces.md §3.1)
     enable: true # a direct loopback peer not itself a trusted proxy is exempt from the rate limit

@@ -610,7 +610,7 @@ fn refuses_to_open_with_legacy_stores_dir() {
 
 #[test]
 fn validates_and_normalizes_oauth_public_url() {
-    for value in [
+    for (case, value) in [
         "https:host",
         "https:///host",
         "localdb.example.com",
@@ -620,9 +620,16 @@ fn validates_and_normalizes_oauth_public_url() {
         "https://host/#x",
         "",
         "https://ho st",
-    ] {
+        // An empty inner path segment: paths built under it would start
+        // with `//`, a scheme-relative URL naming another host.
+        "https://gateway.example//tenant.example/db",
+        "https://gateway.example/team//db",
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let yaml = format!("version: 1\nserver:\n  public_url: {value:?}\n");
-        assert!(load_config_from_str(&yaml).is_err(), "accepted {value}");
+        assert!(load_config_from_str(&yaml).is_err(), "accepted case {case}");
     }
     for (input, expected) in [
         ("https://db.example.com/", "https://db.example.com"),

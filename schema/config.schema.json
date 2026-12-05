@@ -150,7 +150,7 @@
             "string",
             "null"
           ],
-          "description": "Optional client-reachable public base URL (specs/03-config.md §1).\nOnly meaningful behind a TLS-terminating reverse proxy; used as the\nOAuth issuer/resource identifier in discovery responses and consent\nlinks, and its host is allowed by the `/mcp` Host check. On a loopback\nbind it requires `auth: required` (or an explicit `off`). Surfaced to\nadmins via `GET /v1/config`.",
+          "description": "Optional client-reachable public base URL (specs/03-config.md §1).\nOnly meaningful behind a TLS-terminating reverse proxy; used as the\nOAuth issuer/resource identifier in discovery responses and consent\nlinks, and its host is allowed by the `/mcp` Host check. On a loopback\nbind it requires `auth: required` (or an explicit `off`). Must be an\nabsolute HTTP(S) URL without credentials, query, fragment, or an\nempty path segment (`//`); a path prefix is allowed. Surfaced to\nadmins via `GET /v1/config`.",
           "default": null
         },
         "job_workers": {

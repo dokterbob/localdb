@@ -153,7 +153,7 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
 
     if let Some(public_url) = &mut config.server.public_url {
         let invalid = || {
-            Error::InvalidConfig { message: "server.public_url must be an absolute HTTP(S) URL without credentials, query, or fragment".into() }
+            Error::InvalidConfig { message: "server.public_url must be an absolute HTTP(S) URL without credentials, query, fragment, or empty path segments".into() }
         };
         let parsed = url::Url::parse(public_url).map_err(|_| invalid())?;
         let authority = public_url.split_once("://").map(|(_, rest)| rest);
@@ -165,6 +165,11 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
+            // An empty segment (`//`) would make paths built under the
+            // prefix, such as the invite poll hint, start with `//` — a
+            // scheme-relative URL naming another host.
+            // Trailing slashes are trimmed below, so only an inner one counts.
+            || parsed.path().trim_end_matches('/').contains("//")
             || public_url
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())

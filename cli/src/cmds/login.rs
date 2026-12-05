@@ -71,7 +71,7 @@ pub(crate) async fn run_login_async(
     // masked by them. `perform_login`/`perform_invite_login` keep their own
     // preflight call too, since each is also reachable (and tested)
     // independently of this entry point.
-    if let Err(e) = credentials_file_ready(ctx) {
+    if let Err(e) = credentials_file_ready(ctx, "logging in") {
         exit_err(&e, ctx.json);
     }
 
@@ -280,15 +280,16 @@ async fn fetch_identity(base_url: &str, bearer: &str) -> Result<(String, String)
 /// write burns a credential that can never be un-consumed. Nothing here
 /// checks that the file or its directory is writable, so the final write
 /// can still fail. The returned error never quotes the file's contents (see
-/// `credentials::describe_parse_error`).
-fn credentials_file_ready(ctx: &CliContext) -> Result<std::path::PathBuf, Error> {
+/// `credentials::describe_parse_error`). `action` completes the error's
+/// "fix or remove the file before …" hint.
+fn credentials_file_ready(ctx: &CliContext, action: &str) -> Result<std::path::PathBuf, Error> {
     let config_file = resolved_config_file(ctx).ok_or_else(|| Error::InvalidConfig {
         message: "cannot resolve the config file path to write credentials.json".to_string(),
     })?;
     let credentials_file = crate::credentials::credentials_path(&config_file);
     crate::credentials::ensure_loadable_for_write(&credentials_file).map_err(|e| {
         Error::InvalidConfig {
-            message: format!("{e}; fix or remove the file before logging in"),
+            message: format!("{e}; fix or remove the file before {action}"),
         }
     })?;
     Ok(credentials_file)
@@ -340,7 +341,7 @@ async fn perform_invite_login(
     poll_interval: std::time::Duration,
 ) -> Result<(String, String), Error> {
     let requested_name = resolve_requested_name(name)?;
-    credentials_file_ready(ctx)?;
+    credentials_file_ready(ctx, "logging in")?;
 
     let client = build_http_client(std::time::Duration::from_secs(30))?;
 
@@ -765,17 +766,16 @@ pub fn run_logout(ctx: &CliContext, url: Option<&str>) {
 }
 
 pub(crate) async fn run_logout_async(ctx: &CliContext, url: Option<&str>) {
-    let base_url = resolve_login_base_url(ctx, url).await;
-    let Some(config_file) = resolved_config_file(ctx) else {
-        exit_err(
-            &Error::InvalidConfig {
-                message: "cannot resolve the config file path to locate credentials.json"
-                    .to_string(),
-            },
-            ctx.json,
-        );
+    // The same preflight as login, before resolving the base URL: discovery
+    // can exit 5 or delete stale discovery files, and an unusable
+    // credentials cache must fail with exit 2 before either. The check
+    // repeats under the lock in `revoke_and_remove_within`, for a file
+    // changed in between.
+    let credentials_file = match credentials_file_ready(ctx, "logging out") {
+        Ok(path) => path,
+        Err(e) => exit_err(&e, ctx.json),
     };
-    let credentials_file = crate::credentials::credentials_path(&config_file);
+    let base_url = resolve_login_base_url(ctx, url).await;
 
     let removed = match revoke_and_remove(&credentials_file, &base_url).await {
         Ok(removed) => removed,

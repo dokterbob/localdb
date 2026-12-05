@@ -95,7 +95,9 @@ pub struct ServerConfig {
     /// Only meaningful behind a TLS-terminating reverse proxy; used as the
     /// OAuth issuer/resource identifier in discovery responses and consent
     /// links, and its host is allowed by the `/mcp` Host check. On a loopback
-    /// bind it requires `auth: required` (or an explicit `off`). Surfaced to
+    /// bind it requires `auth: required` (or an explicit `off`). Must be an
+    /// absolute HTTP(S) URL without credentials, query, fragment, or an
+    /// empty path segment (`//`); a path prefix is allowed. Surfaced to
     /// admins via `GET /v1/config`.
     #[serde(default)]
     pub public_url: Option<String>,

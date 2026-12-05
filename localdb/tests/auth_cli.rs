@@ -468,6 +468,40 @@ fn logout_without_a_cached_credential_reports_nothing_to_clear() {
     );
 }
 
+/// An unusable credentials cache fails `logout` with exit 2 before
+/// discovery runs: the stale discovery files a probe would delete are left
+/// in place.
+#[test]
+fn logout_refuses_an_unsupported_cache_version_before_discovery() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    let data_dir = dir.path().join("data");
+    std::fs::write(data_dir.join("daemon.sock"), b"").unwrap();
+    std::fs::write(data_dir.join("daemon.url"), "http://127.0.0.1:1").unwrap();
+    let credentials = dir.path().join("credentials.json");
+    std::fs::write(&credentials, r#"{"version":2,"credentials":{}}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let output = cmd_with_dir(&dir)
+        .env_remove("LOCALDB_DAEMON_URL")
+        .args(["logout"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unsupported cache is exit 2"
+    );
+    assert!(
+        data_dir.join("daemon.sock").exists() && data_dir.join("daemon.url").exists(),
+        "discovery must not run before the cache is refused"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // user list/remove/set-role, key list/revoke, store grant/revoke
 // (direct-DB, daemon-absent mode).
