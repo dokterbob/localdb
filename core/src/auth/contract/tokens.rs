@@ -263,7 +263,9 @@ pub async fn rotating_expired_and_rotated_token_fails_without_revocation<S: Auth
 /// compromised family with the identical `Result` shape in every
 /// implementation — an `Ok(false)` in one and an `Err` in the other would
 /// make `AuthService` (which treats this as `Err`) behave inconsistently
-/// across stores.
+/// across stores. The compromise refusal comes first: a token that also
+/// names an unregistered client is refused as `Unauthorized` too, never
+/// as the client foreign key's internal error.
 pub async fn insert_after_family_compromised_refused_identically<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store.clone());
     // A real, persisted user so a refusal here is attributable to the
@@ -298,6 +300,26 @@ pub async fn insert_after_family_compromised_refused_identically<S: AuthStore>(s
             .is_none(),
         "a refused insert must not have persisted anything"
     );
+
+    let unknown_client = mint_secret();
+    let err = store
+        .insert_token(&AuthTokenRow {
+            id: new_ulid(),
+            kind: TokenKind::Access,
+            secret_hash: unknown_client.hash.clone(),
+            family_id: row.minted_by_family.clone(),
+            minted_by_family: None,
+            client_id: Some("tokens-never-registered-client".to_string()),
+            ..row.clone()
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Unauthorized { .. }));
+    assert!(store
+        .find_token_by_hash(&unknown_client.hash)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// A key minted on behalf of a session (`issue_api_key_minted_by`) is part

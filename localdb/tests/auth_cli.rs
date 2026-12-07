@@ -60,7 +60,8 @@ fn user_add_then_key_create_prints_show_once_ldb_secret() {
     );
     assert!(
         stdout.to_lowercase().contains("store this now"),
-        "key create must carry the store-this-now warning; got: {stdout}"
+        "key create must carry the store-this-now warning (stdout len {})",
+        stdout.len()
     );
 }
 

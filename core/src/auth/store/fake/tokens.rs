@@ -106,14 +106,17 @@ pub(super) fn insert_token(
 /// Every check the real store's token insert makes, shared by each fake
 /// path that persists a credential (`insert_token`, open-invite
 /// redemption, access-request collection) and run before that path
-/// mutates anything: the client foreign key, and the refusal of a token
-/// whose own family or `minted_by_family` is compromised.
+/// mutates anything: the refusal of a token whose own family or
+/// `minted_by_family` is compromised, then the client foreign key. That
+/// order is the real store's: its conditional insert selects no row for a
+/// compromised family, so the foreign key is never checked and the refusal
+/// is `Unauthorized` whatever client the token names.
 pub(super) fn check_token_insert(
     inner: &FakeAuthStoreInner,
     token: &AuthTokenRow,
 ) -> Result<(), Error> {
-    check_client_exists(inner, token)?;
-    check_not_compromised(inner, token)
+    check_not_compromised(inner, token)?;
+    check_client_exists(inner, token)
 }
 
 pub(super) fn find_token_by_hash(

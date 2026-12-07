@@ -173,9 +173,14 @@ async fn consent_url_uses_configured_public_url_over_host_header() {
     assert_eq!(resp.status(), StatusCode::CREATED);
     let created = json_body(resp.into_body()).await;
     let consent_url = created["consent_url"].as_str().unwrap();
+    // The URL's query carries the invite token: report only its origin
+    // and path.
+    let parsed = url::Url::parse(consent_url).expect("consent_url is a URL");
     assert!(
         consent_url.starts_with("https://db.example.com/join?invite="),
-        "expected the configured public_url as the base, got: {consent_url}"
+        "expected the configured public_url as the base, got origin {} path {}",
+        parsed.origin().ascii_serialization(),
+        parsed.path()
     );
 }
 
@@ -197,9 +202,14 @@ async fn consent_url_falls_back_to_sanitized_host_header_without_public_url() {
     assert_eq!(resp.status(), StatusCode::CREATED);
     let created = json_body(resp.into_body()).await;
     let consent_url = created["consent_url"].as_str().unwrap();
+    // The URL's query carries the invite token: report only its origin
+    // and path.
+    let parsed = url::Url::parse(consent_url).expect("consent_url is a URL");
     assert!(
         consent_url.starts_with("http://192.168.1.50:8080/join?invite="),
-        "expected the sanitized Host header as the base, got: {consent_url}"
+        "expected the sanitized Host header as the base, got origin {} path {}",
+        parsed.origin().ascii_serialization(),
+        parsed.path()
     );
 }
 
@@ -744,7 +754,7 @@ async fn consent_page_closed_invite_shows_request_submitted_page() {
         .expect("data-poll-url attribute must be present");
     assert!(
         poll_url.ends_with("/poll") && !poll_url.contains('?'),
-        "data-poll-url must carry no secret: {poll_url}"
+        "data-poll-url must end in /poll and carry no query string"
     );
 
     // No user was created and no OAuth code issued.

@@ -139,7 +139,7 @@ async fn post_join_closed_mode_returns_a_waiting_page() {
         .expect("data-poll-url attribute must be present");
     assert!(
         poll_url.ends_with("/poll") && !poll_url.contains('?'),
-        "data-poll-url must carry no secret: {poll_url}"
+        "data-poll-url must end in /poll and carry no query string"
     );
 }
 
