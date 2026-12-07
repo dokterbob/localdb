@@ -167,6 +167,38 @@ fn login_rejects_a_setup_code_flag_with_a_usage_error() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
 }
 
+/// `--invite -` from a pipe takes the first line as the token, with no
+/// prompt, and goes on to redeem it: nothing listens on the `--url` port,
+/// so it ends as daemon-unreachable (exit 5), not as a usage error.
+#[test]
+fn login_invite_from_a_pipe_reads_the_first_line_without_a_prompt() {
+    let dir = TempDir::new().unwrap();
+    let output = cmd_with_dir(&dir)
+        .args(["login", "--url", "http://127.0.0.1:1", "--invite", "-"])
+        .write_stdin("ldb_invite-piped-token\nignored\n")
+        .timeout(Duration::from_secs(10))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5));
+    assert!(!stderr.contains("Invite token:"), "a pipe gets no prompt");
+}
+
+/// `--invite -` with nothing on stdin is a usage error (exit 2).
+#[test]
+fn login_invite_from_an_empty_pipe_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    for input in ["", "\n"] {
+        let output = cmd_with_dir(&dir)
+            .args(["login", "--url", "http://127.0.0.1:1", "--invite", "-"])
+            .write_stdin(input)
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{input:?}: {output:?}");
+    }
+}
+
 /// `--url` is omitted here specifically so `resolve_login_base_url` takes
 /// its daemon-probing path: against a fresh, empty data dir with no daemon
 /// running, that path fails with `Error::DaemonUnreachable` (exit 5). A

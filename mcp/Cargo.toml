@@ -46,8 +46,8 @@ reqwest = { version = "0.13", default-features = false }
 # `StreamableHttpClient::get_stream` (`BoxStream<'static, Result<Sse,
 # SseError>>`) in its own signature. rmcp re-exports `SseError` but not
 # `Sse` or `BoxStream`, so both `sse-stream` and `futures` need to be direct
-# dependencies here too, pinned to the versions rmcp's own `client-side-sse`
-# feature already resolves.
+# dependencies here too, at the major versions rmcp's `client-side-sse`
+# feature uses, or the types differ from the ones rmcp names.
 sse-stream = "0.2"
 futures = { workspace = true }
 

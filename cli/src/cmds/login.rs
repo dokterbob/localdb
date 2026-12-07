@@ -32,7 +32,6 @@ use crate::{
 
 mod callback;
 mod flow;
-mod no_echo;
 
 use flow::perform_login;
 
@@ -123,18 +122,36 @@ pub(crate) async fn run_login_async(
 const INVITE_FROM_STDIN: &str = "-";
 
 /// Read the `--invite -` token. Whether it is echoed is decided by stdin
-/// alone: when stdin is a terminal the token is read from it without echo,
-/// so it never lands on screen or in the scrollback — wherever stderr goes,
-/// even `2>login.log`. The prompt goes to stderr. From a pipe it is the
-/// first line, with no prompt.
+/// alone: when stdin is a terminal, the token is typed or pasted at a hidden
+/// prompt on that terminal, so it never lands on screen or in the
+/// scrollback, wherever stderr goes. From a pipe it is the first line, with
+/// no prompt.
 fn read_invite_token_from_stdin() -> Result<String, Error> {
     use std::io::IsTerminal as _;
     if std::io::stdin().is_terminal() {
-        eprint!("Invite token: ");
-        let line = no_echo::read_stdin_line_without_echo().map_err(read_error)?;
-        return invite_token_from_line(&line);
+        return read_invite_token_from_terminal(rpassword::ConfigBuilder::new().build());
     }
     read_invite_token(std::io::stdin().lock())
+}
+
+/// Prompt for the invite token and read it with echo off. `config` names
+/// the terminal; the default is the process's controlling terminal
+/// (`/dev/tty`, or the console on Windows). Ending the input with no token
+/// (Enter or end-of-file) is a usage error, as from a pipe. A terminal that
+/// cannot be put into no-echo mode — a pseudo-terminal that is not a real
+/// console, such as mintty's — is a usage error naming the pipe form, never
+/// a fallback to a read that would show the token.
+fn read_invite_token_from_terminal(config: rpassword::Config) -> Result<String, Error> {
+    match rpassword::prompt_password_with_config("Invite token: ", config) {
+        Ok(line) => invite_token_from_line(&line),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => invite_token_from_line(""),
+        Err(e) => Err(Error::InvalidRequest {
+            message: format!(
+                "cannot read the invite token from the terminal without echoing it ({e}); \
+                 pipe it in instead: `... | localdb login --invite -`"
+            ),
+        }),
+    }
 }
 
 fn read_error(e: std::io::Error) -> Error {

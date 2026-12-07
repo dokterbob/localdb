@@ -44,20 +44,15 @@ percent-encoding = { workspace = true }
 # /v1/jobs/{id}/events` SSE line parser in `job_attach.rs` needs `StreamExt`
 # to poll it.
 futures = { workspace = true }
+# `login --invite -` reads the token from the terminal with echo off.
+rpassword = "7"
 
 [target.'cfg(unix)'.dependencies]
 # `tcgetpgrp`/`getpgrp`/`pthread_sigmask`: `localdb login` reads pastes from
 # the terminal only while it is the terminal's foreground job, with SIGTTIN
 # blocked on the reading thread, so a backgrounded login never stops on
-# SIGTTIN. `tcgetattr`/`tcsetattr`: `login --invite -` turns terminal echo
-# off while reading the token.
+# SIGTTIN.
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-# `login --invite -` turns console echo off while reading the token
-# (`cmds::login::no_echo`). Already compiled with exactly these features as
-# `console`'s own Windows dependency (via `indicatif`).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # On macOS, auto-enable CoreML so any localdb build (release tarball or cargo install)
@@ -78,5 +73,4 @@ tokio = { workspace = true, features = ["test-util"] }
 # it — this only newly depends on it directly for test code.
 axum = { workspace = true }
 # Formats the HTTP-date `Retry-After` values the login retry tests send.
-# Already resolved through `fetch`'s own dependency on it.
 httpdate = { workspace = true }

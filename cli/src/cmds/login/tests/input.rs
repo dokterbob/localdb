@@ -63,6 +63,154 @@ fn an_empty_stdin_is_a_usage_error() {
     }
 }
 
+/// A pseudo-terminal pair for the hidden-prompt tests: the controller end
+/// (what a terminal emulator holds) and the terminal end's device path,
+/// which the prompt opens as its terminal. Both fds close on drop.
+#[cfg(unix)]
+struct Pty {
+    controller: std::fs::File,
+    terminal: std::fs::File,
+    path: String,
+}
+
+#[cfg(unix)]
+impl Pty {
+    fn open() -> Self {
+        use std::os::fd::FromRawFd as _;
+        let (mut controller, mut terminal) = (-1, -1);
+        // SAFETY: valid out-pointers; null name/termios/winsize are allowed.
+        let opened = unsafe {
+            libc::openpty(
+                &mut controller,
+                &mut terminal,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0, "openpty failed");
+        let mut name = [0 as libc::c_char; 256];
+        // SAFETY: `terminal` is an open pty fd and `name` a writable buffer
+        // of the length passed.
+        let named = unsafe { libc::ttyname_r(terminal, name.as_mut_ptr(), name.len()) };
+        assert_eq!(named, 0, "ttyname_r failed");
+        // SAFETY: `ttyname_r` succeeded, so `name` holds a NUL-terminated
+        // string.
+        let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+            .to_str()
+            .expect("a pty path is UTF-8")
+            .to_string();
+        // SAFETY: both fds came from `openpty` and are owned only here.
+        let (controller, terminal) = unsafe {
+            (
+                std::fs::File::from_raw_fd(controller),
+                std::fs::File::from_raw_fd(terminal),
+            )
+        };
+        Self {
+            controller,
+            terminal,
+            path,
+        }
+    }
+
+    fn echoes(&self) -> bool {
+        use std::os::fd::AsRawFd as _;
+        let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: valid out-pointer; checked for success before use.
+        let got = unsafe { libc::tcgetattr(self.terminal.as_raw_fd(), termios.as_mut_ptr()) };
+        assert_eq!(got, 0, "tcgetattr failed");
+        // SAFETY: `tcgetattr` succeeded.
+        unsafe { termios.assume_init() }.c_lflag & libc::ECHO != 0
+    }
+
+    /// Run the hidden prompt against this terminal, type `typed` once echo
+    /// is off, and return its result with everything the terminal showed.
+    fn prompt_and_type(&mut self, typed: &[u8]) -> (Result<String, Error>, String) {
+        use std::io::{Read as _, Write as _};
+        let path = self.path.clone();
+        let reader = std::thread::spawn(move || {
+            read_invite_token_from_terminal(
+                rpassword::ConfigBuilder::new()
+                    .input_file_path(path.clone())
+                    .output_file_path(path)
+                    .build(),
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.echoes() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the prompt never turned echo off"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.controller.write_all(typed).unwrap();
+        let result = reader.join().expect("the prompt thread must not panic");
+        let mut shown = vec![0u8; 4096];
+        let n = self.controller.read(&mut shown).unwrap();
+        shown.truncate(n);
+        (result, String::from_utf8_lossy(&shown).into_owned())
+    }
+}
+
+/// On a terminal the token is typed at a prompt that never shows it, and
+/// the terminal's echo setting is back afterwards.
+#[cfg(unix)]
+#[test]
+fn a_terminal_token_is_read_at_a_hidden_prompt() {
+    const TYPED: &str = "ldb_invite-typed-token";
+    let mut pty = Pty::open();
+    assert!(pty.echoes(), "a fresh pty echoes");
+
+    let (result, shown) = pty.prompt_and_type(format!("{TYPED}\n").as_bytes());
+
+    // `let ... else`, not `expect`/`assert_eq!`: neither the token nor what
+    // the terminal showed is printed on failure.
+    let Ok(token) = result else {
+        panic!("a typed token must be read");
+    };
+    assert!(token == TYPED, "the typed line is the token");
+    assert!(shown.contains("Invite token: "), "the prompt is shown");
+    assert!(!shown.contains(TYPED), "the token must not be echoed");
+    assert!(pty.echoes(), "echo must be restored after the prompt");
+}
+
+/// Enter at the hidden prompt with nothing typed is the same usage error
+/// as an empty pipe.
+#[cfg(unix)]
+#[test]
+fn an_empty_line_at_the_hidden_prompt_is_a_usage_error() {
+    let mut pty = Pty::open();
+    let (result, _) = pty.prompt_and_type(b"\n");
+    let Err(error) = result else {
+        panic!("an empty token must be refused");
+    };
+    assert_eq!(error.exit_code(), 2);
+    assert!(pty.echoes(), "echo must be restored after the prompt");
+}
+
+/// A terminal that cannot be opened is a usage error that names the pipe
+/// form, not a fallback to an echoing read.
+#[test]
+fn an_unusable_terminal_is_a_usage_error_naming_the_pipe_form() {
+    let missing = tempfile::tempdir().unwrap().path().join("no-such-terminal");
+    let missing = missing.to_str().unwrap().to_string();
+    let Err(error) = read_invite_token_from_terminal(
+        rpassword::ConfigBuilder::new()
+            .input_file_path(missing)
+            .output_discard()
+            .build(),
+    ) else {
+        panic!("a missing terminal must be refused");
+    };
+    assert_eq!(error.exit_code(), 2);
+    assert!(
+        error.to_string().contains("| localdb login --invite -"),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_token_error_is_described_locally_not_by_the_server() {
     assert!(flow::token_error_message(Some("invalid_grant")).contains("expired"));
