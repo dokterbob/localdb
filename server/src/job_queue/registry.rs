@@ -1,6 +1,14 @@
 //! The job registry and its bounded terminal-job retention: the shared
 //! job_id → job map every `JobQueue` path reads and writes, and the
 //! eviction that keeps its terminal history under a cap.
+//!
+//! An entry carries, beside the job clients see, the id of the store row
+//! the job was submitted for. `IndexJob.store_id` carries the store's
+//! name, which a store deleted and re-created under that name shares;
+//! anything that scopes jobs to the stores a caller may see — a member's
+//! job count on `GET /v1/status` — matches on the row id instead. Holding
+//! both in one entry, under one lock, means the id is set when the job
+//! becomes visible and leaves with it when it is evicted.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,8 +16,27 @@ use std::sync::Arc;
 use localdb_core::{IndexJob, IndexJobState};
 use tokio::sync::RwLock;
 
-/// Shared job registry: job_id → IndexJob.
-pub(super) type JobRegistry = Arc<RwLock<HashMap<String, IndexJob>>>;
+/// One registry entry: the job, and the id of the store row it was
+/// submitted for — `None` for a job submitted without one
+/// (`JobQueue::submit`), which no store-scoped view counts.
+#[derive(Debug, Clone)]
+pub(super) struct RegisteredJob {
+    pub(super) job: IndexJob,
+    pub(super) store_row_id: Option<String>,
+}
+
+#[cfg(test)]
+impl From<IndexJob> for RegisteredJob {
+    fn from(job: IndexJob) -> Self {
+        Self {
+            job,
+            store_row_id: None,
+        }
+    }
+}
+
+/// Shared job registry: job_id → [`RegisteredJob`].
+pub(super) type JobRegistry = Arc<RwLock<HashMap<String, RegisteredJob>>>;
 
 /// Maximum number of terminal (`Done`/`Failed`) jobs retained in the
 /// registry. Pending/Running
@@ -107,13 +134,14 @@ pub(super) fn terminal_eviction_cutoff() -> String {
 /// instead of needing `MAX_TERMINAL_JOBS` (200) real entries or a real
 /// minute-long wait to observe the behavior.
 pub(super) fn evict_oldest_terminal_jobs_over_cap(
-    registry: &mut HashMap<String, IndexJob>,
+    registry: &mut HashMap<String, RegisteredJob>,
     cap: usize,
     protect_id: &str,
     cutoff: &str,
 ) {
     let terminal_count = registry
         .values()
+        .map(|entry| &entry.job)
         .filter(|j| matches!(j.state, IndexJobState::Done | IndexJobState::Failed))
         .count();
     if terminal_count <= cap {
@@ -122,6 +150,7 @@ pub(super) fn evict_oldest_terminal_jobs_over_cap(
 
     let mut candidates: Vec<(String, String)> = registry
         .values()
+        .map(|entry| &entry.job)
         .filter(|j| matches!(j.state, IndexJobState::Done | IndexJobState::Failed))
         .filter(|j| j.id != protect_id)
         .filter(|j| j.completed_at.as_deref().unwrap_or_default() < cutoff)

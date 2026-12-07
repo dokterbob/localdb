@@ -30,6 +30,10 @@ use crate::state::AppState;
 pub struct UrlRefreshRecord {
     /// Source ID.
     pub source_id: String,
+    /// Id of the store row owning this source, known when the source is
+    /// registered: every refresh job is submitted for it, so it counts
+    /// toward that store and no other.
+    pub store_row_id: String,
     /// Store name owning this source.
     pub store_name: String,
     /// The URL to fetch.
@@ -138,12 +142,14 @@ impl UrlRefreshScheduler {
     pub async fn register(
         &self,
         source_id: String,
+        store_row_id: String,
         store_name: String,
         url: String,
         interval_secs: Option<u64>,
     ) {
         let record = UrlRefreshRecord {
             source_id: source_id.clone(),
+            store_row_id,
             store_name,
             url,
             interval: interval_secs.map(Duration::from_secs),
@@ -171,32 +177,16 @@ impl UrlRefreshScheduler {
             );
 
             let state = self.state.read().await.clone();
-            let store_row_id = match &state {
-                Some(state) => state
-                    .backend()
-                    .get_store_by_name(&record.store_name)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|row| row.id),
-                None => None,
-            };
             let store_name = record.store_name.clone();
             let source_id = record.source_id.clone();
             let scope = IndexJobScope::Source {
                 source_id: record.source_id.clone(),
             };
             let task = move |progress| run_refresh_job(state, store_name, source_id, progress);
-            // A store that no longer resolves submits the job unrecorded;
-            // it fails on that same lookup when it runs.
-            let submit_result = match &store_row_id {
-                Some(row_id) => {
-                    self.queue
-                        .submit_for_store(row_id, &record.store_name, scope, task)
-                        .await
-                }
-                None => self.queue.submit(&record.store_name, scope, task).await,
-            };
+            let submit_result = self
+                .queue
+                .submit_for_store(&record.store_row_id, &record.store_name, scope, task)
+                .await;
 
             match submit_result {
                 Ok(job) => {

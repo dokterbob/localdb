@@ -42,6 +42,7 @@ async fn register_and_count() {
     scheduler
         .register(
             "src-1".to_string(),
+            "store-row".to_string(),
             "store-A".to_string(),
             "https://example.com/feed".to_string(),
             Some(3600),
@@ -57,6 +58,7 @@ async fn unregister_removes_source() {
     scheduler
         .register(
             "src-1".to_string(),
+            "store-row".to_string(),
             "store-A".to_string(),
             "https://example.com/feed".to_string(),
             Some(3600),
@@ -76,6 +78,7 @@ async fn tick_submits_job_for_due_sources() {
     scheduler
         .register(
             "src-refresh".to_string(),
+            "store-row".to_string(),
             "my-store".to_string(),
             "https://example.com/docs".to_string(),
             Some(0), // 0-second interval → always due
@@ -106,6 +109,32 @@ async fn tick_submits_job_for_due_sources() {
     );
 }
 
+/// Every refresh is submitted for the store row its source was registered
+/// under — no store lookup at tick time, so no refresh job ever goes out
+/// without the row id that counts it toward its store.
+#[tokio::test]
+async fn tick_submits_the_refresh_for_the_registered_store_row() {
+    let queue = JobQueue::new();
+    let scheduler = UrlRefreshScheduler::new(queue.clone());
+    scheduler
+        .register(
+            "src-row".to_string(),
+            "row-of-my-store".to_string(),
+            "my-store".to_string(),
+            "https://example.com/docs".to_string(),
+            Some(0),
+        )
+        .await;
+
+    scheduler.tick().await;
+
+    let jobs = queue.list_jobs_with_store_ids().await;
+    assert_eq!(jobs.len(), 1, "tick() submits one job for the due source");
+    let (job, row_id) = &jobs[0];
+    assert_eq!(job.store_id, "my-store");
+    assert_eq!(row_id.as_deref(), Some("row-of-my-store"));
+}
+
 #[tokio::test]
 async fn tick_does_not_submit_job_for_sources_without_interval() {
     let queue = JobQueue::new();
@@ -115,6 +144,7 @@ async fn tick_does_not_submit_job_for_sources_without_interval() {
     scheduler
         .register(
             "src-manual".to_string(),
+            "store-row".to_string(),
             "my-store".to_string(),
             "https://example.com/page".to_string(),
             None,
@@ -140,6 +170,7 @@ async fn tick_twice_only_submits_once_when_not_due_yet() {
     scheduler
         .register(
             "src-hourly".to_string(),
+            "store-row".to_string(),
             "my-store".to_string(),
             "https://example.com/data".to_string(),
             Some(3600),
@@ -175,6 +206,7 @@ async fn submitted_job_without_attached_state_fails_honestly() {
     scheduler
         .register(
             "src-complete".to_string(),
+            "store-row".to_string(),
             "store-Z".to_string(),
             "https://example.com/".to_string(),
             Some(0),
@@ -236,6 +268,7 @@ async fn last_refreshed_is_recorded_on_completion_not_on_submission() {
     scheduler
         .register(
             "src-timing".to_string(),
+            "store-row".to_string(),
             "store-T".to_string(),
             "https://example.com/".to_string(),
             Some(0),
@@ -299,6 +332,7 @@ async fn tick_skips_sources_with_an_unstamped_inflight_refresh() {
     scheduler
         .register(
             "src-window".to_string(),
+            "store-row".to_string(),
             "store-W".to_string(),
             "https://example.com/".to_string(),
             Some(0),
@@ -350,6 +384,7 @@ async fn failed_job_is_not_resubmitted_before_a_full_interval_elapses() {
     scheduler
         .register(
             "src-retry".to_string(),
+            "store-row".to_string(),
             "store-R".to_string(),
             "https://example.com/".to_string(),
             Some(3600), // 1 hour — long enough to never elapse in-test.
@@ -413,6 +448,7 @@ async fn cancelled_refresh_job_is_not_resubmitted_on_the_immediately_following_t
     scheduler
         .register(
             "src-cancel".to_string(),
+            "store-row".to_string(),
             "store-C".to_string(),
             "https://example.com/".to_string(),
             Some(3600), // 1 hour — long enough that only the cancel-stamp, not a real elapsed interval, could suppress resubmission.
@@ -542,6 +578,7 @@ async fn tick_with_attached_state_runs_real_ingestion_and_produces_nonzero_stats
     scheduler
         .register(
             source.id.clone(),
+            "store-row".to_string(),
             "notes".to_string(),
             "https://example.com".to_string(),
             Some(0),
@@ -622,6 +659,7 @@ async fn tick_with_unresolvable_source_never_builds_embedder() {
     scheduler
         .register(
             "missing-source".to_string(),
+            "store-row".to_string(),
             "notes".to_string(),
             "https://example.com".to_string(),
             Some(0),

@@ -2,14 +2,9 @@
 //! name: `IndexJob.store_id` carries the name clients display, and a store
 //! deleted and re-created under the same name shares it. Anything that
 //! scopes jobs to stores a caller may see — a member's job count on
-//! `GET /v1/status` — matches on the row id recorded here.
+//! `GET /v1/status` — matches on the row id each registry entry holds.
 
 use super::*;
-
-/// Shared job_id → id of the store row a job was submitted for (see
-/// [`JobQueue::submit_for_store`]). Entries outlive their job only until
-/// the next [`JobQueue::list_jobs_with_store_ids`] prunes them.
-pub(super) type StoreRowIds = Arc<RwLock<HashMap<String, String>>>;
 
 impl JobQueue {
     /// [`Self::submit`] for a resolved store row: the job is named by
@@ -33,18 +28,10 @@ impl JobQueue {
 
     /// Every job [`Self::list_jobs`] returns, each paired with the id of the
     /// store row it was submitted for — `None` for a job submitted without
-    /// one (plain [`Self::submit`]). Drops the recorded ids of jobs the
-    /// registry no longer holds.
+    /// one (plain [`Self::submit`]). The id lives in the job's own registry
+    /// entry, so it is listed exactly as long as the job is.
     pub async fn list_jobs_with_store_ids(&self) -> Vec<(IndexJob, Option<String>)> {
-        let jobs = self.list_jobs().await;
-        let live: HashSet<&str> = jobs.iter().map(|job| job.id.as_str()).collect();
-        let mut ids = self.store_row_ids.write().await;
-        ids.retain(|job_id, _| live.contains(job_id.as_str()));
-        jobs.into_iter()
-            .map(|job| {
-                let row_id = ids.get(&job.id).cloned();
-                (job, row_id)
-            })
-            .collect()
+        self.list_registered(|entry| (entry.job.clone(), entry.store_row_id.clone()))
+            .await
     }
 }

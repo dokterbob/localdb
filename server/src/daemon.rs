@@ -189,7 +189,13 @@ fn spawn_url_scheduler(state: &AppState, url_scheduler: UrlRefreshScheduler) {
                         let interval_secs =
                             source.refresh.as_deref().and_then(parse_refresh_interval);
                         sched_for_url
-                            .register(source.id, store.name.clone(), url, interval_secs)
+                            .register(
+                                source.id,
+                                store.id.clone(),
+                                store.name.clone(),
+                                url,
+                                interval_secs,
+                            )
                             .await;
                     }
                 }

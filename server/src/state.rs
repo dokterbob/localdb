@@ -705,7 +705,13 @@ impl AppState {
             if let Some(u) = url {
                 self.inner
                     .url_scheduler
-                    .register(id.clone(), store_name.to_string(), u, interval_secs)
+                    .register(
+                        id.clone(),
+                        store_id.clone(),
+                        store_name.to_string(),
+                        u,
+                        interval_secs,
+                    )
                     .await;
             }
         }

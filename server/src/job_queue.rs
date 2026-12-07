@@ -94,7 +94,8 @@ use localdb_core::{
 };
 
 use registry::{
-    evict_oldest_terminal_jobs_over_cap, terminal_eviction_cutoff, JobRegistry, MAX_TERMINAL_JOBS,
+    evict_oldest_terminal_jobs_over_cap, terminal_eviction_cutoff, JobRegistry, RegisteredJob,
+    MAX_TERMINAL_JOBS,
 };
 
 /// Maximum number of pending jobs in the channel.
@@ -213,7 +214,6 @@ pub struct JobQueue {
     registry: JobRegistry,
     inflight: InFlightSet,
     handles: HandleRegistry,
-    store_row_ids: store_scope::StoreRowIds,
     /// Capacity of each job's progress-event broadcast channel — normally
     /// `EVENT_CHANNEL_CAPACITY`, shrinkable in tests via
     /// `new_with_event_capacity` (issue #187 review, finding 4d) so a test
@@ -282,7 +282,6 @@ impl JobQueue {
             registry,
             inflight,
             handles,
-            store_row_ids: Arc::new(RwLock::new(HashMap::new())),
             event_capacity,
             workers,
         };
@@ -347,8 +346,8 @@ impl JobQueue {
         self.submit_recording(store_id, None, scope, task).await
     }
 
-    /// [`Self::submit`], recording `store_row_id` (when known) for the job
-    /// before it becomes registry-visible.
+    /// [`Self::submit`], recording `store_row_id` (when known) in the job's
+    /// registry entry.
     async fn submit_recording<F, Fut>(
         &self,
         store_id: &str,
@@ -407,13 +406,12 @@ impl JobQueue {
         // the instant `submit` returns, even before the worker has picked
         // the job up (which is what makes cancelling a still-`Pending` job
         // possible at all).
-        if let Some(row_id) = store_row_id {
-            let mut ids = self.store_row_ids.write().await;
-            ids.insert(job_id.clone(), row_id);
-        }
         {
-            let mut reg = self.registry.write().await;
-            reg.insert(job_id.clone(), job.clone());
+            let entry = RegisteredJob {
+                job: job.clone(),
+                store_row_id,
+            };
+            self.registry.write().await.insert(job_id.clone(), entry);
         }
 
         let sink: ProgressSink = {
@@ -441,7 +439,7 @@ impl JobQueue {
             inflight.remove(store_id);
             let terminal_snapshot = {
                 let mut reg = self.registry.write().await;
-                if let Some(j) = reg.get_mut(&job_id) {
+                if let Some(j) = reg.get_mut(&job_id).map(|e| &mut e.job) {
                     fail_index_job(j, "job queue is full or closed".to_string());
                 }
                 // This is a terminal write too — every path that can move a
@@ -457,7 +455,7 @@ impl JobQueue {
                 // terminal — `protect_id` above guarantees the entry is
                 // still present here (see `process_job`'s teardown for the
                 // same pattern and why).
-                reg.get(&job_id).cloned()
+                reg.get(&job_id).map(|e| e.job.clone())
             };
             let mut handles = self.handles.write().await;
             if let Some(job) = terminal_snapshot {
@@ -468,13 +466,13 @@ impl JobQueue {
 
         // Return the current state of the job (it's Pending until the worker picks it up).
         let reg = self.registry.read().await;
-        Ok(reg.get(&job_id).cloned().unwrap_or(job))
+        Ok(reg.get(&job_id).map_or(job, |e| e.job.clone()))
     }
 
     /// Get a job by ID.
     pub async fn get_job(&self, id: &str) -> Option<IndexJob> {
         let reg = self.registry.read().await;
-        reg.get(id).cloned()
+        reg.get(id).map(|e| e.job.clone())
     }
 
     /// Request cancellation of `job_id` (issue #218; `DELETE /v1/jobs/{id}`).
@@ -539,9 +537,12 @@ impl JobQueue {
         // critical section is the point (see this method's doc comment
         // above), even though this function itself never mutates the map.
         let reg = self.registry.write().await;
-        let job = reg.get(job_id).ok_or_else(|| Error::JobNotFound {
-            id: job_id.to_string(),
-        })?;
+        let job = reg
+            .get(job_id)
+            .map(|e| &e.job)
+            .ok_or_else(|| Error::JobNotFound {
+                id: job_id.to_string(),
+            })?;
         if matches!(job.state, IndexJobState::Done | IndexJobState::Failed) {
             return Err(Error::JobAlreadyTerminal);
         }
@@ -574,9 +575,12 @@ impl JobQueue {
             }
         }
 
-        let job = reg.get(job_id).ok_or_else(|| Error::JobNotFound {
-            id: job_id.to_string(),
-        })?;
+        let job = reg
+            .get(job_id)
+            .map(|e| &e.job)
+            .ok_or_else(|| Error::JobNotFound {
+                id: job_id.to_string(),
+            })?;
         resolve_post_trigger_outcome(job)
     }
 
@@ -592,6 +596,12 @@ impl JobQueue {
     /// frequency. `protect_id` is irrelevant on a read path — no job is
     /// mid-transition — so an id no job can have is passed.
     pub async fn list_jobs(&self) -> Vec<IndexJob> {
+        self.list_registered(|entry| entry.job.clone()).await
+    }
+
+    /// `view` of every registry entry, after [`Self::list_jobs`]'s sweep —
+    /// one lock, so each view sees its entry whole.
+    async fn list_registered<T>(&self, view: impl Fn(&RegisteredJob) -> T) -> Vec<T> {
         let mut reg = self.registry.write().await;
         evict_oldest_terminal_jobs_over_cap(
             &mut reg,
@@ -599,7 +609,7 @@ impl JobQueue {
             "",
             &terminal_eviction_cutoff(),
         );
-        reg.values().cloned().collect()
+        reg.values().map(view).collect()
     }
 
     /// Subscribe to a job's live event stream (issue #83): zero or more
@@ -639,7 +649,7 @@ impl JobQueue {
     #[cfg(test)]
     pub(crate) async fn test_insert_job(&self, job: IndexJob) {
         let mut reg = self.registry.write().await;
-        reg.insert(job.id.clone(), job);
+        reg.insert(job.id.clone(), job.into());
     }
 
     #[cfg(test)]
@@ -727,7 +737,7 @@ async fn process_job(
     let (already_cancelled, mut terminal_snapshot) = {
         let mut reg = registry.write().await;
         let cancelled = cancel_token.is_cancelled();
-        if let Some(job) = reg.get_mut(&job_id) {
+        if let Some(job) = reg.get_mut(&job_id).map(|e| &mut e.job) {
             if cancelled {
                 fail_index_job_with_error(job, &Error::JobCancelled);
             } else {
@@ -749,7 +759,7 @@ async fn process_job(
                 &job_id,
                 &terminal_eviction_cutoff(),
             );
-            reg.get(&job_id).cloned()
+            reg.get(&job_id).map(|e| e.job.clone())
         } else {
             None
         };
@@ -840,7 +850,7 @@ async fn process_job(
         // Update registry
         {
             let mut reg = registry.write().await;
-            if let Some(job) = reg.get_mut(&job_id) {
+            if let Some(job) = reg.get_mut(&job_id).map(|e| &mut e.job) {
                 apply_job_outcome(job, &job_id, outcome);
             }
             // Every arm of the match above is a terminal write — evict once
@@ -855,7 +865,7 @@ async fn process_job(
                 &job_id,
                 &terminal_eviction_cutoff(),
             );
-            terminal_snapshot = reg.get(&job_id).cloned();
+            terminal_snapshot = reg.get(&job_id).map(|e| e.job.clone());
         }
     }
 
