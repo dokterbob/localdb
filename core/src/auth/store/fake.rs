@@ -1,4 +1,14 @@
 use super::*;
+
+mod access_requests;
+mod auth_codes;
+mod bootstrap;
+mod clients;
+mod grants;
+mod invites;
+mod tokens;
+mod users;
+
 #[derive(Default)]
 struct FakeAuthStoreInner {
     users: Vec<UserRow>,
@@ -189,42 +199,19 @@ fn delete_user_and_cascade(inner: &mut FakeAuthStoreInner, id: &str) -> bool {
 impl AuthStore for FakeAuthStore {
     async fn pending_bootstrap_user(&self) -> Result<Option<UserRow>, Error> {
         let inner = self.inner.read().await;
-        Ok(inner
-            .users
-            .iter()
-            .find(|u| Some(&u.id) == inner.pending_bootstrap.as_ref() && u.role == Role::Admin)
-            .cloned())
+        bootstrap::pending_bootstrap_user(&inner)
     }
+
     async fn begin_bootstrap(&self, user: &UserRow) -> Result<UserRow, Error> {
         let mut inner = self.inner.write().await;
-        if let Some(pending) = inner
-            .users
-            .iter()
-            .find(|u| Some(&u.id) == inner.pending_bootstrap.as_ref() && u.role == Role::Admin)
-        {
-            return Ok(pending.clone());
-        }
-        if inner.users.iter().any(|u| u.role == Role::Admin) {
-            return Err(Error::Unauthorized {
-                message: "setup is already complete".into(),
-            });
-        }
-        let name = crate::auth::first_unused_name(&user.name, |n| name_taken(&inner.users, n));
-        let user = UserRow {
-            name,
-            ..user.clone()
-        };
-        inner.users.push(user.clone());
-        inner.pending_bootstrap = Some(user.id.clone());
-        Ok(user)
+        bootstrap::begin_bootstrap(&mut inner, user)
     }
+
     async fn complete_bootstrap(&self, user_id: &str) -> Result<(), Error> {
         let mut inner = self.inner.write().await;
-        if inner.pending_bootstrap.as_deref() == Some(user_id) {
-            inner.pending_bootstrap = None;
-        }
-        Ok(())
+        bootstrap::complete_bootstrap(&mut inner, user_id)
     }
+
     async fn rotate_tokens(
         &self,
         old_id: &str,
@@ -232,55 +219,9 @@ impl AuthStore for FakeAuthStore {
         refresh: &AuthTokenRow,
     ) -> Result<RotateOutcome, Error> {
         let mut inner = self.inner.write().await;
-        if inner.poisoned_revokes.remove(old_id) {
-            // Simulates a concurrent caller having already rotated this
-            // token away — reuse, not mere ineligibility.
-            return Ok(RotateOutcome::AlreadyRotated);
-        }
-        let Some(found) = inner.tokens.iter().position(|t| t.id == old_id) else {
-            return Ok(RotateOutcome::Ineligible);
-        };
-        let row = &inner.tokens[found];
-        let expired = row
-            .expires_at
-            .as_deref()
-            .is_some_and(crate::auth::is_expired);
-        if row.kind != TokenKind::Refresh || expired {
-            return Ok(RotateOutcome::Ineligible);
-        }
-        if row.revoked_at.is_some() {
-            let superseded = inner
-                .tokens
-                .iter()
-                .any(|t| t.rotated_from.as_deref() == Some(old_id));
-            return Ok(if superseded {
-                RotateOutcome::AlreadyRotated
-            } else {
-                RotateOutcome::Ineligible
-            });
-        }
-        if inner.poison_next_insert_token {
-            inner.poison_next_insert_token = false;
-            return Err(Error::Internal {
-                message: "simulated token insert failure".into(),
-                correlation_id: "fake_rotate_tokens".into(),
-            });
-        }
-        // Mirrors the real store's conditional insert: a rotation whose new
-        // rows inherit a `minted_by_family` that was compromised in the
-        // meantime must not mint anything, even though the old refresh row
-        // above is eligible to revoke.
-        if let Some(parent) = &refresh.minted_by_family {
-            if inner.compromised_families.contains(parent) {
-                return Err(Error::Unauthorized {
-                    message: "session revoked".to_string(),
-                });
-            }
-        }
-        inner.tokens[found].revoked_at = Some(crate::auth::rfc3339_from_now(0));
-        inner.tokens.extend([refresh.clone(), access.clone()]);
-        Ok(RotateOutcome::Rotated)
+        tokens::rotate_tokens(&mut inner, old_id, access, refresh)
     }
+
     async fn approve_access_request(
         &self,
         id: &str,
@@ -288,344 +229,127 @@ impl AuthStore for FakeAuthStore {
         grants: &[StoreGrantRow],
     ) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        if inner.poisoned_decides.remove(id) {
-            return Ok(false);
-        }
-        let Some(index) = inner
-            .access_requests
-            .iter()
-            .position(|r| r.id == id && r.state == AccessRequestState::Pending)
-        else {
-            return Ok(false);
-        };
-        if name_taken(&inner.users, &user.name) {
-            return Err(Error::InvalidRequest {
-                message: format!("user '{}' already exists", user.name),
-            });
-        }
-        inner.users.push(user.clone());
-        inner.grants.extend_from_slice(grants);
-        let request = &mut inner.access_requests[index];
-        request.state = AccessRequestState::Approved;
-        request.resulting_user_id = Some(user.id.clone());
-        request.decided_at = Some(user.created_at.clone());
-        Ok(true)
+        access_requests::approve_access_request(&mut inner, id, user, grants)
     }
 
     async fn create_user(&self, user: &UserRow) -> Result<(), Error> {
         let mut inner = self.inner.write().await;
-        if name_taken(&inner.users, &user.name) {
-            return Err(Error::InvalidRequest {
-                message: format!("user '{}' already exists", user.name),
-            });
-        }
-        inner.users.push(user.clone());
-        Ok(())
+        users::create_user(&mut inner, user)
     }
 
     async fn get_user(&self, id: &str) -> Result<Option<UserRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .users
-            .iter()
-            .find(|u| u.id == id)
-            .cloned())
+        let inner = self.inner.read().await;
+        users::get_user(&inner, id)
     }
 
     async fn get_user_by_name(&self, name: &str) -> Result<Option<UserRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .users
-            .iter()
-            .find(|u| u.name == name)
-            .cloned())
+        let inner = self.inner.read().await;
+        users::get_user_by_name(&inner, name)
     }
 
     async fn list_users(&self) -> Result<Vec<UserRow>, Error> {
-        Ok(self.inner.read().await.users.clone())
+        let inner = self.inner.read().await;
+        users::list_users(&inner)
     }
 
     async fn update_user_role(&self, id: &str, role: Role) -> Result<(), Error> {
         let mut inner = self.inner.write().await;
-        match inner.users.iter_mut().find(|u| u.id == id) {
-            Some(u) => {
-                u.role = role;
-                Ok(())
-            }
-            None => Err(Error::InvalidRequest {
-                message: format!("user '{id}' not found"),
-            }),
-        }
+        users::update_user_role(&mut inner, id, role)
     }
 
     async fn delete_user(&self, id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        let deleted = delete_user_and_cascade(&mut inner, id);
-        Ok(deleted)
+        users::delete_user(&mut inner, id)
     }
 
     async fn count_users(&self) -> Result<u64, Error> {
-        Ok(self.inner.read().await.users.len() as u64)
+        let inner = self.inner.read().await;
+        users::count_users(&inner)
     }
 
     async fn admin_exists(&self) -> Result<bool, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .users
-            .iter()
-            .any(|u| u.role == Role::Admin))
+        let inner = self.inner.read().await;
+        users::admin_exists(&inner)
     }
 
     async fn try_delete_user_unless_last_admin(&self, id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        let target_is_admin = inner
-            .users
-            .iter()
-            .any(|u| u.id == id && u.role == Role::Admin);
-        if target_is_admin {
-            let admin_count = inner.users.iter().filter(|u| u.role == Role::Admin).count();
-            if admin_count <= 1 {
-                // Would drop admins to zero — refuse, matching the atomic
-                // libsql guard `DELETE ... WHERE role <> 'admin' OR (admin
-                // count) > 1`.
-                return Ok(false);
-            }
-        }
-        Ok(delete_user_and_cascade(&mut inner, id))
+        users::try_delete_user_unless_last_admin(&mut inner, id)
     }
 
     async fn try_demote_user_unless_last_admin(&self, id: &str) -> Result<DemoteOutcome, Error> {
         let mut inner = self.inner.write().await;
-        let admin_count = inner.users.iter().filter(|u| u.role == Role::Admin).count();
-        match inner.users.iter_mut().find(|u| u.id == id) {
-            None => Ok(DemoteOutcome::NotFound),
-            Some(u) if u.role == Role::Member => Ok(DemoteOutcome::Done),
-            Some(u) if admin_count > 1 => {
-                u.role = Role::Member;
-                Ok(DemoteOutcome::Done)
-            }
-            Some(_) => Ok(DemoteOutcome::LastAdmin),
-        }
+        users::try_demote_user_unless_last_admin(&mut inner, id)
     }
 
     async fn insert_token(&self, token: &AuthTokenRow) -> Result<(), Error> {
         let mut inner = self.inner.write().await;
-        if inner.poison_next_insert_token {
-            inner.poison_next_insert_token = false;
-            return Err(Error::Internal {
-                message: "poisoned insert_token: simulated store failure".to_string(),
-                correlation_id: "fake_auth_store_poison_insert_token".to_string(),
-            });
-        }
-        if let Some(parent) = &token.minted_by_family {
-            if inner.compromised_families.contains(parent) {
-                return Err(Error::Unauthorized {
-                    message: "session revoked".to_string(),
-                });
-            }
-        }
-        inner.tokens.push(token.clone());
-        Ok(())
+        tokens::insert_token(&mut inner, token)
     }
 
     async fn find_token_by_hash(&self, secret_hash: &str) -> Result<Option<AuthTokenRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .tokens
-            .iter()
-            .find(|t| t.secret_hash == secret_hash)
-            .cloned())
+        let inner = self.inner.read().await;
+        tokens::find_token_by_hash(&inner, secret_hash)
     }
 
     async fn find_token(&self, id: &str) -> Result<Option<AuthTokenRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .tokens
-            .iter()
-            .find(|t| t.id == id)
-            .cloned())
+        let inner = self.inner.read().await;
+        tokens::find_token(&inner, id)
     }
 
     async fn has_rotation_successor(&self, id: &str) -> Result<bool, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .tokens
-            .iter()
-            .any(|t| t.rotated_from.as_deref() == Some(id)))
+        let inner = self.inner.read().await;
+        tokens::has_rotation_successor(&inner, id)
     }
 
     async fn revoke_token(&self, id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        if inner.poisoned_revokes.remove(id) {
-            // See `FakeAuthStore::poison_next_revoke`.
-            return Ok(false);
-        }
-        let now = crate::ingestion::now_rfc3339();
-        match inner.tokens.iter_mut().find(|t| t.id == id) {
-            Some(t) if t.revoked_at.is_none() => {
-                t.revoked_at = Some(now);
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        tokens::revoke_token(&mut inner, id)
     }
 
     async fn revoke_token_family(&self, family_id: &str) -> Result<u64, Error> {
         let mut inner = self.inner.write().await;
-        let now = crate::ingestion::now_rfc3339();
-        let mut count = 0u64;
-        for t in inner.tokens.iter_mut() {
-            if t.family_id.as_deref() == Some(family_id) && t.revoked_at.is_none() {
-                t.revoked_at = Some(now.clone());
-                count += 1;
-            }
-        }
-        Ok(count)
+        tokens::revoke_token_family(&mut inner, family_id)
     }
 
     async fn revoke_compromised_family(&self, family_id: &str) -> Result<u64, Error> {
         let mut inner = self.inner.write().await;
-        let now = crate::ingestion::now_rfc3339();
-
-        // The transitive closure of `family_id`: itself, plus the family of
-        // every token minted by a credential already in the closure —
-        // repeated until a pass adds nothing new, mirroring the real
-        // store's recursive CTE.
-        let mut closure: std::collections::HashSet<String> = std::collections::HashSet::new();
-        closure.insert(family_id.to_string());
-        loop {
-            let mut grew = false;
-            for t in &inner.tokens {
-                if let (Some(parent), Some(family)) = (&t.minted_by_family, &t.family_id) {
-                    if closure.contains(parent) && closure.insert(family.clone()) {
-                        grew = true;
-                    }
-                }
-            }
-            if !grew {
-                break;
-            }
-        }
-
-        inner.compromised_families.extend(closure.iter().cloned());
-
-        let mut count = 0u64;
-        for t in inner.tokens.iter_mut() {
-            if t.revoked_at.is_none()
-                && (t.family_id.as_deref().is_some_and(|f| closure.contains(f))
-                    || t.minted_by_family
-                        .as_deref()
-                        .is_some_and(|f| closure.contains(f)))
-            {
-                t.revoked_at = Some(now.clone());
-                count += 1;
-            }
-        }
-        Ok(count)
+        tokens::revoke_compromised_family(&mut inner, family_id)
     }
 
     async fn mark_token_used(&self, id: &str, used_at: &str) -> Result<(), Error> {
         let mut inner = self.inner.write().await;
-        if let Some(t) = inner.tokens.iter_mut().find(|t| t.id == id) {
-            t.last_used_at = Some(used_at.to_string());
-        }
-        Ok(())
+        tokens::mark_token_used(&mut inner, id, used_at)
     }
 
     async fn list_tokens_for_user(&self, user_id: &str) -> Result<Vec<AuthTokenRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .tokens
-            .iter()
-            .filter(|t| t.user_id == user_id)
-            .cloned()
-            .collect())
+        let inner = self.inner.read().await;
+        tokens::list_tokens_for_user(&inner, user_id)
     }
 
     async fn create_auth_code(&self, code: &AuthCodeRow) -> Result<(), Error> {
         let mut inner = self.inner.write().await;
-        // Mirrors the real schema's `auth_codes.client_id` foreign key; the
-        // built-in client is never a row here (see
-        // `prune_and_create_oauth_client`'s exemption).
-        if code.client_id != crate::auth::client::LOCALDB_CLI_CLIENT_ID
-            && !inner.oauth_clients.iter().any(|c| c.id == code.client_id)
-        {
-            return Err(Error::Internal {
-                message: "FOREIGN KEY constraint failed".to_string(),
-                correlation_id: "fake_auth_store_create_auth_code".to_string(),
-            });
-        }
-        inner.auth_codes.push(code.clone());
-        Ok(())
+        auth_codes::create_auth_code(&mut inner, code)
     }
 
     async fn find_auth_code_by_hash(&self, code_hash: &str) -> Result<Option<AuthCodeRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .auth_codes
-            .iter()
-            .find(|c| c.code_hash == code_hash)
-            .cloned())
+        let inner = self.inner.read().await;
+        auth_codes::find_auth_code_by_hash(&inner, code_hash)
     }
 
     async fn consume_auth_code(&self, id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        // Read only once the write lock is held, as the libsql store reads
-        // it only once it holds the writer.
-        let now = crate::auth::rfc3339_from_now(0);
-        match inner.auth_codes.iter_mut().find(|c| c.id == id) {
-            Some(c) if c.consumed_at.is_none() && c.expires_at >= now => {
-                c.consumed_at = Some(now);
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        auth_codes::consume_auth_code(&mut inner, id)
     }
 
     async fn create_oauth_client(&self, client: &OAuthClientRow) -> Result<(), Error> {
-        self.inner.write().await.oauth_clients.push(client.clone());
-        Ok(())
+        let mut inner = self.inner.write().await;
+        clients::create_oauth_client(&mut inner, client)
     }
 
     async fn find_oauth_client(&self, id: &str) -> Result<Option<OAuthClientRow>, Error> {
         let mut inner = self.inner.write().await;
-        if inner.poison_next_find_oauth_client {
-            inner.poison_next_find_oauth_client = false;
-            return Err(Error::Internal {
-                message: "poisoned find_oauth_client: simulated store failure".to_string(),
-                correlation_id: "fake_auth_store_poison_find_oauth_client".to_string(),
-            });
-        }
-        let found = inner.oauth_clients.iter().find(|c| c.id == id).cloned();
-        if let Some((evict_id, remaining)) = &mut inner.evict_oauth_client_after_finds {
-            if evict_id == id {
-                *remaining = remaining.saturating_sub(1);
-                if *remaining == 0 {
-                    inner.evict_oauth_client_after_finds = None;
-                    inner.oauth_clients.retain(|c| c.id != id);
-                    // `auth_codes.client_id` is `ON DELETE CASCADE` in the
-                    // real schema: the client's codes go with it.
-                    inner.auth_codes.retain(|c| c.client_id != id);
-                }
-            }
-        }
-        Ok(found)
+        clients::find_oauth_client(&mut inner, id)
     }
 
     async fn prune_and_create_oauth_client(
@@ -636,137 +360,58 @@ impl AuthStore for FakeAuthStore {
         max_dynamic_clients: u64,
     ) -> Result<RegisterClientOutcome, Error> {
         let mut inner = self.inner.write().await;
-        // Held across the prune, the eviction, and the cap check/insert
-        // below, the same atomicity a real transaction gives the libsql
-        // store.
-        let used_client_ids: std::collections::HashSet<String> = inner
-            .auth_codes
-            .iter()
-            .map(|c| c.client_id.clone())
-            .collect();
-        inner.oauth_clients.retain(|c| {
-            c.id == builtin_client_id
-                || used_client_ids.contains(&c.id)
-                || c.created_at.as_str() >= unused_before
-        });
-        let dynamic_count = inner
-            .oauth_clients
-            .iter()
-            .filter(|c| c.id != builtin_client_id)
-            .count() as u64;
-        if dynamic_count >= max_dynamic_clients {
-            // Exactly how many of the oldest unused dynamic clients (ties
-            // broken by id, matching the libsql store's `ORDER BY
-            // created_at ASC, id ASC`) must go for the table to land at
-            // the cap once the insert below adds one back. If fewer
-            // unused clients exist than that, every remaining slot is held
-            // by a client with a completed authorization (or the built-in
-            // client, excluded above) — refuse instead, evicting nothing.
-            let needed = dynamic_count - (max_dynamic_clients - 1);
-            let mut unused: Vec<(&str, &str)> = inner
-                .oauth_clients
-                .iter()
-                .filter(|c| c.id != builtin_client_id && !used_client_ids.contains(&c.id))
-                .map(|c| (c.created_at.as_str(), c.id.as_str()))
-                .collect();
-            if (unused.len() as u64) < needed {
-                return Ok(RegisterClientOutcome::CapReached);
-            }
-            unused.sort_unstable();
-            let victims: std::collections::HashSet<String> = unused
-                .into_iter()
-                .take(needed as usize)
-                .map(|(_, id)| id.to_string())
-                .collect();
-            inner.oauth_clients.retain(|c| !victims.contains(&c.id));
-        }
-        inner.oauth_clients.push(client.clone());
-        Ok(RegisterClientOutcome::Created)
+        clients::prune_and_create_oauth_client(
+            &mut inner,
+            client,
+            builtin_client_id,
+            unused_before,
+            max_dynamic_clients,
+        )
     }
 
     async fn grant_store(&self, grant: &StoreGrantRow) -> Result<(), Error> {
         let mut inner = self.inner.write().await;
-        inner
-            .grants
-            .retain(|g| !(g.store_name == grant.store_name && g.user_id == grant.user_id));
-        inner.grants.push(grant.clone());
-        Ok(())
+        grants::grant_store(&mut inner, grant)
     }
 
     async fn revoke_store_grant(&self, store_name: &str, user_id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        let before = inner.grants.len();
-        inner
-            .grants
-            .retain(|g| !(g.store_name == store_name && g.user_id == user_id));
-        Ok(inner.grants.len() != before)
+        grants::revoke_store_grant(&mut inner, store_name, user_id)
     }
 
     async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .grants
-            .iter()
-            .filter(|g| g.user_id == user_id)
-            .cloned()
-            .collect())
+        let inner = self.inner.read().await;
+        grants::list_grants_for_user(&inner, user_id)
     }
 
     async fn list_grants_for_store(&self, store_name: &str) -> Result<Vec<StoreGrantRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .grants
-            .iter()
-            .filter(|g| g.store_name == store_name)
-            .cloned()
-            .collect())
+        let inner = self.inner.read().await;
+        grants::list_grants_for_store(&inner, store_name)
     }
 
     async fn create_invite(&self, invite: &InviteRow) -> Result<(), Error> {
-        self.inner.write().await.invites.push(invite.clone());
-        Ok(())
+        let mut inner = self.inner.write().await;
+        invites::create_invite(&mut inner, invite)
     }
 
     async fn find_invite_by_hash(&self, token_hash: &str) -> Result<Option<InviteRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .invites
-            .iter()
-            .find(|i| i.token_hash == token_hash)
-            .cloned())
+        let inner = self.inner.read().await;
+        invites::find_invite_by_hash(&inner, token_hash)
     }
 
     async fn find_invite(&self, id: &str) -> Result<Option<InviteRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .invites
-            .iter()
-            .find(|i| i.id == id)
-            .cloned())
+        let inner = self.inner.read().await;
+        invites::find_invite(&inner, id)
     }
 
     async fn list_invites(&self) -> Result<Vec<InviteRow>, Error> {
-        Ok(self.inner.read().await.invites.clone())
+        let inner = self.inner.read().await;
+        invites::list_invites(&inner)
     }
 
     async fn revoke_invite(&self, id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        let now = crate::ingestion::now_rfc3339();
-        match inner.invites.iter_mut().find(|i| i.id == id) {
-            Some(i) if i.revoked_at.is_none() => {
-                i.revoked_at = Some(now);
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        invites::revoke_invite(&mut inner, id)
     }
 
     async fn redeem_open_invite(
@@ -777,40 +422,7 @@ impl AuthStore for FakeAuthStore {
         credential: &AuthTokenRow,
     ) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        let Some(index) = invite_use_index_if_eligible(&inner.invites, invite_id) else {
-            return Ok(false);
-        };
-        if name_taken(&inner.users, &user.name) {
-            return Err(Error::InvalidRequest {
-                message: format!("user '{}' already exists", user.name),
-            });
-        }
-        if inner.poison_next_insert_token {
-            inner.poison_next_insert_token = false;
-            return Err(Error::Internal {
-                message: "simulated token insert failure".into(),
-                correlation_id: "fake_redeem_open_invite".into(),
-            });
-        }
-        // Mirrors the real store's conditional insert: a redemption whose
-        // credential inherits a `minted_by_family` that is already
-        // compromised must not mint anything, even though the invite use is
-        // otherwise eligible to reserve.
-        if let Some(parent) = &credential.minted_by_family {
-            if inner.compromised_families.contains(parent) {
-                return Err(Error::Unauthorized {
-                    message: "session revoked".to_string(),
-                });
-            }
-        }
-        // Every check above ran before touching any state, so a `false`/`Err`
-        // return here never leaves a partial mutation behind — the same
-        // all-or-nothing contract a real transaction gives for free.
-        inner.invites[index].uses += 1;
-        inner.users.push(user.clone());
-        inner.grants.extend_from_slice(grants);
-        inner.tokens.push(credential.clone());
-        Ok(true)
+        invites::redeem_open_invite(&mut inner, invite_id, user, grants, credential)
     }
 
     async fn redeem_open_invite_and_issue_code(
@@ -823,47 +435,15 @@ impl AuthStore for FakeAuthStore {
         auth_code: &AuthCodeRow,
     ) -> Result<RedeemAndIssueCodeOutcome, Error> {
         let mut inner = self.inner.write().await;
-        let Some(index) = invite_use_index_if_eligible(&inner.invites, invite_id) else {
-            return Ok(RedeemAndIssueCodeOutcome::NotEligible);
-        };
-        // The built-in client is never a row in `oauth_clients` to begin
-        // with — mirrors `prune_and_create_oauth_client`'s own exemption.
-        if auth_code.client_id != builtin_client_id
-            && !inner
-                .oauth_clients
-                .iter()
-                .any(|c| c.id == auth_code.client_id)
-        {
-            return Ok(RedeemAndIssueCodeOutcome::UnknownClient);
-        }
-        if name_taken(&inner.users, &user.name) {
-            return Err(Error::InvalidRequest {
-                message: format!("user '{}' already exists", user.name),
-            });
-        }
-        if inner.poison_next_insert_token {
-            inner.poison_next_insert_token = false;
-            return Err(Error::Internal {
-                message: "simulated token insert failure".into(),
-                correlation_id: "fake_redeem_open_invite_and_issue_code".into(),
-            });
-        }
-        if let Some(parent) = &credential.minted_by_family {
-            if inner.compromised_families.contains(parent) {
-                return Err(Error::Unauthorized {
-                    message: "session revoked".to_string(),
-                });
-            }
-        }
-        // Every check above ran before touching any state, so a
-        // `NotEligible`/`UnknownClient`/`Err` return here never leaves a
-        // partial mutation behind.
-        inner.invites[index].uses += 1;
-        inner.users.push(user.clone());
-        inner.grants.extend_from_slice(grants);
-        inner.tokens.push(credential.clone());
-        inner.auth_codes.push(auth_code.clone());
-        Ok(RedeemAndIssueCodeOutcome::Issued)
+        invites::redeem_open_invite_and_issue_code(
+            &mut inner,
+            invite_id,
+            user,
+            grants,
+            credential,
+            builtin_client_id,
+            auth_code,
+        )
     }
 
     async fn redeem_closed_invite(
@@ -872,53 +452,30 @@ impl AuthStore for FakeAuthStore {
         request: &AccessRequestRow,
     ) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        let Some(index) = invite_use_index_if_eligible(&inner.invites, invite_id) else {
-            return Ok(false);
-        };
-        inner.invites[index].uses += 1;
-        inner.access_requests.push(request.clone());
-        Ok(true)
+        invites::redeem_closed_invite(&mut inner, invite_id, request)
     }
 
     async fn create_access_request(&self, req: &AccessRequestRow) -> Result<(), Error> {
-        self.inner.write().await.access_requests.push(req.clone());
-        Ok(())
+        let mut inner = self.inner.write().await;
+        access_requests::create_access_request(&mut inner, req)
     }
 
     async fn find_access_request(&self, id: &str) -> Result<Option<AccessRequestRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .access_requests
-            .iter()
-            .find(|r| r.id == id)
-            .cloned())
+        let inner = self.inner.read().await;
+        access_requests::find_access_request(&inner, id)
     }
 
     async fn list_access_requests_for_invite(
         &self,
         invite_id: &str,
     ) -> Result<Vec<AccessRequestRow>, Error> {
-        Ok(self
-            .inner
-            .read()
-            .await
-            .access_requests
-            .iter()
-            .filter(|r| r.invite_id == invite_id)
-            .cloned()
-            .collect())
+        let inner = self.inner.read().await;
+        access_requests::list_access_requests_for_invite(&inner, invite_id)
     }
 
     async fn list_access_requests(&self) -> Result<Vec<AccessRequestRow>, Error> {
-        // The trait's own doc comment promises newest-created last, matching
-        // `LibsqlAuthStore`'s `ORDER BY created_at` — insertion order alone
-        // does not, since a case is free to create rows out of chronological
-        // order (direct store-level construction, not through the service).
-        let mut requests = self.inner.read().await.access_requests.clone();
-        requests.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        Ok(requests)
+        let inner = self.inner.read().await;
+        access_requests::list_access_requests(&inner)
     }
 
     async fn try_decide_access_request(
@@ -929,19 +486,13 @@ impl AuthStore for FakeAuthStore {
         decided_at: &str,
     ) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        if inner.poisoned_decides.remove(id) {
-            // See `FakeAuthStore::poison_next_decide`.
-            return Ok(false);
-        }
-        match inner.access_requests.iter_mut().find(|r| r.id == id) {
-            Some(r) if r.state == AccessRequestState::Pending => {
-                r.state = state;
-                r.resulting_user_id = resulting_user_id.map(|s| s.to_string());
-                r.decided_at = Some(decided_at.to_string());
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        access_requests::try_decide_access_request(
+            &mut inner,
+            id,
+            state,
+            resulting_user_id,
+            decided_at,
+        )
     }
 
     async fn collect_access_request(
@@ -951,54 +502,6 @@ impl AuthStore for FakeAuthStore {
         credential: &AuthTokenRow,
     ) -> Result<CollectOutcome, Error> {
         let mut inner = self.inner.write().await;
-        if inner.poisoned_collects.remove(id) {
-            // See `FakeAuthStore::poison_next_collect`. Nothing is minted
-            // for a losing racer — matching the real store's "collect and
-            // insert commit together" transaction, there is no freshly
-            // minted credential left over to clean up.
-            return Ok(CollectOutcome::NotCollectable);
-        }
-        let Some(index) = inner.access_requests.iter().position(|r| {
-            r.id == id && r.state == AccessRequestState::Approved && r.collected_at.is_none()
-        }) else {
-            return Ok(CollectOutcome::NotCollectable);
-        };
-        // Mirrors the real store: a nulled `resulting_user_id` means the
-        // approved user was deleted; a credential for anyone else is a bug.
-        match inner.access_requests[index].resulting_user_id.as_deref() {
-            None => return Ok(CollectOutcome::UserDeleted),
-            Some(user_id) if user_id != credential.user_id => {
-                return Err(Error::Internal {
-                    message: "credential is not for the approved user".into(),
-                    correlation_id: "collect_access_request_user_mismatch".into(),
-                });
-            }
-            Some(_) => {}
-        }
-        // Mirrors the real store's foreign key from the credential to its
-        // user: a user that no longer exists gets no credential, and the
-        // request stays uncollected.
-        if !inner.users.iter().any(|u| u.id == credential.user_id) {
-            return Ok(CollectOutcome::UserDeleted);
-        }
-        if inner.poison_next_insert_token {
-            inner.poison_next_insert_token = false;
-            return Err(Error::Internal {
-                message: "simulated token insert failure".into(),
-                correlation_id: "fake_collect_access_request".into(),
-            });
-        }
-        // Mirrors the real store's conditional insert: see
-        // `redeem_open_invite`'s identical check.
-        if let Some(parent) = &credential.minted_by_family {
-            if inner.compromised_families.contains(parent) {
-                return Err(Error::Unauthorized {
-                    message: "session revoked".to_string(),
-                });
-            }
-        }
-        inner.access_requests[index].collected_at = Some(collected_at.to_string());
-        inner.tokens.push(credential.clone());
-        Ok(CollectOutcome::Collected)
+        access_requests::collect_access_request(&mut inner, id, collected_at, credential)
     }
 }
