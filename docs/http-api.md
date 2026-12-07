@@ -257,13 +257,13 @@ manually-typed client ID:
    refresh without `client_id` (or with it empty) is `400 invalid_request`, and one naming any other
    client is `400 invalid_grant` — the refresh token stays valid for its own client either way.
    Presenting a refresh token that a rotation already replaced is treated as theft and revokes the
-   session, whichever `client_id` sends it. Likewise an authorization code is single-use: presenting
-   it again while it is unexpired is `400 invalid_grant` and revokes the session the first exchange
-   obtained with it, since a replayed code has leaked — whatever `client_id` the replay names. With
-   a registered `client_id`, an expired, consumed or otherwise invalid code is `400 invalid_grant`.
-   An authorization-code exchange naming an unregistered `client_id` is always `401 invalid_client`,
-   whatever the code's state: a replay of a consumed, unexpired code still revokes the session, but
-   the answer does not reveal whether the code was redeemed.
+   session, whichever `client_id` sends it. Likewise an authorization code is single-use: any replay
+   of a consumed, unexpired code revokes the session the first exchange obtained with it, since a
+   replayed code has leaked — whatever `client_id` the replay names. The answer depends only on the
+   client named: for a known client (a registered one, or the built-in `localdb-cli`) an expired,
+   consumed or otherwise invalid code is `400 invalid_grant`; for an unknown client every
+   authorization-code exchange is `401 invalid_client`, whatever the code's state, so that answer
+   never reveals whether the code was redeemed.
 
 **Base URL resolution.** `<base>` in every URL above is `server.public_url` when configured (trimmed
 of a trailing slash), or otherwise derived from the request's own `Host` header. Set
