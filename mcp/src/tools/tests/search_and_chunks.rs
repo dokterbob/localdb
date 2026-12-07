@@ -385,6 +385,31 @@ fn make_citation_with_metadata(
 }
 
 #[test]
+fn render_duplicate_occurrences_names_every_reason() {
+    use localdb_core::DuplicateReason;
+    let representative = make_citation_with_metadata("file:///a.md", vec![], None);
+    let mut variant = make_citation_with_metadata("file:///b.md", vec![], None);
+    variant.chunk_id = "c2".to_string();
+    variant.snippet = " text ".to_string();
+    let group = representative.with_duplicates([
+        (
+            variant.clone(),
+            vec![
+                DuplicateReason::NormalizedText,
+                DuplicateReason::ExactVector,
+            ],
+        ),
+        (variant, vec![DuplicateReason::ExactText]),
+    ]);
+    let text = crate::tools::render_duplicate_occurrences(&group);
+    assert!(
+        text.contains("; normalized text, identical stored vector)"),
+        "got: {text}"
+    );
+    assert!(text.contains("; exact text)"), "got: {text}");
+}
+
+#[test]
 fn render_citations_text_shows_creator_and_date() {
     let c = make_citation_with_metadata(
         "file:///a.md",

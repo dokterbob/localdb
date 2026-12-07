@@ -155,3 +155,110 @@ fn vector_identity_requires_all_fields_and_nonempty_policy() {
         2
     );
 }
+
+#[test]
+fn whitespace_and_unicode_variants_group_under_normalized_text() {
+    let base = "Café au lait is served\nwith a croissant.";
+    let variants = [
+        (
+            "extra internal spaces",
+            "Café  au   lait is served\nwith a croissant.",
+        ),
+        (
+            "newline vs space",
+            "Café au lait is served with a croissant.",
+        ),
+        ("crlf", "Café au lait is served\r\nwith a croissant."),
+        ("tabs", "Café\tau lait is served\nwith a croissant."),
+        (
+            "soft hyphen",
+            "Café au lait is ser\u{AD}ved\nwith a croissant.",
+        ),
+        ("nfd", "Cafe\u{301} au lait is served\nwith a croissant."),
+        (
+            "surrounding whitespace",
+            "  Café au lait is served\nwith a croissant.\n",
+        ),
+    ];
+    for (label, variant) in variants {
+        for mode in [SearchDedup::Text, SearchDedup::TextAndVector] {
+            let groups = group_candidates(
+                vec![entry("a", base, &[1]), entry("b", variant, &[2])],
+                mode,
+            );
+            assert_eq!(groups.len(), 1, "{label} ({mode:?})");
+            assert_eq!(
+                groups[0].duplicates[0].1,
+                vec![DuplicateReason::NormalizedText],
+                "{label} ({mode:?})"
+            );
+        }
+        let groups = group_candidates(
+            vec![entry("a", base, &[1]), entry("b", variant, &[1])],
+            SearchDedup::TextAndVector,
+        );
+        assert_eq!(
+            groups[0].duplicates[0].1,
+            vec![
+                DuplicateReason::NormalizedText,
+                DuplicateReason::ExactVector
+            ],
+            "{label}"
+        );
+        assert_eq!(
+            group_candidates(
+                vec![entry("a", base, &[1]), entry("b", variant, &[1])],
+                SearchDedup::Off
+            )
+            .len(),
+            2,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn byte_equal_text_keeps_exact_text_and_differing_words_do_not_group() {
+    let groups = group_candidates(
+        vec![entry("a", "one  two", &[1]), entry("b", "one  two", &[2])],
+        SearchDedup::Text,
+    );
+    assert_eq!(groups[0].duplicates[0].1, vec![DuplicateReason::ExactText]);
+    let groups = group_candidates(
+        vec![entry("a", "one two", &[1]), entry("b", "one three", &[2])],
+        SearchDedup::TextAndVector,
+    );
+    assert_eq!(groups.len(), 2);
+    let groups = group_candidates(
+        vec![entry("a", "onetwo", &[1]), entry("b", "one two", &[2])],
+        SearchDedup::TextAndVector,
+    );
+    assert_eq!(groups.len(), 2);
+}
+
+#[test]
+fn normalized_member_never_bridges_two_groups() {
+    let groups = group_candidates(
+        vec![
+            entry("a", "X  Y", &[1]),
+            entry("b", "X Y", &[2]),
+            entry("c", "X Y", &[3]),
+            entry("d", "Z", &[2]),
+        ],
+        SearchDedup::TextAndVector,
+    );
+    assert_eq!(groups.len(), 2);
+    assert_eq!(
+        groups[0]
+            .duplicates
+            .iter()
+            .map(|(e, reasons)| (e.chunk.id.as_str(), reasons.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("b", vec![DuplicateReason::NormalizedText]),
+            ("c", vec![DuplicateReason::NormalizedText]),
+        ]
+    );
+    assert_eq!(groups[1].representative.chunk.id, "d");
+    assert!(groups[1].duplicates.is_empty());
+}

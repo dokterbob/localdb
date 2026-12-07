@@ -138,6 +138,9 @@ pub struct Citation {
 pub enum DuplicateReason {
     /// Exactly equal stored passage text.
     ExactText,
+    /// Equal stored passage text after Unicode NFC, soft-hyphen removal and
+    /// whitespace collapsing.
+    NormalizedText,
     /// Exactly equal eligible stored vector.
     ExactVector,
 }

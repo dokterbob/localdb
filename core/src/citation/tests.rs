@@ -371,3 +371,23 @@ fn documented_compact_groups_match_shaping_and_roundtrip() {
         serde_json::json!({"citations":[],"total_candidates":0,"total_results":0,"next_cursor":null})
     );
 }
+
+#[test]
+fn normalized_text_duplicate_keeps_its_own_snippet() {
+    let representative = make_citation();
+    let mut variant = make_citation();
+    variant.chunk_id = "variant".into();
+    variant.snippet = format!("  {}\n", representative.snippet.replace(' ', "\t"));
+    let group =
+        representative.with_duplicates([(variant.clone(), vec![DuplicateReason::NormalizedText])]);
+    assert_eq!(
+        group.duplicates[0].citation.snippet.as_deref(),
+        Some(variant.snippet.as_str())
+    );
+    assert_eq!(group.duplicates[0].citation.snippet_ref, None);
+    let json = serde_json::to_value(&group).unwrap();
+    assert_eq!(
+        json["duplicates"][0]["reasons"],
+        serde_json::json!(["normalized_text"])
+    );
+}

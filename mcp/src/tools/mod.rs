@@ -326,6 +326,7 @@ pub fn render_duplicate_occurrences(citation: &Citation) -> String {
             .iter()
             .map(|reason| match reason {
                 localdb_core::DuplicateReason::ExactText => "exact text",
+                localdb_core::DuplicateReason::NormalizedText => "normalized text",
                 localdb_core::DuplicateReason::ExactVector => "identical stored vector",
             })
             .collect::<Vec<_>>()

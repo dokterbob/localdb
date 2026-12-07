@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::citation::DuplicateReason;
 use crate::store::StoredEmbeddingIdentity;
 
@@ -23,6 +25,13 @@ fn vector_key(entry: &FusedChunkEntry) -> Option<(String, StoredEmbeddingIdentit
     Some((entry.chunk.policy_version.clone(), identity.clone()))
 }
 
+/// Text key under which passages differing only in Unicode composition, soft
+/// hyphens or whitespace layout compare equal.
+fn normalize_passage(text: &str) -> String {
+    let composed: String = text.nfc().filter(|c| *c != '\u{AD}').collect();
+    composed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Only representative keys are registered: members cannot bridge two groups.
 /// Full-pool maps are required because fusion and reranking can separate copies.
 pub(super) fn group_candidates(
@@ -33,9 +42,8 @@ pub(super) fn group_candidates(
     let mut texts: HashMap<String, usize> = HashMap::new();
     let mut vectors: HashMap<(String, StoredEmbeddingIdentity), usize> = HashMap::new();
     for candidate in candidates {
-        let text_match = (mode != SearchDedup::Off)
-            .then(|| texts.get(&candidate.chunk.text).copied())
-            .flatten();
+        let text = (mode != SearchDedup::Off).then(|| normalize_passage(&candidate.chunk.text));
+        let text_match = text.as_ref().and_then(|key| texts.get(key).copied());
         let vector = (mode == SearchDedup::TextAndVector)
             .then(|| vector_key(&candidate))
             .flatten();
@@ -44,7 +52,13 @@ pub(super) fn group_candidates(
         if let Some(index) = chosen {
             let mut reasons = Vec::with_capacity(2);
             if text_match == Some(index) {
-                reasons.push(DuplicateReason::ExactText);
+                reasons.push(
+                    if candidate.chunk.text == groups[index].representative.chunk.text {
+                        DuplicateReason::ExactText
+                    } else {
+                        DuplicateReason::NormalizedText
+                    },
+                );
             }
             if vector_match == Some(index) {
                 reasons.push(DuplicateReason::ExactVector);
@@ -52,8 +66,8 @@ pub(super) fn group_candidates(
             groups[index].duplicates.push((candidate, reasons));
         } else {
             let index = groups.len();
-            if mode != SearchDedup::Off {
-                texts.insert(candidate.chunk.text.clone(), index);
+            if let Some(key) = text {
+                texts.insert(key, index);
             }
             if let Some(key) = vector {
                 vectors.insert(key, index);
