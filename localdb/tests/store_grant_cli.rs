@@ -164,9 +164,10 @@ fn store_revoke_json_reports_the_store_object_via_daemon() {
 }
 
 /// A daemon answer without the store identity — a `204` with no body, or a
-/// `200` whose body lacks `store` — cannot be reported as a `--json`
-/// success: the revoke exits 1 with an internal error naming what is
-/// missing, and is not retried.
+/// `200` whose body lacks `store` or carries an empty id, name or user
+/// name — cannot be reported as a `--json` success: the revoke exits 1
+/// with an internal error saying the grant may be gone and where to check,
+/// and is not retried.
 #[test]
 fn store_revoke_json_without_the_store_identity_is_an_internal_error() {
     for (status, body) in [
@@ -175,6 +176,18 @@ fn store_revoke_json_without_the_store_identity_is_an_internal_error() {
         (
             "200 OK",
             r#"{"store":{"id":"store-docs-id"},"user_name":"alice"}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"store":{"id":"","name":"docs"},"user_name":"alice"}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"store":{"id":"store-docs-id","name":""},"user_name":"alice"}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"store":{"id":"store-docs-id","name":"docs"},"user_name":""}"#,
         ),
     ] {
         let dir = TempDir::new().unwrap();
@@ -188,7 +201,9 @@ fn store_revoke_json_without_the_store_identity_is_an_internal_error() {
         assert_eq!(error["error"], "internal");
         assert!(error["message"]
             .as_str()
-            .is_some_and(|m| m.contains("did not return the store identity")));
+            .is_some_and(|m| m.contains("did not confirm the store identity")
+                && m.contains("may have been revoked")
+                && m.contains("GET /v1/stores/docs/grants")));
         assert_eq!(
             deletes.load(Ordering::SeqCst),
             1,

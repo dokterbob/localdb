@@ -413,7 +413,9 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
         match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
             Ok(v) => {
                 if ctx.json {
-                    print_json(&daemon_revoked_json(&v).unwrap_or_else(|e| exit_err(&e, true)));
+                    print_json(
+                        &daemon_revoked_json(&v, store).unwrap_or_else(|e| exit_err(&e, true)),
+                    );
                 } else {
                     println!("Revoked '{user}' access to store '{store}' (via daemon)");
                 }
@@ -464,22 +466,29 @@ fn revoked_json(store: serde_json::Value, user_name: &str) -> serde_json::Value 
     json!({ "status": "ok", "store": store, "user": user_name })
 }
 
-/// [`revoked_json`] for the daemon's `DELETE .../grants/{user}` response.
-/// The revoke has happened by the time the response arrives, but `--json`
-/// cannot report it without the store identity and user name the response
-/// carries: a body without them (a daemon that answers `204`, a truncated
-/// read) is an internal error, never a `"store": null` success.
-fn daemon_revoked_json(body: &serde_json::Value) -> Result<serde_json::Value, Error> {
-    let store = &body["store"];
+/// [`revoked_json`] for the daemon's `DELETE .../grants/{user}` response
+/// to revoking on `store`. The revoke has probably happened by the time the
+/// response arrives, but `--json` cannot report it without the store
+/// identity and user name the response carries: a body without them, or
+/// with any of them empty (a daemon that answers `204`, a truncated read),
+/// is an internal error, never a `"store": null` success — one that says
+/// the grant may be gone and where to check.
+fn daemon_revoked_json(body: &serde_json::Value, store: &str) -> Result<serde_json::Value, Error> {
+    fn non_empty(v: &serde_json::Value) -> Option<&str> {
+        v.as_str().filter(|s| !s.is_empty())
+    }
     let identity = (
-        store["id"].as_str(),
-        store["name"].as_str(),
-        body["user_name"].as_str(),
+        non_empty(&body["store"]["id"]),
+        non_empty(&body["store"]["name"]),
+        non_empty(&body["user_name"]),
     );
     let (Some(id), Some(name), Some(user_name)) = identity else {
         return Err(Error::Internal {
-            message: "the daemon revoked the grant but did not return the store identity"
-                .to_string(),
+            message: format!(
+                "the daemon did not confirm the store identity; the grant may have been \
+                 revoked — check with GET /v1/stores/{}/grants",
+                encode_path_segment(store)
+            ),
             correlation_id: "store_revoke_missing_identity".to_string(),
         });
     };
