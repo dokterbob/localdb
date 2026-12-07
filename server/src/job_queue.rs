@@ -261,6 +261,7 @@ pub struct JobQueue {
     registry: JobRegistry,
     inflight: InFlightSet,
     handles: HandleRegistry,
+    store_row_ids: store_scope::StoreRowIds,
     /// Capacity of each job's progress-event broadcast channel — normally
     /// `EVENT_CHANNEL_CAPACITY`, shrinkable in tests via
     /// `new_with_event_capacity` (issue #187 review, finding 4d) so a test
@@ -329,6 +330,7 @@ impl JobQueue {
             registry,
             inflight,
             handles,
+            store_row_ids: Arc::new(RwLock::new(HashMap::new())),
             event_capacity,
             workers,
         };
@@ -390,6 +392,22 @@ impl JobQueue {
         F: FnOnce(ProgressSink) -> Fut + Send + 'static,
         Fut: Future<Output = Result<IndexJobStats, Error>> + Send + 'static,
     {
+        self.submit_recording(store_id, None, scope, task).await
+    }
+
+    /// [`Self::submit`], recording `store_row_id` (when known) for the job
+    /// before it becomes registry-visible.
+    async fn submit_recording<F, Fut>(
+        &self,
+        store_id: &str,
+        store_row_id: Option<String>,
+        scope: IndexJobScope,
+        task: F,
+    ) -> Result<IndexJob, Error>
+    where
+        F: FnOnce(ProgressSink) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<IndexJobStats, Error>> + Send + 'static,
+    {
         {
             let mut inflight = self.inflight.write().await;
             if !inflight.insert(store_id.to_string()) {
@@ -437,6 +455,10 @@ impl JobQueue {
         // the instant `submit` returns, even before the worker has picked
         // the job up (which is what makes cancelling a still-`Pending` job
         // possible at all).
+        if let Some(row_id) = store_row_id {
+            let mut ids = self.store_row_ids.write().await;
+            ids.insert(job_id.clone(), row_id);
+        }
         {
             let mut reg = self.registry.write().await;
             reg.insert(job_id.clone(), job.clone());
@@ -1143,6 +1165,8 @@ fn resolve_post_trigger_outcome(job: &IndexJob) -> Result<IndexJob, Error> {
     }
     Ok(job.clone())
 }
+
+mod store_scope;
 
 impl Default for JobQueue {
     fn default() -> Self {

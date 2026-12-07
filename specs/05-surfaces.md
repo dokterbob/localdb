@@ -605,9 +605,11 @@ route) gets `403`. See §5 for the `unauthorized` (401) / `forbidden` (403) erro
 | `GET/POST /v1/invites`, `DELETE /v1/invites/{id}`, `GET /v1/invites/requests`, `POST /v1/invites/requests/{id}/approve`, `POST /v1/invites/requests/{id}/deny` (T6)                                                                                      | Bearer token **and** `role = admin`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 **Status scope:** members receive counts and store details only for their readable stores, including
-job counts restricted to those stores. The shared `database` object (path, size, table statistics)
-is omitted for members. Admin responses retain the full database diagnostics and global job count
-described above. An explicitly requested unreadable store returns `forbidden`.
+job counts restricted to those stores — matched on the store each job was submitted for, by id, so a
+job left in queue history by a deleted store never counts toward a store later created under its
+name. The shared `database` object (path, size, table statistics) is omitted for members. Admin
+responses retain the full database diagnostics and global job count described above. An explicitly
+requested unreadable store returns `forbidden`.
 
 **Guard rails (D7 lockout prevention):** deleting or demoting (`role = admin` → `member`) the _last
 remaining admin_ is rejected — `AuthService::delete_user`/`set_user_role` check this generically

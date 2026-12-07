@@ -171,18 +171,32 @@ impl UrlRefreshScheduler {
             );
 
             let state = self.state.read().await.clone();
+            let store_row_id = match &state {
+                Some(state) => state
+                    .backend()
+                    .get_store_by_name(&record.store_name)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|row| row.id),
+                None => None,
+            };
             let store_name = record.store_name.clone();
             let source_id = record.source_id.clone();
-            let submit_result = self
-                .queue
-                .submit(
-                    &record.store_name,
-                    IndexJobScope::Source {
-                        source_id: record.source_id.clone(),
-                    },
-                    move |progress| run_refresh_job(state, store_name, source_id, progress),
-                )
-                .await;
+            let scope = IndexJobScope::Source {
+                source_id: record.source_id.clone(),
+            };
+            let task = move |progress| run_refresh_job(state, store_name, source_id, progress);
+            // A store that no longer resolves submits the job unrecorded;
+            // it fails on that same lookup when it runs.
+            let submit_result = match &store_row_id {
+                Some(row_id) => {
+                    self.queue
+                        .submit_for_store(row_id, &record.store_name, scope, task)
+                        .await
+                }
+                None => self.queue.submit(&record.store_name, scope, task).await,
+            };
 
             match submit_result {
                 Ok(job) => {

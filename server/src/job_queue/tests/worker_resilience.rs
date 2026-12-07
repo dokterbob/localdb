@@ -138,6 +138,7 @@ async fn submit_fails_the_job_when_the_worker_channel_is_already_closed() {
         registry: Arc::new(RwLock::new(HashMap::new())),
         inflight: Arc::new(RwLock::new(HashSet::new())),
         handles: Arc::new(RwLock::new(HashMap::new())),
+        store_row_ids: Arc::new(RwLock::new(HashMap::new())),
         event_capacity: EVENT_CHANNEL_CAPACITY,
         workers: 1,
     };
