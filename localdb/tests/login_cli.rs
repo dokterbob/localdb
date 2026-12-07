@@ -290,7 +290,9 @@ fn write_config_with_empty_data_dir(dir: &TempDir) {
         dir.path().join("config.yaml"),
         format!(
             "version: 1\npaths:\n  data: {}\n",
-            data_dir.to_string_lossy()
+            // A JSON string is a valid YAML double-quoted scalar, so a temp path
+            // containing `: ` or `#` still parses.
+            serde_json::to_string(&data_dir).unwrap()
         ),
     )
     .unwrap();
@@ -434,18 +436,7 @@ fn login_invite_from_an_empty_pipe_is_a_usage_error() {
 #[test]
 fn login_fails_on_malformed_credentials_before_probing_for_a_daemon() {
     let dir = TempDir::new().unwrap();
-    // `paths.data` points daemon discovery at an empty directory inside the
-    // fixture, so no daemon is ever found, whatever runs on this machine.
-    let data_dir = dir.path().join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::write(
-        dir.path().join("config.yaml"),
-        format!(
-            "version: 1\npaths:\n  data: {}\n",
-            data_dir.to_string_lossy()
-        ),
-    )
-    .unwrap();
+    write_config_with_empty_data_dir(&dir);
     std::fs::write(dir.path().join("credentials.json"), "not json at all").unwrap();
 
     let assert = cmd_with_dir(&dir)
@@ -543,7 +534,9 @@ fn login_with_piped_stdin_completes_through_the_callback_alone() {
         format!(
             "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      \
              provider: fake\n      model: bge-small-en-v1.5\nserver:\n  auth: required\n  port: 0\n",
-            data_dir.to_string_lossy()
+            // A JSON string is a valid YAML double-quoted scalar, so a temp path
+            // containing `: ` or `#` still parses.
+            serde_json::to_string(&data_dir).unwrap()
         ),
     )
     .unwrap();

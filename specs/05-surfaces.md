@@ -731,25 +731,27 @@ compromise closure of that session (its access and refresh tokens, keys minted u
 descendants, exactly as refresh-token reuse does). This holds whatever `client_id`, `redirect_uri`
 or `code_verifier` the replay carries (the consumed check runs before any of them is checked against
 the code), provided the exchange is well-formed and carries all four required parameters — an
-unparsable body or a repeated parameter, or one missing or empty, is `400 invalid_request` before
-any client or code check, and sweeps nothing — and for a replay that loses the consume race to a
-concurrent exchange. The sweep marks the family compromised, and a token insert into a compromised
-family is refused like one naming it as `minted_by_family`, so a replay that lands before the first
-exchange inserts its tokens leaves no live session either. A consumed code presented after it
-expired is a stale credential: no sweep. The answer depends only on whether `client_id` names a
-known client. With a known client, an expired, consumed or otherwise invalid code is
-`400 invalid_grant` (a consumed, unexpired one also sweeps). With an unknown client, a well-formed
-authorization-code exchange carrying every required parameter is always `401 invalid_client`,
-whatever the code's state and whatever the sweep's outcome — a consumed, unexpired code is still
-swept internally, and a sweep that fails is logged without the code — so the refusal never reveals
-whether the code was redeemed. `POST /revoke` with an expired token (access, refresh or API key)
-answers `200` like any other invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh
-token cannot end the family's live session. A `/token` request body that cannot be read as form
-parameters (wrong content type, a parameter repeated) is `400` `{"error": "invalid_request"}` with a
-fixed description that never quotes the body. A parameter sent with an empty value counts as omitted
-(RFC 6749 §3.2), so an empty required parameter is `400 invalid_request` on either grant.
-Refresh-token revocation and replacement tokens commit atomically. CLI refresh and cache mutations
-use one cross-process lock per credentials file.
+unparsable body, a repeated token parameter, or a required one missing or empty, is
+`400 invalid_request` before any client or code check, and sweeps nothing; an unrecognized extension
+parameter is ignored, repeated or not — and for a replay that loses the consume race to a concurrent
+exchange. The sweep marks the family compromised, and a token insert into a compromised family is
+refused like one naming it as `minted_by_family`, so a replay that lands before the first exchange
+inserts its tokens leaves no live session either. A consumed code presented after it expired is a
+stale credential: no sweep. The answer depends only on whether `client_id` names a known client.
+With a known client, an expired, consumed or otherwise invalid code is `400 invalid_grant` (a
+consumed, unexpired one also sweeps). With an unknown client, a well-formed authorization-code
+exchange carrying every required parameter is always `401 invalid_client`, whatever the code's state
+and whatever the sweep's outcome — a consumed, unexpired code is still swept internally, and a sweep
+that fails is logged without the code — so the refusal never reveals whether the code was redeemed.
+`POST /revoke` with an expired token (access, refresh or API key) answers `200` like any other
+invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh token cannot end the family's
+live session. A `/token` request body that cannot be read as form parameters (wrong content type, a
+token parameter — `grant_type`, `code`, `redirect_uri`, `client_id`, `code_verifier`,
+`refresh_token` — repeated) is `400` `{"error": "invalid_request"}` with a fixed description that
+never quotes the body; any other parameter is ignored, even repeated (RFC 6749 §3.2). A parameter
+sent with an empty value counts as omitted (RFC 6749 §3.2), so an empty required parameter is
+`400 invalid_request` on either grant. Refresh-token revocation and replacement tokens commit
+atomically. CLI refresh and cache mutations use one cross-process lock per credentials file.
 
 **First-party login:** the `localdb login` CLI and native GUIs share one flow on the built-in
 `localdb-cli` public client. That client is recognized without an `oauth_clients` row, so no limit

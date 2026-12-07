@@ -24,7 +24,9 @@ fn write_default_config(dir: &TempDir) {
     std::fs::create_dir_all(&data_dir).unwrap();
     let config = format!(
         "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n",
-        data_dir.to_string_lossy()
+        // A JSON string is a valid YAML double-quoted scalar, so a temp path
+        // containing `: ` or `#` still parses.
+        serde_json::to_string(&data_dir).unwrap()
     );
     std::fs::write(dir.path().join("config.yaml"), &config).unwrap();
 }
