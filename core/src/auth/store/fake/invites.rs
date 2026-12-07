@@ -79,7 +79,9 @@ pub(super) fn redeem_open_invite(
     // all-or-nothing contract a real transaction gives for free.
     inner.invites[index].uses += 1;
     inner.users.push(user.clone());
-    inner.grants.extend_from_slice(grants);
+    for grant in grants {
+        super::grants::insert_grant(inner, grant);
+    }
     inner.tokens.push(credential.clone());
     Ok(true)
 }
@@ -130,7 +132,9 @@ pub(super) fn redeem_open_invite_and_issue_code(
     // partial mutation behind.
     inner.invites[index].uses += 1;
     inner.users.push(user.clone());
-    inner.grants.extend_from_slice(grants);
+    for grant in grants {
+        super::grants::insert_grant(inner, grant);
+    }
     inner.tokens.push(credential.clone());
     inner.auth_codes.push(auth_code.clone());
     Ok(RedeemAndIssueCodeOutcome::Issued)

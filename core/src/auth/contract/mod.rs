@@ -47,6 +47,7 @@ pub mod bootstrap;
 pub mod bootstrap_store;
 pub mod clients;
 pub mod compromise;
+pub mod grant_dedupe;
 pub mod grants;
 pub mod grants_store;
 mod invite_fixtures;
@@ -875,6 +876,34 @@ macro_rules! auth_store_contract_tests {
         async fn invites_closed_store_concurrent_approve_and_deny_yields_exactly_one_decision() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::invites_closed_store::concurrent_approve_and_deny_yields_exactly_one_decision(
+                store,
+            )
+            .await;
+        }
+        // -------------------------------------------------------------
+        // Grant dedupe
+        // -------------------------------------------------------------
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_redeem_open_invite_with_a_repeated_grant_leaves_one_row() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::redeem_open_invite_with_a_repeated_grant_leaves_one_row(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_redeem_open_invite_and_issue_code_with_a_repeated_grant_leaves_one_row(
+        ) {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::redeem_open_invite_and_issue_code_with_a_repeated_grant_leaves_one_row(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_approve_access_request_with_a_repeated_grant_leaves_one_row() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::approve_access_request_with_a_repeated_grant_leaves_one_row(
                 store,
             )
             .await;

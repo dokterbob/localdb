@@ -1,13 +1,21 @@
 use super::*;
 
-pub(super) fn grant_store(
-    inner: &mut FakeAuthStoreInner,
-    grant: &StoreGrantRow,
-) -> Result<(), Error> {
+/// Insert `grant`, replacing any existing row for the same (store, user)
+/// pair — the real store's primary key on that pair, whose upsert lets the
+/// newer row's `granted_by` and `created_at` win. Every path that writes a
+/// grant goes through here, so no path can leave two rows for one pair.
+pub(super) fn insert_grant(inner: &mut FakeAuthStoreInner, grant: &StoreGrantRow) {
     inner
         .grants
         .retain(|g| !(g.store_name == grant.store_name && g.user_id == grant.user_id));
     inner.grants.push(grant.clone());
+}
+
+pub(super) fn grant_store(
+    inner: &mut FakeAuthStoreInner,
+    grant: &StoreGrantRow,
+) -> Result<(), Error> {
+    insert_grant(inner, grant);
     Ok(())
 }
 

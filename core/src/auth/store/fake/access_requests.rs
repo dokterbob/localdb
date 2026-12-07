@@ -22,7 +22,9 @@ pub(super) fn approve_access_request(
         });
     }
     inner.users.push(user.clone());
-    inner.grants.extend_from_slice(grants);
+    for grant in grants {
+        super::grants::insert_grant(inner, grant);
+    }
     let request = &mut inner.access_requests[index];
     request.state = AccessRequestState::Approved;
     request.resulting_user_id = Some(user.id.clone());
