@@ -14,7 +14,6 @@
 //! source to refresh and retrying once.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -47,8 +46,20 @@ pub trait BearerSource: Send + Sync + 'static {
 /// A [`BearerSource::refresh`] the token endpoint rate-limited: the refresh
 /// credential is unspent, so the caller should report a retryable
 /// condition, not a missing login.
+///
+/// [`RefreshingHttpClient`] fails the request whose refresh this was with
+/// it (inside [`StreamableHttpError::Io`]), so whoever made that request
+/// can tell it from a rejected login by that request's own error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefreshRateLimited;
+
+impl std::fmt::Display for RefreshRateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the token endpoint rate-limited the bearer refresh")
+    }
+}
+
+impl std::error::Error for RefreshRateLimited {}
 
 /// A fixed bearer token, never refreshed — for a caller that holds its own
 /// secret outside the credentials-file refresh flow (a static
@@ -96,11 +107,6 @@ pub(crate) fn upstream_http_client() -> reqwest::Client {
 pub(crate) struct RefreshingHttpClient {
     inner: reqwest::Client,
     source: Arc<dyn BearerSource>,
-    /// Set once a refresh was rate-limited, shared by every clone: a
-    /// rejected call surfaces only as the upstream's 401, so this is how
-    /// `ProxyHandler::connect_with_auth` tells a rate-limited refresh from
-    /// a missing login.
-    refresh_rate_limited: Arc<AtomicBool>,
 }
 
 impl RefreshingHttpClient {
@@ -108,14 +114,7 @@ impl RefreshingHttpClient {
         Self {
             inner: upstream_http_client(),
             source,
-            refresh_rate_limited: Arc::new(AtomicBool::new(false)),
         }
-    }
-
-    /// The flag this client (and its clones) sets when a refresh is
-    /// rate-limited.
-    pub(crate) fn refresh_rate_limited_flag(&self) -> Arc<AtomicBool> {
-        self.refresh_rate_limited.clone()
     }
 }
 
@@ -142,7 +141,7 @@ impl StreamableHttpClient for RefreshingHttpClient {
         .await;
         match first {
             Err(err) if is_auth_rejection(&err) => match self.retry_token(sent).await {
-                Some(new) => {
+                Ok(Some(new)) => {
                     <reqwest::Client as StreamableHttpClient>::post_message(
                         &self.inner,
                         uri,
@@ -153,7 +152,10 @@ impl StreamableHttpClient for RefreshingHttpClient {
                     )
                     .await
                 }
-                None => Err(err),
+                Ok(None) => Err(err),
+                Err(rate_limited) => {
+                    Err(StreamableHttpError::Io(std::io::Error::other(rate_limited)))
+                }
             },
             other => other,
         }
@@ -199,8 +201,11 @@ impl StreamableHttpClient for RefreshingHttpClient {
         )
         .await;
         match first {
+            // A rate-limited refresh ends the stream with the upstream's own
+            // rejection: nothing waits on this background request's
+            // outcome, so there is no caller to tell the two apart for.
             Err(err) if is_auth_rejection(&err) => match self.retry_token(sent).await {
-                Some(new) => {
+                Ok(Some(new)) => {
                     <reqwest::Client as StreamableHttpClient>::get_stream(
                         &self.inner,
                         uri,
@@ -211,7 +216,7 @@ impl StreamableHttpClient for RefreshingHttpClient {
                     )
                     .await
                 }
-                None => Err(err),
+                Ok(None) | Err(RefreshRateLimited) => Err(err),
             },
             other => other,
         }
@@ -233,22 +238,33 @@ pub(super) fn is_auth_rejection(error: &StreamableHttpError<reqwest::Error>) -> 
     }
 }
 
+/// True when a request failed because its bearer was rejected and the
+/// refresh that would have replaced it was rate-limited: the
+/// [`RefreshRateLimited`] `post_message` fails that request with.
+pub(super) fn is_refresh_rate_limited(error: &StreamableHttpError<reqwest::Error>) -> bool {
+    matches!(
+        error,
+        StreamableHttpError::Io(io) if io.get_ref().is_some_and(|e| e.is::<RefreshRateLimited>())
+    )
+}
+
 impl RefreshingHttpClient {
-    /// The replacement token for a single retry, or `None` when the caller
-    /// must give up: no token was sent in the first place, the source has
-    /// nothing new to offer (or was rate-limited, which also sets
-    /// `refresh_rate_limited`), or it handed back the exact token that was
+    /// The replacement token for a single retry, or `Ok(None)` when the
+    /// caller must give up: no token was sent in the first place, the source
+    /// has nothing new to offer, or it handed back the exact token that was
     /// just rejected (retrying with the same token would just fail again).
-    pub(super) async fn retry_token(&self, sent: Option<String>) -> Option<String> {
-        let old = sent?;
-        let new = match self.source.refresh(&old).await {
-            Ok(new) => new?,
-            Err(RefreshRateLimited) => {
-                self.refresh_rate_limited.store(true, Ordering::SeqCst);
-                return None;
-            }
+    /// `Err` when the source's refresh was rate-limited.
+    pub(super) async fn retry_token(
+        &self,
+        sent: Option<String>,
+    ) -> Result<Option<String>, RefreshRateLimited> {
+        let Some(old) = sent else {
+            return Ok(None);
         };
-        (new != old).then_some(new)
+        let Some(new) = self.source.refresh(&old).await? else {
+            return Ok(None);
+        };
+        Ok((new != old).then_some(new))
     }
 }
 

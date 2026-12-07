@@ -169,7 +169,10 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
             // prefix, such as the invite poll hint, start with `//` — a
             // scheme-relative URL naming another host. One trailing slash
             // is accepted (and trimmed below); a second one is an empty
-            // segment like any other.
+            // segment like any other. The path is checked as written, not
+            // only as parsed: the parser resolves dot segments, so
+            // `/team//../db` would come out as `/team/db`.
+            || authority.is_some_and(|rest| has_empty_path_segment(raw_path(rest)))
             || has_empty_path_segment(parsed.path())
             || public_url
                 .chars()
@@ -186,6 +189,16 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
     validate_config(&config)?;
 
     Ok(config)
+}
+
+/// The path of a URL as written, from the text after its `://`: everything
+/// from the first `/` up to a query or fragment, `""` when there is none.
+fn raw_path(after_scheme: &str) -> &str {
+    let Some(start) = after_scheme.find('/') else {
+        return "";
+    };
+    let path = &after_scheme[start..];
+    path.find(['?', '#']).map_or(path, |end| &path[..end])
 }
 
 /// Whether `path`, with at most one trailing slash removed, still holds an

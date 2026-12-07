@@ -975,6 +975,12 @@ impl AuthStore for FakeAuthStore {
             }
             Some(_) => {}
         }
+        // Mirrors the real store's foreign key from the credential to its
+        // user: a user that no longer exists gets no credential, and the
+        // request stays uncollected.
+        if !inner.users.iter().any(|u| u.id == credential.user_id) {
+            return Ok(CollectOutcome::UserDeleted);
+        }
         if inner.poison_next_insert_token {
             inner.poison_next_insert_token = false;
             return Err(Error::Internal {

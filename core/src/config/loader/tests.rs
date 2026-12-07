@@ -629,6 +629,11 @@ fn validates_and_normalizes_oauth_public_url() {
         "https://gateway.example/team//",
         "https://host/localdb///",
         "https://host//",
+        // Dot segments must not hide an empty segment: the parser would
+        // resolve these to `/db`, `/` and `/db/`.
+        "https://gateway.example/team//../db",
+        "https://host//..",
+        "https://host/a/.//../db/",
     ]
     .into_iter()
     .enumerate()
@@ -642,6 +647,7 @@ fn validates_and_normalizes_oauth_public_url() {
         ("https://host/localdb/", "https://host/localdb"),
         ("https://host/localdb", "https://host/localdb"),
         ("https://host", "https://host"),
+        ("https://host/team/../localdb/", "https://host/localdb"),
     ] {
         let yaml = format!("version: 1\nserver:\n  public_url: {input:?}\n");
         assert_eq!(

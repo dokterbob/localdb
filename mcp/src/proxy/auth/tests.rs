@@ -49,7 +49,7 @@ async fn retry_token_gives_up_when_no_token_was_sent() {
     // bearer to begin with.
     let client = client_with(Some("ldb_new"));
     assert!(
-        client.retry_token(None).await.is_none(),
+        client.retry_token(None).await == Ok(None),
         "no token was sent, so there is nothing to retry"
     );
 }
@@ -58,10 +58,7 @@ async fn retry_token_gives_up_when_no_token_was_sent() {
 async fn retry_token_gives_up_when_the_source_cannot_refresh() {
     let client = client_with(None);
     assert!(
-        client
-            .retry_token(Some("ldb_old".to_string()))
-            .await
-            .is_none(),
+        client.retry_token(Some("ldb_old".to_string())).await == Ok(None),
         "a source with no replacement means no retry"
     );
 }
@@ -72,10 +69,7 @@ async fn retry_token_gives_up_when_the_refresh_echoes_the_rejected_token() {
     // made no progress — retrying with it would just fail again.
     let client = client_with(Some("ldb_old"));
     assert!(
-        client
-            .retry_token(Some("ldb_old".to_string()))
-            .await
-            .is_none(),
+        client.retry_token(Some("ldb_old".to_string())).await == Ok(None),
         "a refresh echoing the rejected token means no retry"
     );
 }
@@ -84,11 +78,7 @@ async fn retry_token_gives_up_when_the_refresh_echoes_the_rejected_token() {
 async fn retry_token_returns_the_refreshed_token() {
     let client = client_with(Some("ldb_new"));
     assert!(
-        client
-            .retry_token(Some("ldb_old".to_string()))
-            .await
-            .as_deref()
-            == Some("ldb_new"),
+        client.retry_token(Some("ldb_old".to_string())).await == Ok(Some("ldb_new".to_string())),
         "the refreshed token is the one to retry with"
     );
 }
@@ -294,19 +284,22 @@ impl BearerSource for RateLimitedSource {
 }
 
 #[tokio::test]
-async fn retry_token_records_a_rate_limited_refresh() {
+async fn retry_token_reports_a_rate_limited_refresh() {
     let client = RefreshingHttpClient::new(Arc::new(RateLimitedSource));
-    let flag = client.refresh_rate_limited_flag();
-    assert!(!flag.load(Ordering::SeqCst));
     assert!(
-        client
-            .retry_token(Some("ldb_old".to_string()))
-            .await
-            .is_none(),
-        "a rate-limited refresh offers no retry token"
+        client.retry_token(Some("ldb_old".to_string())).await == Err(RefreshRateLimited),
+        "a rate-limited refresh offers no retry token and says why"
     );
-    assert!(
-        flag.load(Ordering::SeqCst),
-        "a rate-limited refresh must be visible to the connect path"
-    );
+}
+
+/// The error a rate-limited refresh fails its request with is recognised as
+/// that, and not as a plain rejection of the bearer.
+#[test]
+fn a_rate_limited_refresh_error_is_told_apart_from_a_rejection() {
+    let error =
+        StreamableHttpError::<reqwest::Error>::Io(std::io::Error::other(RefreshRateLimited));
+    assert!(is_refresh_rate_limited(&error));
+    assert!(!is_auth_rejection(&error));
+    let other = StreamableHttpError::<reqwest::Error>::Io(std::io::Error::other("boom"));
+    assert!(!is_refresh_rate_limited(&other));
 }

@@ -153,8 +153,13 @@ impl LocalOriginGuard {
 /// `https`, a host and an optional port, with nothing after them — no path
 /// (not even `/`), query, fragment or user info. Anything else, including
 /// the opaque `null` origin, is `None`: a browser never sends one, so it is
-/// not a value to be lenient with.
+/// not a value to be lenient with. A backslash is refused before parsing,
+/// because the URL parser reads it as `/` in a special-scheme URL and would
+/// turn `http://host\x` into a path rather than a malformed origin.
 fn parse_bare_origin(origin: &str) -> Option<url::Url> {
+    if origin.contains('\\') {
+        return None;
+    }
     let (_, authority) = origin.split_once("://")?;
     if authority.is_empty() || authority.contains(['/', '?', '#', '@']) {
         return None;

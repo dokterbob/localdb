@@ -166,17 +166,19 @@ pub enum ProxyConnectError {
     /// call failed for a reason other than authentication ->
     /// `daemon_unreachable`, exit 5.
     Unreachable(anyhow::Error),
-    /// The upstream rejected the connect handshake itself with a 401 ->
-    /// unauthenticated, exit 6. Distinct from `Unreachable`: the daemon
-    /// answered, and answered that the caller has no valid credential, which
-    /// is a problem `localdb login`/`LOCALDB_API_KEY` fixes, not one that
-    /// goes away by retrying or restarting the daemon.
+    /// The upstream rejected the bearer of the connect handshake, or of the
+    /// scoped connect's `list_stores`, with a 401 and there was no
+    /// replacement to retry with -> unauthenticated, exit 6. Distinct from
+    /// `Unreachable`: the daemon answered, and answered that the caller has
+    /// no valid credential, which is a problem `localdb login`/
+    /// `LOCALDB_API_KEY` fixes, not one that goes away by retrying or
+    /// restarting the daemon.
     Unauthorized,
-    /// The upstream rejected the handshake's bearer and the bearer source's
-    /// refresh was rate-limited -> `rate_limited`, exit 5. The refresh
-    /// credential is unspent, so the login is intact and a later retry can
-    /// succeed; reporting `Unauthorized` would wrongly send the user to log
-    /// in again.
+    /// The upstream rejected the handshake's or `list_stores`' bearer and
+    /// that request's refresh was rate-limited -> `rate_limited`, exit 5.
+    /// The refresh credential is unspent, so the login is intact and a
+    /// later retry can succeed; reporting `Unauthorized` would wrongly send
+    /// the user to log in again.
     RefreshRateLimited,
     /// A `--store` name the daemon does not have -> `store_not_found`, exit 3.
     StoreNotFound(String),
@@ -203,9 +205,12 @@ impl std::error::Error for ProxyConnectError {}
 
 /// Classify a failed upstream `initialize` handshake: a transport error
 /// whose cause, anywhere in its `source()` chain, is the upstream rejecting
-/// the connection as unauthenticated becomes [`ProxyConnectError::Unauthorized`];
-/// everything else (connection refused, timeout, protocol mismatch, ...)
-/// stays [`ProxyConnectError::Unreachable`].
+/// the connection as unauthenticated becomes
+/// [`ProxyConnectError::Unauthorized`], or
+/// [`ProxyConnectError::RefreshRateLimited`] when the refresh that would
+/// have replaced the rejected bearer was rate-limited; everything else
+/// (connection refused, timeout, protocol mismatch, ...) stays
+/// [`ProxyConnectError::Unreachable`].
 ///
 /// Both transports this module builds (`RefreshingHttpClient` and the plain
 /// `reqwest::Client` from `auth::upstream_http_client`) have
@@ -215,31 +220,47 @@ impl std::error::Error for ProxyConnectError {}
 /// `proxy::auth::is_auth_rejection` already classifies for a rejected
 /// in-session call.
 fn connect_error_from_initialize(error: rmcp::service::ClientInitializeError) -> ProxyConnectError {
-    let is_unauthorized = match &error {
+    let failure = match &error {
         rmcp::service::ClientInitializeError::TransportError { error: boxed, .. } => {
-            let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(boxed.error.as_ref());
-            let mut found = false;
-            while let Some(current) = cause {
-                if let Some(http_error) = current.downcast_ref::<
-                    rmcp::transport::streamable_http_client::StreamableHttpError<reqwest::Error>,
-                >() {
-                    if auth::is_auth_rejection(http_error) {
-                        found = true;
-                        break;
-                    }
-                }
-                cause = current.source();
-            }
-            found
+            credential_failure(boxed.error.as_ref())
         }
-        _ => false,
+        _ => None,
     };
+    failure.unwrap_or_else(|| ProxyConnectError::Unreachable(error.into()))
+}
 
-    if is_unauthorized {
-        ProxyConnectError::Unauthorized
-    } else {
-        ProxyConnectError::Unreachable(error.into())
+/// Classify a failed post-handshake request (the scoped connect's
+/// `list_stores`) the same way as a failed handshake, from that request's
+/// own error.
+fn connect_error_from_service(error: ServiceError) -> ProxyConnectError {
+    let failure = match &error {
+        ServiceError::TransportSend(transport) => credential_failure(transport.error.as_ref()),
+        _ => None,
+    };
+    failure.unwrap_or_else(|| ProxyConnectError::Unreachable(error.into()))
+}
+
+/// What a failed request's error chain says about its bearer:
+/// `RefreshRateLimited` when it was rejected and its refresh rate-limited,
+/// `Unauthorized` when it was rejected with no replacement to retry with,
+/// `None` when the failure was about something else.
+fn credential_failure(error: &(dyn std::error::Error + 'static)) -> Option<ProxyConnectError> {
+    let mut cause = Some(error);
+    while let Some(current) = cause {
+        if let Some(http_error) = current
+            .downcast_ref::<rmcp::transport::streamable_http_client::StreamableHttpError<
+            reqwest::Error,
+        >>() {
+            if auth::is_refresh_rate_limited(http_error) {
+                return Some(ProxyConnectError::RefreshRateLimited);
+            }
+            if auth::is_auth_rejection(http_error) {
+                return Some(ProxyConnectError::Unauthorized);
+            }
+        }
+        cause = current.source();
     }
+    None
 }
 
 /// A `ServerHandler` that proxies every `tools/list`/`tools/call` request to
@@ -282,9 +303,11 @@ impl ProxyHandler {
     /// constructed, the upstream handshake fails (e.g. the daemon went down
     /// between `probe_daemon` succeeding in `cli` and this call), or its
     /// `list_stores` answer cannot be parsed;
+    /// [`ProxyConnectError::Unauthorized`] if the handshake's or
+    /// `list_stores`' bearer was rejected with no replacement;
     /// [`ProxyConnectError::RefreshRateLimited`] (via `connect_with_auth`)
-    /// if the handshake's or `list_stores`' bearer was rejected and its
-    /// refresh was rate-limited;
+    /// if the handshake's or `list_stores`' bearer was rejected and that
+    /// request's refresh was rate-limited;
     /// [`ProxyConnectError::StoreNotFound`] if a requested name is absent
     /// from the upstream's store set. Redirects from the upstream are never
     /// followed, with or without a bearer.
@@ -302,37 +325,29 @@ impl ProxyHandler {
     ) -> Result<Self, ProxyConnectError> {
         let config =
             StreamableHttpClientTransportConfig::with_uri(format!("{daemon_base_url}/mcp"));
-        let (upstream, refresh_rate_limited) = match bearer {
+        let upstream = match bearer {
             // No `auth_header` on the config: `RefreshingHttpClient` asks
             // `source` for a token on every call instead, so a token
             // refreshed mid-session (by this process or another one) is
             // picked up on the very next request rather than only at the
             // next `connect`.
             Some(source) => {
-                let client = RefreshingHttpClient::new(source);
-                let refresh_rate_limited = client.refresh_rate_limited_flag();
-                let transport = StreamableHttpClientTransport::with_client(client, config);
-                let upstream = rmcp::model::ClientConfig::default()
+                let transport = StreamableHttpClientTransport::with_client(
+                    RefreshingHttpClient::new(source),
+                    config,
+                );
+                rmcp::model::ClientConfig::default()
                     .serve(transport)
                     .await
-                    .map_err(|error| match connect_error_from_initialize(error) {
-                        ProxyConnectError::Unauthorized
-                            if refresh_rate_limited.load(std::sync::atomic::Ordering::SeqCst) =>
-                        {
-                            ProxyConnectError::RefreshRateLimited
-                        }
-                        other => other,
-                    })?;
-                (upstream, Some(refresh_rate_limited))
+                    .map_err(connect_error_from_initialize)?
             }
             None => {
                 let transport =
                     StreamableHttpClientTransport::with_client(upstream_http_client(), config);
-                let upstream = rmcp::model::ClientConfig::default()
+                rmcp::model::ClientConfig::default()
                     .serve(transport)
                     .await
-                    .map_err(connect_error_from_initialize)?;
-                (upstream, None)
+                    .map_err(connect_error_from_initialize)?
             }
         };
 
@@ -343,18 +358,7 @@ impl ProxyHandler {
             });
         }
 
-        // A `list_stores` whose bearer was rejected and whose refresh was
-        // then rate-limited is the same retryable condition as one during
-        // the handshake, not an unreachable daemon.
-        let upstream_stores =
-            fetch_upstream_stores(&upstream).await.map_err(
-                |error| match &refresh_rate_limited {
-                    Some(flag) if flag.load(std::sync::atomic::Ordering::SeqCst) => {
-                        ProxyConnectError::RefreshRateLimited
-                    }
-                    _ => ProxyConnectError::Unreachable(error),
-                },
-            )?;
+        let upstream_stores = fetch_upstream_stores(&upstream).await?;
 
         let mut allowed_ids: Vec<String> = Vec::new();
         for name in scope_names {
@@ -576,14 +580,22 @@ impl ProxyHandler {
 /// Ask the upstream for its store set via its own `list_stores` tool.
 async fn fetch_upstream_stores(
     upstream: &RunningService<RoleClient, rmcp::model::ClientConfig>,
-) -> anyhow::Result<Vec<UpstreamStore>> {
+) -> Result<Vec<UpstreamStore>, ProxyConnectError> {
+    // A rejected bearer or a rate-limited refresh is read from this
+    // request's own error, as during the handshake; anything else about the
+    // call or its answer means the daemon is not usable as an upstream.
     let result = upstream
         .call_tool(CallToolRequestParams::new("list_stores"))
-        .await?;
+        .await
+        .map_err(connect_error_from_service)?;
+    parse_upstream_stores(&result).map_err(ProxyConnectError::Unreachable)
+}
+
+fn parse_upstream_stores(result: &CallToolResult) -> anyhow::Result<Vec<UpstreamStore>> {
     if result.is_error == Some(true) {
         anyhow::bail!("upstream list_stores returned an error result");
     }
-    let parsed = parse_result_json(&result)
+    let parsed = parse_result_json(result)
         .ok_or_else(|| anyhow::anyhow!("upstream list_stores returned no parseable JSON"))?;
     let stores = parsed
         .get("stores")

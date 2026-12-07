@@ -923,11 +923,14 @@ likewise answers before the handler runs — as "sleep `Retry-After`, clamped to
 keep polling the same request" — not a failure, unless it recurs too many times in a row (see §2's
 CLI behavior table); giving up on a single-use invite's poll would lose its request secret; the
 CLI's `/token` exchange resends the same code after the same clamped wait, within the login's
-deadline (§3.1, "First-party login"); a refresh-grant `/token` request answered either way is
-`rate_limited` (exit 5), never "log in again", since the refresh token was not looked at; and the
-browser waiting pages (§3.1.1) wait `Retry-After`, clamped to between their 3s poll interval and
-60s, and keep polling. The CLI reads `Retry-After` in either RFC 9110 form — delay-seconds or an
-HTTP-date, a past date counting as zero — before applying its clamp.
+deadline (§3.1, "First-party login"); a refresh-grant `/token` request answered either way after the
+daemon rejected the bearer (`401`) is `rate_limited` (exit 5), never "log in again", since the
+refresh token was not looked at, while a proactive refresh (the cached access token is due to
+expire, nothing rejected yet) answered either way is no error: the request goes out with the cached
+access token, and only a `401` for it brings the reactive rule into play; and the browser waiting
+pages (§3.1.1) wait `Retry-After`, clamped to between their 3s poll interval and 60s, and keep
+polling. The CLI reads `Retry-After` in either RFC 9110 form — delay-seconds or an HTTP-date, a past
+date counting as zero — before applying its clamp.
 
 **Keyed-state housekeeping:** every [`PRUNE_EVERY_N_CHECKS`-th][prune-every-n-checks] check runs
 governor's `retain_recent`/`shrink_to_fit` inline on the request path (mirrors
@@ -1314,8 +1317,9 @@ MCP is served over two transports, built on the official `rmcp` SDK:
   exits 5 (`rate_limited`) when the refresh itself was throttled — a `429` from `/token`, or a `503`
   with `Retry-After` from the in-flight cap (§3.1) — the refresh token is unspent and the cached
   login kept; the same holds for a rejection of the `list_stores` call a `--store`-scoped proxy
-  makes at startup. A throttled refresh mid-session fails only that call. The proxy never follows a
-  redirect from the daemon's `/mcp`, with or without a bearer.
+  makes at startup, judged by that call's own outcome alone (any other failure of it is
+  `daemon_unreachable`, exit 5). A throttled refresh mid-session fails only that call. The proxy
+  never follows a redirect from the daemon's `/mcp`, with or without a bearer.
 - **HTTP** (`/mcp`, mounted alongside `/v1`): authentication runs on every HTTP request, and tool
   calls resolve the current store registry and principal's grants. Store additions, removals, and
   grant changes take effect without a restart. HTTP MCP sessions always run with

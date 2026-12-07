@@ -264,8 +264,9 @@ async fn enforced_mode_is_not_guarded() {
 }
 
 /// An `Origin` is a bare serialized origin: anything after the host and
-/// port — a path, even a lone `/`, a query, a fragment — or user info is
-/// refused, even when the scheme, host and port match the daemon's own.
+/// port — a path, even a lone `/` or one spelled with `\`, a query, a
+/// fragment — or user info is refused, even when the scheme, host and port
+/// match the daemon's own.
 #[tokio::test]
 async fn open_mode_refuses_an_origin_that_is_not_a_bare_origin() {
     let (_dir, app) = app(AuthMode::Open, Some(PUBLIC_URL)).await;
@@ -275,6 +276,8 @@ async fn open_mode_refuses_an_origin_that_is_not_a_bare_origin() {
         "http://localhost:7700?x=1",
         "http://localhost:7700#top",
         "http://user@localhost:7700",
+        "http://localhost:7700\\",
+        "http://localhost:7700\\report",
         "https://localdb.example.com/report",
         "ftp://localhost:7700",
         "localhost:7700",

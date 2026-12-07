@@ -852,6 +852,84 @@ async fn proxy_scoped_connect_reports_a_rate_limited_refresh_during_scope_resolu
     );
 }
 
+/// Scoped startup whose `list_stores` bearer is rejected with no
+/// replacement to retry with is a missing login (exit 6), as it would be
+/// during the handshake, not an unreachable daemon.
+#[tokio::test]
+async fn proxy_scoped_connect_reports_a_rejected_bearer_during_scope_resolution() {
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app = upstream_mounted_at("/mcp", vec![], backend)
+        .layer(axum::middleware::from_fn(reject_tool_calls));
+    let base_url = serve_router(app).await;
+
+    let bearer: Arc<dyn mcp::proxy::BearerSource> =
+        Arc::new(mcp::proxy::StaticBearer("ldb_test".to_string()));
+    let result =
+        ProxyHandler::connect_with_auth(&base_url, &["books".to_string()], Some(bearer)).await;
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::Unauthorized)),
+        "a rejected bearer with no replacement must read as unauthorized"
+    );
+}
+
+/// Fails every `tools/call` with a 500, and rejects every event-stream GET
+/// with a 401 so the background stream's own refresh is rate-limited.
+async fn fail_tool_calls_and_reject_event_streams(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let reply = |status| {
+        let mut builder = axum::response::Response::builder().status(status);
+        if status == axum::http::StatusCode::UNAUTHORIZED {
+            builder = builder.header(axum::http::header::WWW_AUTHENTICATE, "Bearer");
+        }
+        builder
+            .body(axum::body::Body::empty())
+            .expect("building a fixed response")
+    };
+    if request.method() == axum::http::Method::GET {
+        return reply(axum::http::StatusCode::UNAUTHORIZED);
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .expect("buffer the request body");
+    if bytes
+        .windows(b"tools/call".len())
+        .any(|w| w == b"tools/call")
+    {
+        return reply(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+    next.run(request).await
+}
+
+/// A scoped startup's `list_stores` is classified by its own outcome: a
+/// failure unrelated to the bearer is an unreachable daemon, even when some
+/// other request's refresh (the background event stream's) was
+/// rate-limited.
+#[tokio::test]
+async fn proxy_scoped_connect_classifies_scope_resolution_by_its_own_failure() {
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app = upstream_mounted_at("/mcp", vec![], backend).layer(axum::middleware::from_fn(
+        fail_tool_calls_and_reject_event_streams,
+    ));
+    let base_url = serve_router(app).await;
+
+    let result = ProxyHandler::connect_with_auth(
+        &base_url,
+        &["books".to_string()],
+        Some(Arc::new(RateLimitedBearerSource)),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::Unreachable(_))),
+        "a list_stores that failed for its own unrelated reason must read as unreachable"
+    );
+}
+
 /// `ProxyHandler::connect` without a bearer must not follow a redirect off
 /// the daemon's `/mcp` either: here `/mcp` answers `307` to a path that
 /// serves a working upstream, which a following client would happily use.

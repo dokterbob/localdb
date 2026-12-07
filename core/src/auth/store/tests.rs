@@ -564,6 +564,44 @@ async fn collect_access_request_refuses_a_credential_minted_by_a_compromised_fam
     assert!(store.find_token("t1").await.unwrap().is_none());
 }
 
+/// Like the real store's foreign key: a request approved for a user that
+/// does not exist yields no credential and stays uncollected.
+#[tokio::test]
+async fn collect_access_request_for_a_missing_user_writes_nothing() {
+    let store = FakeAuthStore::new();
+    store
+        .create_access_request(&access_request("ar1", "i1"))
+        .await
+        .unwrap();
+    store
+        .try_decide_access_request(
+            "ar1",
+            AccessRequestState::Approved,
+            Some("u-missing"),
+            "2026-06-11T00:00:00Z",
+        )
+        .await
+        .unwrap();
+
+    let outcome = store
+        .collect_access_request(
+            "ar1",
+            "2026-06-11T00:00:01Z",
+            &credential("t1", "u-missing", "hash-cred"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome, CollectOutcome::UserDeleted);
+    assert!(store
+        .find_access_request("ar1")
+        .await
+        .unwrap()
+        .unwrap()
+        .collected_at
+        .is_none());
+    assert!(store.find_token("t1").await.unwrap().is_none());
+}
+
 // -----------------------------------------------------------------
 // `prune_and_create_oauth_client` (specs/05-surfaces.md §3.1): the
 // `FakeAuthStore` counterpart to `store-libsql`'s atomic prune-then-insert
