@@ -218,20 +218,24 @@ impl<S: AuthStore> AuthService<S> {
         .await
     }
 
-    /// Mint a 30-day refresh token (D1), starting a new rotation family, not
-    /// tied to an access token. Use `issue_session` for the normal login
-    /// path.
-    pub async fn issue_refresh_token(&self, user_id: &str) -> Result<IssuedToken, Error> {
-        let family = new_ulid();
-        self.issue_token(
+    /// Mint a 30-day refresh token (D1) bound to `client_id`, starting a
+    /// new rotation family, not tied to an access token. Use
+    /// `issue_session` for the normal login path.
+    pub async fn issue_refresh_token(
+        &self,
+        user_id: &str,
+        client_id: &str,
+    ) -> Result<IssuedToken, Error> {
+        let issued = Self::prepare_token(
             user_id,
             TokenKind::Refresh,
             Some(rfc3339_from_now(REFRESH_TOKEN_TTL_SECS)),
-            Some(family),
+            Some(new_ulid()),
             None,
             None,
-        )
-        .await
+            Some(client_id.to_string()),
+        );
+        self.insert_prepared(issued).await
     }
 
     async fn issue_token(
@@ -250,7 +254,14 @@ impl<S: AuthStore> AuthService<S> {
             family_id,
             rotated_from,
             minted_by_family,
+            None,
         );
+        self.insert_prepared(issued).await
+    }
+
+    /// Persist a token built by [`Self::prepare_token`], handing it back
+    /// once the store has accepted it.
+    async fn insert_prepared(&self, issued: IssuedToken) -> Result<IssuedToken, Error> {
         self.store.insert_token(&issued.row).await?;
         Ok(issued)
     }
@@ -262,6 +273,7 @@ impl<S: AuthStore> AuthService<S> {
         family_id: Option<String>,
         rotated_from: Option<String>,
         minted_by_family: Option<String>,
+        client_id: Option<String>,
     ) -> IssuedToken {
         let minted = mint_secret();
         let row = AuthTokenRow {
@@ -276,6 +288,7 @@ impl<S: AuthStore> AuthService<S> {
             family_id,
             rotated_from,
             minted_by_family,
+            client_id,
         };
         IssuedToken {
             row,

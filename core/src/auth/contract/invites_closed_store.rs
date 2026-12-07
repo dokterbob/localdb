@@ -357,6 +357,7 @@ pub async fn collect_access_request_on_pending_request_is_false<S: AuthStore>(st
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let ok = store
         .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
@@ -397,6 +398,7 @@ pub async fn collect_access_request_on_denied_request_is_false<S: AuthStore>(sto
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let ok = store
         .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
@@ -419,6 +421,7 @@ pub async fn collect_access_request_unknown_id_is_false<S: AuthStore>(store: Arc
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let ok = store
         .collect_access_request(

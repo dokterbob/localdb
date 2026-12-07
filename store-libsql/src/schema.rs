@@ -355,7 +355,8 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
             created_at       TEXT NOT NULL,
             family_id        TEXT,
             rotated_from     TEXT,
-            minted_by_family TEXT
+            minted_by_family TEXT,
+            client_id        TEXT REFERENCES oauth_clients(id) ON DELETE CASCADE
         )",
         (),
     )
@@ -376,6 +377,15 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_auth_tokens_minted_by_family \
          ON auth_tokens(minted_by_family)",
+        (),
+    )
+    .await?;
+
+    // Pruning or evicting a dynamically registered client cascades to the
+    // tokens bound to it; without this index each deleted client's cascade
+    // probe is a full scan of `auth_tokens`.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_client ON auth_tokens(client_id)",
         (),
     )
     .await?;

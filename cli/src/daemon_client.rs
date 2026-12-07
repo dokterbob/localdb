@@ -277,6 +277,9 @@ async fn redeem_refresh_token(
         .form(&[
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
+            // The daemon binds every session to the client that logged
+            // in, and `localdb login` always logs in as this one.
+            ("client_id", localdb_core::auth::LOCALDB_CLI_CLIENT_ID),
         ])
         .send()
         .await

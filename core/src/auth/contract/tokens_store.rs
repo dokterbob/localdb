@@ -47,6 +47,7 @@ fn refresh_row(
         family_id: Some(family.to_string()),
         rotated_from: None,
         minted_by_family: None,
+        client_id: Some(crate::auth::LOCALDB_CLI_CLIENT_ID.to_string()),
     };
     mutate(&mut row);
     row
@@ -68,6 +69,7 @@ fn replacements(old: &AuthTokenRow) -> (AuthTokenRow, AuthTokenRow) {
         family_id: Some(family.clone()),
         rotated_from: Some(old.id.clone()),
         minted_by_family: old.minted_by_family.clone(),
+        client_id: old.client_id.clone(),
     };
     let new_access = AuthTokenRow {
         id: new_ulid(),
@@ -81,6 +83,7 @@ fn replacements(old: &AuthTokenRow) -> (AuthTokenRow, AuthTokenRow) {
         family_id: Some(family),
         rotated_from: None,
         minted_by_family: old.minted_by_family.clone(),
+        client_id: old.client_id.clone(),
     };
     (new_access, new_refresh)
 }
@@ -207,6 +210,7 @@ pub async fn rotate_wrong_kind_access_token_with_family_direct<S: AuthStore>(sto
         family_id: Some(family.clone()),
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     store.insert_token(&old).await.unwrap();
     let (access, refresh) = replacements(&old);
@@ -235,6 +239,7 @@ pub async fn rotate_wrong_kind_api_key_direct<S: AuthStore>(store: Arc<S>) {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     store.insert_token(&old).await.unwrap();
     // An API key carries no `family_id`, so the replacements need one of
@@ -361,6 +366,7 @@ pub async fn mark_token_used_sets_last_used_at<S: AuthStore>(store: Arc<S>) {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     store.insert_token(&row).await.unwrap();
     assert!(store
@@ -394,6 +400,7 @@ pub async fn list_tokens_for_user_returns_only_that_users_tokens<S: AuthStore>(s
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let mine_2 = AuthTokenRow {
         id: new_ulid(),

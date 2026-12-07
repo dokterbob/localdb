@@ -45,6 +45,8 @@ pub mod auth_codes;
 pub mod auth_codes_store;
 pub mod bootstrap;
 pub mod bootstrap_store;
+mod cases;
+pub mod client_binding;
 pub mod clients;
 pub mod compromise;
 pub mod grant_dedupe;
@@ -943,5 +945,12 @@ macro_rules! auth_store_contract_tests {
             )
             .await;
         }
+        $crate::auth_store_contract_cases!($factory, client_binding:
+            binding_survives_two_rotations,
+            mismatched_client_refused_without_rotation_or_sweep,
+            unbound_refresh_token_refused_without_sweep,
+            api_keys_carry_no_client,
+            deleting_a_client_deletes_its_tokens,
+        );
     };
 }

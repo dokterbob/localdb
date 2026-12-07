@@ -72,6 +72,7 @@ fn make_token(id: &str, user_id: &str, kind: TokenKind, secret_hash: &str) -> Au
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     }
 }
 

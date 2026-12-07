@@ -26,9 +26,11 @@ pub(super) fn find_oauth_client(
             if *remaining == 0 {
                 inner.evict_oauth_client_after_finds = None;
                 inner.oauth_clients.retain(|c| c.id != id);
-                // `auth_codes.client_id` is `ON DELETE CASCADE` in the
-                // real schema: the client's codes go with it.
+                // `auth_codes.client_id` and `auth_tokens.client_id` are
+                // `ON DELETE CASCADE` in the real schema: the client's
+                // codes and the sessions bound to it go with it.
                 inner.auth_codes.retain(|c| c.client_id != id);
+                inner.tokens.retain(|t| t.client_id.as_deref() != Some(id));
             }
         }
     }
@@ -55,6 +57,7 @@ pub(super) fn prune_and_create_oauth_client(
             || used_client_ids.contains(&c.id)
             || c.created_at.as_str() >= unused_before
     });
+    drop_tokens_of_removed_clients(inner, builtin_client_id);
     let dynamic_count = inner
         .oauth_clients
         .iter()
@@ -86,6 +89,19 @@ pub(super) fn prune_and_create_oauth_client(
             .collect();
         inner.oauth_clients.retain(|c| !victims.contains(&c.id));
     }
+    drop_tokens_of_removed_clients(inner, builtin_client_id);
     inner.oauth_clients.push(client.clone());
     Ok(RegisterClientOutcome::Created)
+}
+
+/// `auth_tokens.client_id` is `ON DELETE CASCADE` in the real schema: drop
+/// every token bound to a client no longer in `oauth_clients`.
+fn drop_tokens_of_removed_clients(inner: &mut FakeAuthStoreInner, builtin_client_id: &str) {
+    let remaining: std::collections::HashSet<String> =
+        inner.oauth_clients.iter().map(|c| c.id.clone()).collect();
+    inner.tokens.retain(|t| {
+        t.client_id
+            .as_deref()
+            .is_none_or(|id| id == builtin_client_id || remaining.contains(id))
+    });
 }

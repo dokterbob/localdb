@@ -51,9 +51,30 @@ pub(super) fn rotate_tokens(
             });
         }
     }
+    check_client_exists(inner, refresh)?;
+    check_client_exists(inner, access)?;
     inner.tokens[found].revoked_at = Some(crate::auth::rfc3339_from_now(0));
     inner.tokens.extend([refresh.clone(), access.clone()]);
     Ok(RotateOutcome::Rotated)
+}
+
+/// Mirrors the real schema's `auth_tokens.client_id` foreign key: a bound
+/// token must name the built-in client (seeded as a row in the real store,
+/// never stored here) or a registered one.
+fn check_client_exists(inner: &FakeAuthStoreInner, token: &AuthTokenRow) -> Result<(), Error> {
+    match token.client_id.as_deref() {
+        None => Ok(()),
+        Some(id)
+            if id == crate::auth::client::LOCALDB_CLI_CLIENT_ID
+                || inner.oauth_clients.iter().any(|c| c.id == id) =>
+        {
+            Ok(())
+        }
+        Some(_) => Err(Error::Internal {
+            message: "FOREIGN KEY constraint failed".to_string(),
+            correlation_id: "fake_auth_store_insert_token".to_string(),
+        }),
+    }
 }
 
 pub(super) fn insert_token(
@@ -67,6 +88,7 @@ pub(super) fn insert_token(
             correlation_id: "fake_auth_store_poison_insert_token".to_string(),
         });
     }
+    check_client_exists(inner, token)?;
     if let Some(parent) = &token.minted_by_family {
         if inner.compromised_families.contains(parent) {
             return Err(Error::Unauthorized {

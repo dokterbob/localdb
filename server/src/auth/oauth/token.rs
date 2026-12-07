@@ -142,19 +142,29 @@ async fn handle_auth_code_grant(state: &AppState, form: TokenForm) -> Response {
         }
     };
 
-    issue_token_pair(state, &user.id, origin).await
+    issue_token_pair(state, &user.id, &client_id, origin).await
 }
 
+/// The refresh grant requires `client_id` even though every client here is
+/// public (RFC 6749 §6 lets a public client omit authentication, not
+/// identification): the session is bound to the client that obtained it,
+/// and a refresh naming any other client — or a session bound to none — is
+/// `invalid_grant` (RFC 6749 §5.2), not `invalid_client`, since nothing
+/// about the client itself is wrong.
 async fn handle_refresh_grant(state: &AppState, form: TokenForm) -> Response {
-    let Some(refresh_token) = form.refresh_token else {
+    let (Some(refresh_token), Some(client_id)) = (form.refresh_token, form.client_id) else {
         return token_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
-            "refresh_token is required",
+            "refresh_token and client_id are both required",
         );
     };
 
-    match state.auth().rotate_refresh_token(&refresh_token).await {
+    match state
+        .auth()
+        .rotate_refresh_token(&refresh_token, &client_id)
+        .await
+    {
         Ok((access, refresh)) => Json(TokenResponse {
             access_token: access.secret,
             token_type: "Bearer",
@@ -162,15 +172,17 @@ async fn handle_refresh_grant(state: &AppState, form: TokenForm) -> Response {
             refresh_token: Some(refresh.secret),
         })
         .into_response(),
-        Err(e) => {
-            token_error_for_failure(e, "the refresh token is invalid, expired, or already used")
-        }
+        Err(e) => token_error_for_failure(
+            e,
+            "the refresh token is invalid, expired, already used, or was not issued to this client",
+        ),
     }
 }
 
 async fn issue_token_pair(
     state: &AppState,
     user_id: &str,
+    client_id: &str,
     minted_by_family: Option<String>,
 ) -> Response {
     // `issue_session` shares one family between the access and refresh
@@ -178,8 +190,13 @@ async fn issue_token_pair(
     // access token too — not just later-rotated replacements.
     // `minted_by_family` is the authorizing credential's own ancestry (see
     // `resolve_credential`), so reuse detection on *that* credential's
-    // family reaches this session too, however many hops away.
-    let (access, refresh) = match state.auth().issue_session(user_id, minted_by_family).await {
+    // family reaches this session too, however many hops away. Both tokens
+    // are bound to `client_id`, the client that redeemed the code.
+    let (access, refresh) = match state
+        .auth()
+        .issue_session(user_id, client_id, minted_by_family)
+        .await
+    {
         Ok(pair) => pair,
         Err(e) => return token_error_for_failure(e, "the token request could not be completed"),
     };

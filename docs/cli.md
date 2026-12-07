@@ -605,7 +605,9 @@ refresh, and updates preserve credentials for other servers.
 **Refresh timing.** Every daemon-bound command refreshes an expired, or about-to-expire, cached
 access token before sending its request — not only after a `401`. A request still retries once more
 on an outright `401` as a backstop (a token revoked out of band, or one that expired mid-flight). A
-still-valid, not-soon-to-expire token needs no lock file and no writable `credentials.json`.
+still-valid, not-soon-to-expire token needs no lock file and no writable `credentials.json`. The
+refresh names the built-in `localdb-cli` client, the only client a session from `localdb login` is
+bound to.
 
 ---
 

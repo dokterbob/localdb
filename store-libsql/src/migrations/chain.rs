@@ -247,7 +247,8 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
             created_at       TEXT NOT NULL,
             family_id        TEXT,
             rotated_from     TEXT,
-            minted_by_family TEXT
+            minted_by_family TEXT,
+            client_id        TEXT REFERENCES oauth_clients(id) ON DELETE CASCADE
         )"
         .to_string(),
         "CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id)".to_string(),
@@ -255,6 +256,7 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
         "CREATE INDEX IF NOT EXISTS idx_auth_tokens_minted_by_family \
          ON auth_tokens(minted_by_family)"
             .to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_client ON auth_tokens(client_id)".to_string(),
         "CREATE TABLE IF NOT EXISTS oauth_clients (
             id            TEXT PRIMARY KEY NOT NULL,
             client_name   TEXT,

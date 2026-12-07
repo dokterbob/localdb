@@ -6,7 +6,7 @@ use super::sql::{row_to_token, token_kind_to_sql};
 use crate::connection::{map_libsql_err, LibsqlDb};
 
 const TOKEN_COLUMNS: &str = "id, user_id, kind, secret_hash, expires_at, last_used_at, \
-    revoked_at, created_at, family_id, rotated_from, minted_by_family";
+    revoked_at, created_at, family_id, rotated_from, minted_by_family, client_id";
 
 /// Insert `token`, refusing with `Error::Unauthorized` — persisting
 /// nothing — if its `minted_by_family` names a family already recorded in
@@ -38,8 +38,8 @@ pub(super) async fn insert_token_on(
         .execute(
             "INSERT INTO auth_tokens
                 (id, user_id, kind, secret_hash, expires_at, last_used_at, revoked_at,
-                 created_at, family_id, rotated_from, minted_by_family)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                 created_at, family_id, rotated_from, minted_by_family, client_id)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE NOT EXISTS (
                  SELECT 1 FROM auth_compromised_families WHERE family_id = ?
              )",
@@ -55,6 +55,7 @@ pub(super) async fn insert_token_on(
                 token.family_id.clone(),
                 token.rotated_from.clone(),
                 token.minted_by_family.clone(),
+                token.client_id.clone(),
                 token.minted_by_family.clone(),
             ],
         )

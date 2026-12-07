@@ -83,9 +83,15 @@ async fn rotation_rolls_back_failure_at_either_insert_and_can_retry() {
         let store = Arc::new(store);
         let svc = AuthService::new(store.clone());
         let user = svc.create_user("user", Role::Member).await.unwrap();
-        let original = svc.issue_refresh_token(&user.id).await.unwrap();
+        let original = svc
+            .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+            .await
+            .unwrap();
         store.conn.writer().await.execute(&format!("CREATE TRIGGER fail_token BEFORE INSERT ON auth_tokens WHEN NEW.kind = '{kind}' BEGIN SELECT RAISE(FAIL, 'injected'); END"), ()).await.unwrap();
-        assert!(svc.rotate_refresh_token(&original.secret).await.is_err());
+        assert!(svc
+            .rotate_refresh_token(&original.secret, LOCALDB_CLI_CLIENT_ID)
+            .await
+            .is_err());
         assert!(store
             .find_token(&original.row.id)
             .await
@@ -101,9 +107,15 @@ async fn rotation_rolls_back_failure_at_either_insert_and_can_retry() {
             .execute("DROP TRIGGER fail_token", ())
             .await
             .unwrap();
-        let (access, refresh) = svc.rotate_refresh_token(&original.secret).await.unwrap();
+        let (access, refresh) = svc
+            .rotate_refresh_token(&original.secret, LOCALDB_CLI_CLIENT_ID)
+            .await
+            .unwrap();
         assert!(svc.authenticate(&access.secret).await.is_ok());
-        assert!(svc.rotate_refresh_token(&refresh.secret).await.is_ok());
+        assert!(svc
+            .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+            .await
+            .is_ok());
     }
 }
 

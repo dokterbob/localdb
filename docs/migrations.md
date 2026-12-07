@@ -374,7 +374,9 @@ Main’s v5–v8 migrations retain their version numbers and SQL. Authentication
 `localdb-cli` OAuth2 client:
 
 - `users`, `auth_tokens` (API keys and sessions, with `family_id`/`rotated_from` for refresh
-  rotation and `minted_by_family` for the session family active when the credential was minted),
+  rotation, `minted_by_family` for the session family active when the credential was minted, and
+  `client_id` binding a session to the OAuth client that obtained it — `ON DELETE CASCADE`, indexed
+  by `idx_auth_tokens_client` so a client delete's cascade does not scan every token),
   `oauth_clients`, `auth_codes` (with the same `minted_by_family` ancestry and
   `idx_auth_codes_client`, so dynamic client registration's unused-client probes use an index rather
   than scanning every code ever issued), `auth_compromised_families` (every family a compromise

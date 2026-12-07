@@ -15,6 +15,7 @@ async fn poison_next_revoke_makes_revoke_token_report_false_once() {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     store.insert_token(&token).await.unwrap();
 
@@ -43,6 +44,7 @@ async fn poison_next_insert_token_fails_the_next_insert_only() {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
 
     store.poison_next_insert_token().await;

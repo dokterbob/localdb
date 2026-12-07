@@ -136,6 +136,14 @@ pub struct AuthTokenRow {
     /// `None` for keys minted with no session in scope (e.g.
     /// `issue_api_key`, invite redemption).
     pub minted_by_family: Option<String>,
+    /// The OAuth client whose authorization-code exchange started this
+    /// token's session, carried unchanged through every rotation. A refresh
+    /// is honored only when it presents this same `client_id`
+    /// (`AuthService::rotate_refresh_token`), so a refresh token lifted from
+    /// one client cannot be redeemed as another. `None` for API keys, which
+    /// no OAuth client obtains. References `oauth_clients(id)`: deleting the
+    /// client deletes its tokens.
+    pub client_id: Option<String>,
 }
 
 /// A persisted OAuth2 authorization code (RFC 6749 §4.1).
@@ -393,7 +401,9 @@ pub trait AuthStore: Send + Sync + 'static {
     /// key or session from a credential whose session is revoked between an
     /// OAuth authorization and the token exchange that redeems it, or
     /// concurrently with a reuse-detected revocation racing the same insert.
-    /// A `None` `minted_by_family` is never refused.
+    /// A `None` `minted_by_family` is never refused. A `Some(client_id)`
+    /// must name the built-in client or a row in `oauth_clients` (a foreign
+    /// key in the real schema).
     async fn insert_token(&self, token: &AuthTokenRow) -> Result<(), Error>;
     /// Consume the old refresh token and insert both replacements atomically;
     /// errors leave all three rows unchanged. See [`RotateOutcome`] for what

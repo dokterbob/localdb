@@ -16,18 +16,30 @@ fn ctx_with_config(config_file: &std::path::Path) -> CliContext {
 }
 
 /// A mock `/token` endpoint answering every `grant_type=refresh_token` POST
-/// with a fixed rotated pair, regardless of which refresh token was sent —
-/// enough to exercise `CliBearerSource` without reproducing
-/// `daemon_client`'s own refresh-grant mock.
+/// that names the `localdb-cli` client with a fixed rotated pair,
+/// regardless of which refresh token was sent — enough to exercise
+/// `CliBearerSource` without reproducing `daemon_client`'s own
+/// refresh-grant mock. A POST without that `client_id` gets
+/// `invalid_grant`, as the daemon answers it.
 async fn start_mock_token_endpoint() -> (u16, tokio::task::JoinHandle<()>) {
     let app = axum::Router::new().route(
         "/token",
-        axum::routing::post(|| async {
-            axum::Json(serde_json::json!({
-                "access_token": "new_access",
-                "refresh_token": "new_refresh",
-                "expires_in": 3600
-            }))
+        axum::routing::post(|body: String| async move {
+            if body.contains("grant_type=refresh_token") && body.contains("client_id=localdb-cli") {
+                (
+                    axum::http::StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "access_token": "new_access",
+                        "refresh_token": "new_refresh",
+                        "expires_in": 3600
+                    })),
+                )
+            } else {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"error": "invalid_grant"})),
+                )
+            }
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -86,6 +86,7 @@ async fn try_delete_user_unless_last_admin_cascades_tokens_and_grants() {
             family_id: None,
             rotated_from: None,
             minted_by_family: None,
+            client_id: None,
         })
         .await
         .unwrap();

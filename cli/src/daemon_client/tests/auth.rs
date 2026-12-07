@@ -52,7 +52,9 @@ fn start_refresh_mock_daemon() -> u16 {
 }
 
 /// `POST {token_prefix}/token` with `grant_type=refresh_token&refresh_token=old_refresh`
-/// answers a fresh `new_access`/`new_refresh` pair, anything else `invalid_grant`.
+/// and `client_id=localdb-cli` answers a fresh `new_access`/`new_refresh`
+/// pair, anything else `invalid_grant` — the daemon refuses a refresh that
+/// does not name the client the session is bound to.
 ///
 /// Returns the bound port plus `(token_calls, unauthorized_calls)` counters
 /// so a proactive-refresh test can assert the stale/soon-to-expire token was
@@ -110,6 +112,7 @@ fn start_refresh_mock_daemon_with_prefix(
                 token_calls_for_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if body.contains("grant_type=refresh_token")
                     && body.contains("refresh_token=old_refresh")
+                    && body.contains("client_id=localdb-cli")
                 {
                     let json = r#"{"access_token":"new_access","refresh_token":"new_refresh","expires_in":3600,"token_type":"Bearer"}"#;
                     format!(

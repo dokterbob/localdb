@@ -43,6 +43,7 @@ fn credential(id: &str, user_id: &str, secret_hash: &str) -> AuthTokenRow {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     }
 }
 

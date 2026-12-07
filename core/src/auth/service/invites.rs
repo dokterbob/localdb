@@ -188,7 +188,7 @@ impl<S: AuthStore> AuthService<S> {
                     created_at: now_rfc3339(),
                 };
                 let credential =
-                    Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None);
+                    Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None, None);
                 let minted = mint_secret();
                 let auth_code = AuthCodeRow {
                     id: new_ulid(),
@@ -280,7 +280,8 @@ impl<S: AuthStore> AuthService<S> {
             role: Role::Member,
             created_at: now_rfc3339(),
         };
-        let credential = Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None);
+        let credential =
+            Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None, None);
 
         if !self
             .store
@@ -468,7 +469,7 @@ impl<S: AuthStore> AuthService<S> {
                 };
 
                 let credential =
-                    Self::prepare_token(user_id, TokenKind::ApiKey, None, None, None, None);
+                    Self::prepare_token(user_id, TokenKind::ApiKey, None, None, None, None, None);
                 match self
                     .store
                     .collect_access_request(request_id, &now_rfc3339(), &credential.row)

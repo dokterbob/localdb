@@ -21,32 +21,38 @@ impl<S: AuthStore> AuthService<S> {
     /// closure) — and `AuthStore::insert_token` refuses to mint this session
     /// at all if that ancestor was already compromised before the exchange
     /// completed.
+    ///
+    /// `client_id` is the OAuth client that redeemed the authorization
+    /// code. Both tokens are bound to it (`AuthTokenRow::client_id`), and
+    /// every rotation carries the binding forward, so only that client can
+    /// ever refresh this session.
     pub async fn issue_session(
         &self,
         user_id: &str,
+        client_id: &str,
         minted_by_family: Option<String>,
     ) -> Result<(IssuedToken, IssuedToken), Error> {
         let family = new_ulid();
-        let access = self
-            .issue_token(
-                user_id,
-                TokenKind::Access,
-                Some(rfc3339_from_now(ACCESS_TOKEN_TTL_SECS)),
-                Some(family.clone()),
-                None,
-                minted_by_family.clone(),
-            )
-            .await?;
-        let refresh = self
-            .issue_token(
-                user_id,
-                TokenKind::Refresh,
-                Some(rfc3339_from_now(REFRESH_TOKEN_TTL_SECS)),
-                Some(family),
-                None,
-                minted_by_family,
-            )
-            .await?;
+        let access = Self::prepare_token(
+            user_id,
+            TokenKind::Access,
+            Some(rfc3339_from_now(ACCESS_TOKEN_TTL_SECS)),
+            Some(family.clone()),
+            None,
+            minted_by_family.clone(),
+            Some(client_id.to_string()),
+        );
+        let access = self.insert_prepared(access).await?;
+        let refresh = Self::prepare_token(
+            user_id,
+            TokenKind::Refresh,
+            Some(rfc3339_from_now(REFRESH_TOKEN_TTL_SECS)),
+            Some(family),
+            None,
+            minted_by_family,
+            Some(client_id.to_string()),
+        );
+        let refresh = self.insert_prepared(refresh).await?;
         Ok((access, refresh))
     }
 
@@ -56,9 +62,17 @@ impl<S: AuthStore> AuthService<S> {
     /// standard mitigation for refresh-token theft. A refresh token revoked
     /// without being rotated (`/revoke`, logout) is a plain `Unauthorized`
     /// with no family sweep.
+    ///
+    /// `client_id` must be the client the session is bound to
+    /// (`AuthTokenRow::client_id`). A different `client_id` — or a refresh
+    /// token bound to no client — is a plain `Unauthorized` with no
+    /// rotation and no sweep: `client_id` is public, so a mismatch proves
+    /// nothing about theft. Reuse of a superseded token is still theft
+    /// whichever `client_id` presents it, so that check runs first.
     pub async fn rotate_refresh_token(
         &self,
         presented_secret: &str,
+        client_id: &str,
     ) -> Result<(IssuedToken, IssuedToken), Error> {
         let hash = hash_secret(presented_secret);
         let token =
@@ -109,13 +123,20 @@ impl<S: AuthStore> AuthService<S> {
             });
         }
 
+        if token.client_id.as_deref() != Some(client_id) {
+            return Err(Error::Unauthorized {
+                message: "refresh token was not issued to this client".to_string(),
+            });
+        }
+
         let family = token.family_id.clone().unwrap_or_else(new_ulid);
         // Both replacements inherit the rotated-away token's own ancestry
         // (`minted_by_family`), so every row of a session created by
         // authorizing with another session's credential keeps carrying that
         // ancestor forward through every rotation — reuse detection on the
         // ancestor's family still reaches this session's current tokens,
-        // however many times it has rotated since.
+        // however many times it has rotated since. They inherit its
+        // `client_id` too, so the client binding never lapses.
         let new_refresh = Self::prepare_token(
             &token.user_id,
             TokenKind::Refresh,
@@ -123,6 +144,7 @@ impl<S: AuthStore> AuthService<S> {
             Some(family.clone()),
             Some(token.id.clone()),
             token.minted_by_family.clone(),
+            token.client_id.clone(),
         );
         // The rotated access token joins the same family as the refresh
         // token it was minted alongside, so reuse detection below (and any
@@ -135,6 +157,7 @@ impl<S: AuthStore> AuthService<S> {
             Some(family.clone()),
             None,
             token.minted_by_family.clone(),
+            token.client_id.clone(),
         );
         match self
             .store

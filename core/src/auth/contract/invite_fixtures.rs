@@ -43,5 +43,6 @@ pub(super) fn credential_for(user_id: &str) -> AuthTokenRow {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     }
 }

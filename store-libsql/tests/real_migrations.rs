@@ -1169,7 +1169,8 @@ const AUTH_TABLES: [&str; 10] = [
 ];
 
 /// One row in every auth table, including the single-use and revocation
-/// markers (`access_requests.collected_at`, `auth_tokens.minted_by_family`,
+/// markers and bindings (`access_requests.collected_at`,
+/// `auth_tokens.minted_by_family`, `auth_tokens.client_id`,
 /// `auth_codes.minted_by_family`, `auth_compromised_families`) a partial
 /// downgrade could otherwise strip while keeping the rows they guard.
 async fn seed_auth_rows(conn: &Connection) {
@@ -1178,16 +1179,18 @@ async fn seed_auth_rows(conn: &Connection) {
         format!("INSERT INTO users (id, name, role, created_at) VALUES ('admin', 'admin', 'admin', '{ts}')"),
         format!("INSERT INTO users (id, name, role, created_at) VALUES ('bob', 'bob', 'reader', '{ts}')"),
         format!(
-            "INSERT INTO auth_tokens (id, user_id, kind, secret_hash, created_at, family_id) \
-             VALUES ('session-1', 'admin', 'session', 'hash-session', '{ts}', 'fam-1')"
+            "INSERT INTO oauth_clients (id, client_name, created_at) \
+             VALUES ('client-1', 'registered', '{ts}')"
+        ),
+        format!(
+            "INSERT INTO auth_tokens (id, user_id, kind, secret_hash, created_at, family_id, \
+             client_id) \
+             VALUES ('session-1', 'admin', 'session', 'hash-session', '{ts}', 'fam-1', \
+             'client-1')"
         ),
         format!(
             "INSERT INTO auth_tokens (id, user_id, kind, secret_hash, created_at, minted_by_family) \
              VALUES ('key-1', 'admin', 'api_key', 'hash-key', '{ts}', 'fam-1')"
-        ),
-        format!(
-            "INSERT INTO oauth_clients (id, client_name, created_at) \
-             VALUES ('client-1', 'registered', '{ts}')"
         ),
         format!(
             "INSERT INTO auth_codes (id, client_id, user_id, code_hash, code_challenge, \

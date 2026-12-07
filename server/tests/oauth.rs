@@ -489,7 +489,11 @@ async fn setup_code_still_bootstraps_first_admin_when_only_members_exist() {
 async fn revoke_makes_refresh_unusable_and_unknown_token_still_returns_200() {
     let (_dir, state, app) = make_enforced_app().await;
     let user = state.auth().create_user("erin", Role::Admin).await.unwrap();
-    let issued = state.auth().issue_refresh_token(&user.id).await.unwrap();
+    let issued = state
+        .auth()
+        .issue_refresh_token(&user.id, CLIENT_ID)
+        .await
+        .unwrap();
 
     let resp = post_form(app.clone(), "/revoke", &[("token", issued.secret.as_str())]).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -500,6 +504,7 @@ async fn revoke_makes_refresh_unusable_and_unknown_token_still_returns_200() {
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", issued.secret.as_str()),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -525,7 +530,11 @@ async fn refresh_grant_rotates_and_reuse_revokes_family() {
         .create_user("frank", Role::Admin)
         .await
         .unwrap();
-    let issued = state.auth().issue_refresh_token(&user.id).await.unwrap();
+    let issued = state
+        .auth()
+        .issue_refresh_token(&user.id, CLIENT_ID)
+        .await
+        .unwrap();
 
     let resp = post_form(
         app.clone(),
@@ -533,6 +542,7 @@ async fn refresh_grant_rotates_and_reuse_revokes_family() {
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", issued.secret.as_str()),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -549,6 +559,7 @@ async fn refresh_grant_rotates_and_reuse_revokes_family() {
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", issued.secret.as_str()),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -560,6 +571,7 @@ async fn refresh_grant_rotates_and_reuse_revokes_family() {
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &new_refresh),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -642,6 +654,7 @@ async fn reuse_detection_revokes_initial_access_token_and_keys_minted_under_the_
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &initial_refresh),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -658,6 +671,7 @@ async fn reuse_detection_revokes_initial_access_token_and_keys_minted_under_the_
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &initial_refresh),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -764,6 +778,7 @@ async fn reuse_detection_on_a_revokes_a_session_created_by_authorizing_with_as_c
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &refresh_a),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -775,6 +790,7 @@ async fn reuse_detection_on_a_revokes_a_session_created_by_authorizing_with_as_c
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &refresh_a),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -812,6 +828,7 @@ async fn public_oauth_routes_reachable_without_bearer_but_v1_still_401() {
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", "ldb_nope"),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;

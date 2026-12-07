@@ -26,6 +26,7 @@ async fn expired_token_rejected() {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     svc.store.insert_token(&row).await.unwrap();
     let err = svc.authenticate(&minted.secret).await.unwrap_err();
@@ -79,9 +80,15 @@ async fn access_token_last_used_not_touched() {
 async fn refresh_rotation_happy_path() {
     let svc = service();
     let user = svc.create_user("frank", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
-    let (new_access, new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let (new_access, new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     assert_eq!(new_refresh.row.family_id, refresh.row.family_id);
     assert_eq!(new_refresh.row.rotated_from, Some(refresh.row.id.clone()));
@@ -104,12 +111,21 @@ async fn refresh_rotation_happy_path() {
 async fn reused_rotated_refresh_token_revokes_family_and_fails() {
     let svc = service();
     let user = svc.create_user("gina", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
-    let (_new_access, new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let (_new_access, new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     // Reuse the OLD (now-revoked) refresh secret — theft scenario.
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     // The whole family — including the freshly rotated replacement —
@@ -139,7 +155,10 @@ async fn expired_and_revoked_refresh_token_is_plain_401_and_does_not_revoke_the_
     // touched.
     let svc = service();
     let user = svc.create_user("yara", Role::Admin).await.unwrap();
-    let (live_access, live_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (live_access, live_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = live_refresh.row.family_id.clone().unwrap();
 
     let minted = mint_secret();
@@ -155,16 +174,23 @@ async fn expired_and_revoked_refresh_token_is_plain_401_and_does_not_revoke_the_
         family_id: Some(family),
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     svc.store.insert_token(&stale).await.unwrap();
 
-    let err = svc.rotate_refresh_token(&minted.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&minted.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     // Neither the family's live access token nor its live refresh token was
     // touched by the stale token's rejection.
     assert!(svc.authenticate(&live_access.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&live_refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&live_refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -174,14 +200,22 @@ async fn reuse_revokes_initial_and_rotated_access_tokens() {
     // just later-rotated replacements.
     let svc = service();
     let user = svc.create_user("quentin", Role::Admin).await.unwrap();
-    let (initial_access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (initial_access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     assert_eq!(initial_access.row.family_id, refresh.row.family_id);
 
-    let (rotated_access, rotated_refresh) =
-        svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let (rotated_access, rotated_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     // Reuse the old (now-rotated-away) refresh secret — theft.
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     assert!(
@@ -190,7 +224,7 @@ async fn reuse_revokes_initial_and_rotated_access_tokens() {
     );
     assert!(svc.authenticate(&rotated_access.secret).await.is_err());
     assert!(svc
-        .rotate_refresh_token(&rotated_refresh.secret)
+        .rotate_refresh_token(&rotated_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_err());
 }
@@ -199,7 +233,10 @@ async fn reuse_revokes_initial_and_rotated_access_tokens() {
 async fn reuse_revokes_tainted_api_keys_transitively_but_not_untainted_ones() {
     let svc = service();
     let user = svc.create_user("rosa", Role::Admin).await.unwrap();
-    let (_access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (_access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = refresh.row.family_id.clone().unwrap();
 
     // A key minted directly under the session family.
@@ -217,8 +254,14 @@ async fn reuse_revokes_tainted_api_keys_transitively_but_not_untainted_ones() {
     // An untainted key, minted with no session in scope.
     let untainted = svc.issue_api_key(&user.id).await.unwrap();
 
-    let (_new_access, _new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let (_new_access, _new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     assert!(svc.authenticate(&tainted.secret).await.is_err());
@@ -236,7 +279,10 @@ async fn revoke_by_secret_on_refresh_revokes_access_but_not_a_tainted_key() {
     // session. `revoke_compromised_family` is reuse-detection-only.
     let svc = service();
     let user = svc.create_user("sam", Role::Admin).await.unwrap();
-    let (access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = refresh.row.family_id.clone().unwrap();
     let tainted = svc
         .issue_api_key_minted_by(&user.id, Some(family))
@@ -253,7 +299,10 @@ async fn revoke_by_secret_on_refresh_revokes_access_but_not_a_tainted_key() {
 async fn authenticate_with_origin_resolves_origin_per_token_kind() {
     let svc = service();
     let user = svc.create_user("tina", Role::Admin).await.unwrap();
-    let (access, _refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, _refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = access.row.family_id.clone().unwrap();
 
     let (_principal, origin) = svc.authenticate_with_origin(&access.secret).await.unwrap();
@@ -288,11 +337,17 @@ async fn rotate_refresh_token_lost_race_burns_family_and_mints_nothing() {
     // +access pair into the same family.
     let svc = service();
     let user = svc.create_user("river", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     svc.store.poison_next_revoke(&refresh.row.id).await;
 
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     // The family-revoke fallback must still have caught the original
@@ -323,7 +378,10 @@ async fn rotate_refresh_token_lost_race_burns_family_and_mints_nothing() {
 async fn authenticate_rejects_refresh_token_as_bearer_credential() {
     let svc = service();
     let user = svc.create_user("sasha", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     let err = svc.authenticate(&refresh.secret).await.unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -361,13 +419,19 @@ async fn revoke_by_secret_revokes_api_key() {
 async fn revoke_by_secret_revokes_whole_refresh_family() {
     let svc = service();
     let user = svc.create_user("pia", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
-    let (_new_access, new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
+    let (_new_access, new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     assert!(svc.revoke_by_secret(&new_refresh.secret).await.unwrap());
 
     let err = svc
-        .rotate_refresh_token(&new_refresh.secret)
+        .rotate_refresh_token(&new_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -377,7 +441,10 @@ async fn revoke_by_secret_revokes_whole_refresh_family() {
 async fn revoke_by_secret_with_an_expired_refresh_token_leaves_the_family_live() {
     let svc = service();
     let user = svc.create_user("ezra", Role::Admin).await.unwrap();
-    let (live_access, live_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (live_access, live_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let minted = mint_secret();
     svc.store
         .insert_token(&AuthTokenRow {
@@ -392,6 +459,7 @@ async fn revoke_by_secret_with_an_expired_refresh_token_leaves_the_family_live()
             family_id: live_refresh.row.family_id.clone(),
             rotated_from: None,
             minted_by_family: None,
+            client_id: None,
         })
         .await
         .unwrap();
@@ -399,7 +467,10 @@ async fn revoke_by_secret_with_an_expired_refresh_token_leaves_the_family_live()
     assert!(!svc.revoke_by_secret(&minted.secret).await.unwrap());
 
     assert!(svc.authenticate(&live_access.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&live_refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&live_refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -421,9 +492,15 @@ async fn revoke_by_secret_already_revoked_returns_false() {
 async fn failed_rotation_keeps_original_refresh_usable() {
     let svc = service();
     let user = svc.create_user("rotation", Role::Member).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
     svc.store.poison_next_insert_token().await;
-    assert!(svc.rotate_refresh_token(&refresh.secret).await.is_err());
+    assert!(svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_err());
     assert_eq!(
         svc.store
             .list_tokens_for_user(&user.id)
@@ -432,7 +509,10 @@ async fn failed_rotation_keeps_original_refresh_usable() {
             .len(),
         1
     );
-    assert!(svc.rotate_refresh_token(&refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 // -----------------------------------------------------------------
@@ -446,7 +526,10 @@ async fn failed_rotation_keeps_original_refresh_usable() {
 async fn compromised_family_refuses_a_new_key_mint_after_the_sweep() {
     let svc = service();
     let user = svc.create_user("uma", Role::Admin).await.unwrap();
-    let (access, _refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, _refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = access.row.family_id.clone().unwrap();
 
     svc.store.revoke_compromised_family(&family).await.unwrap();
@@ -476,7 +559,10 @@ async fn compromised_family_refuses_a_new_key_mint_after_the_sweep() {
 async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
     let svc = service();
     let user = svc.create_user("victor", Role::Admin).await.unwrap();
-    let (access_a, refresh_a) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access_a, refresh_a) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family_a = access_a.row.family_id.clone().unwrap();
 
     // Authorize with A's access token: the auth code inherits A's family as
@@ -504,7 +590,10 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         .unwrap();
     assert_eq!(origin, Some(family_a.clone()));
 
-    let (access_b, refresh_b) = svc.issue_session(&user.id, origin).await.unwrap();
+    let (access_b, refresh_b) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, origin)
+        .await
+        .unwrap();
     let family_b = access_b.row.family_id.clone().unwrap();
     assert_ne!(family_a, family_b, "B is its own, distinct session");
 
@@ -514,10 +603,12 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         .unwrap();
 
     // Reuse detection on A's own refresh token.
-    let (rotated_access_a, rotated_refresh_a) =
-        svc.rotate_refresh_token(&refresh_a.secret).await.unwrap();
+    let (rotated_access_a, rotated_refresh_a) = svc
+        .rotate_refresh_token(&refresh_a.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
     let err = svc
-        .rotate_refresh_token(&refresh_a.secret)
+        .rotate_refresh_token(&refresh_a.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -527,10 +618,13 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         "A's own rotated access token must die too"
     );
     assert!(svc.authenticate(&access_b.secret).await.is_err());
-    assert!(svc.rotate_refresh_token(&refresh_b.secret).await.is_err());
+    assert!(svc
+        .rotate_refresh_token(&refresh_b.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_err());
     assert!(svc.authenticate(&key_under_b.secret).await.is_err());
     assert!(svc
-        .rotate_refresh_token(&rotated_refresh_a.secret)
+        .rotate_refresh_token(&rotated_refresh_a.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_err());
 }
@@ -539,11 +633,14 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
 async fn logout_of_a_leaves_b_and_its_keys_working_and_later_mints_under_a_still_succeed() {
     let svc = service();
     let user = svc.create_user("wendy", Role::Admin).await.unwrap();
-    let (_access_a, refresh_a) = svc.issue_session(&user.id, None).await.unwrap();
+    let (_access_a, refresh_a) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family_a = refresh_a.row.family_id.clone().unwrap();
 
     let (access_b, refresh_b) = svc
-        .issue_session(&user.id, Some(family_a.clone()))
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, Some(family_a.clone()))
         .await
         .unwrap();
     let key_under_b = svc
@@ -556,7 +653,10 @@ async fn logout_of_a_leaves_b_and_its_keys_working_and_later_mints_under_a_still
 
     assert!(svc.authenticate(&access_b.secret).await.is_ok());
     assert!(svc.authenticate(&key_under_b.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&refresh_b.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&refresh_b.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 
     // A's family was never marked compromised by an ordinary logout, so a
     // later mint under it still succeeds.
@@ -571,16 +671,21 @@ async fn logout_of_a_leaves_b_and_its_keys_working_and_later_mints_under_a_still
 async fn a_rotated_descendant_token_still_carries_the_ancestor_family() {
     let svc = service();
     let user = svc.create_user("xena", Role::Admin).await.unwrap();
-    let (_access_a, refresh_a) = svc.issue_session(&user.id, None).await.unwrap();
+    let (_access_a, refresh_a) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family_a = refresh_a.row.family_id.clone().unwrap();
 
     let (_access_b, refresh_b) = svc
-        .issue_session(&user.id, Some(family_a.clone()))
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, Some(family_a.clone()))
         .await
         .unwrap();
 
-    let (rotated_access_b, rotated_refresh_b) =
-        svc.rotate_refresh_token(&refresh_b.secret).await.unwrap();
+    let (rotated_access_b, rotated_refresh_b) = svc
+        .rotate_refresh_token(&refresh_b.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
     assert_eq!(
         rotated_access_b.row.minted_by_family,
         Some(family_a.clone())

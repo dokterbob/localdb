@@ -252,6 +252,13 @@ manually-typed client ID:
    code will be sent to. For a non-loopback redirect it also warns that the code goes to that
    external site: continue only if you started the sign-in yourself.
 
+6. It refreshes the session with `POST /token` (`grant_type=refresh_token`), sending the refresh
+   token **and the same `client_id`**. The session is bound to the client that obtained it: a
+   refresh without `client_id` is `400 invalid_request`, and one naming any other client is
+   `400 invalid_grant` — the refresh token stays valid for its own client either way. Presenting a
+   refresh token that a rotation already replaced is treated as theft and revokes the session,
+   whichever `client_id` sends it.
+
 **Base URL resolution.** `<base>` in every URL above is `server.public_url` when configured (trimmed
 of a trailing slash), or otherwise derived from the request's own `Host` header. Set
 `server.public_url` whenever the daemon sits behind a TLS-terminating reverse proxy for remote use —
