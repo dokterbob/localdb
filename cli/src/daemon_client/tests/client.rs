@@ -207,6 +207,50 @@ fn encode_path_segment_escapes_query_and_path_delimiters() {
     assert_eq!(encode_path_segment("a/b"), "a%2Fb");
 }
 
+/// A name encoded with `encode_path_segment` travels as exactly one path
+/// segment and decodes back to itself on the daemon's side (axum's `Path`
+/// extractor, as the grant routes use), whatever URL delimiters it holds.
+#[tokio::test]
+async fn encode_path_segment_round_trips_through_a_path_extractor() {
+    use axum::extract::Path;
+    use axum::routing::delete;
+
+    let router = Router::new().route(
+        "/v1/stores/{store}/grants/{user}",
+        delete(|Path((store, user)): Path<(String, String)>| async move {
+            axum::Json(serde_json::json!({ "store": store, "user": user }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    for (store, user) in [
+        ("my docs#1", "a/b?c#d%e f"),
+        ("%2E%2E", "..%2F"),
+        ("é", "~.-_"),
+    ] {
+        let url = format!(
+            "http://{addr}/v1/stores/{}/grants/{}",
+            encode_path_segment(store),
+            encode_path_segment(user)
+        );
+        let echoed: serde_json::Value = client
+            .delete(&url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(echoed["store"], store);
+        assert_eq!(echoed["user"], user);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // walk_daemon_pages: cursor separator
 // ---------------------------------------------------------------------------

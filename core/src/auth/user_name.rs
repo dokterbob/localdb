@@ -23,7 +23,10 @@ pub const MAX_USER_NAME_CHARS: usize = 64;
 /// - a name longer than [`MAX_USER_NAME_CHARS`];
 /// - a name that parses as a ULID, the shape of every user ID: routes that
 ///   accept "a user name or ID" could otherwise resolve one user's name to
-///   another user's ID.
+///   another user's ID;
+/// - `.` or `..`: as the `{user}` path segment of a grant route, URL
+///   normalisation resolves either as a dot-segment (even percent-encoded),
+///   so a user so named could be granted a store but never have it revoked.
 pub fn validate_user_name(name: &str) -> Result<&str, Error> {
     let name = name.trim();
     let reject = |message: &str| {
@@ -44,6 +47,9 @@ pub fn validate_user_name(name: &str) -> Result<&str, Error> {
     }
     if Ulid::from_string(name).is_ok() {
         return reject("user name must not have the shape of a user id");
+    }
+    if name == "." || name == ".." {
+        return reject("user name must not be '.' or '..'");
     }
     Ok(name)
 }

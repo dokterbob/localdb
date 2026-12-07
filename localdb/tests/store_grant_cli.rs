@@ -99,6 +99,17 @@ const REVOKED_BODY: &str =
 /// A daemon that answers every `DELETE /v1/stores/docs/grants/alice` with
 /// `status` and `body`, counting the requests in the returned counter.
 fn start_revoke_mock_daemon(status: &'static str, body: &'static str) -> (u16, Arc<AtomicUsize>) {
+    start_mock_daemon_for("DELETE /v1/stores/docs/grants/alice ", status, body)
+}
+
+/// A daemon that answers every request whose request line starts with
+/// `request_prefix` with `status` and `body`, counting those requests in
+/// the returned counter; anything else is a `404`.
+fn start_mock_daemon_for(
+    request_prefix: &'static str,
+    status: &'static str,
+    body: &'static str,
+) -> (u16, Arc<AtomicUsize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock daemon");
     let port = listener.local_addr().unwrap().port();
     let deletes = Arc::new(AtomicUsize::new(0));
@@ -123,16 +134,15 @@ fn start_revoke_mock_daemon(status: &'static str, body: &'static str) -> (u16, A
             let mut request_body = vec![0u8; content_length];
             let _ = reader.read_exact(&mut request_body);
 
-            let (status, json_body) =
-                if request_line.starts_with("DELETE /v1/stores/docs/grants/alice ") {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    (status, body)
-                } else {
-                    (
-                        "404 Not Found",
-                        r#"{"code":"internal","message":"unhandled mock route"}"#,
-                    )
-                };
+            let (status, json_body) = if request_line.starts_with(request_prefix) {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (status, body)
+            } else {
+                (
+                    "404 Not Found",
+                    r#"{"code":"internal","message":"unhandled mock route"}"#,
+                )
+            };
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json_body}",
                 json_body.len()
@@ -215,6 +225,45 @@ fn store_revoke_json_without_the_store_identity_is_an_internal_error() {
             "the DELETE is not retried"
         );
     }
+}
+
+/// Through a daemon, `store grant` puts the store name in the path and the
+/// user in the JSON body, and `store revoke` puts both in the path: each
+/// path segment is percent-encoded whole, so a name carrying `/`, `?`, `#`,
+/// `%` or a space reaches the daemon as one segment that decodes back to it.
+#[test]
+fn grant_and_revoke_via_daemon_percent_encode_each_path_segment() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    let store = "my docs#1";
+    let user = "a/b?c#d%e f";
+
+    let (port, grants) = start_mock_daemon_for(
+        "POST /v1/stores/my%20docs%231/grants ",
+        "200 OK",
+        r#"{"store":{"id":"s1","name":"my docs#1"},"user_id":"u1","user_name":"a/b?c#d%e f"}"#,
+    );
+    cmd_with_dir(&dir)
+        .env("LOCALDB_DAEMON_URL", format!("http://127.0.0.1:{port}"))
+        .env("LOCALDB_API_KEY", "ldb_admin_key")
+        .args(["--json", "store", "grant", store, user])
+        .assert()
+        .success();
+    assert_eq!(grants.load(Ordering::SeqCst), 1);
+
+    let (port, revokes) = start_mock_daemon_for(
+        "DELETE /v1/stores/my%20docs%231/grants/a%2Fb%3Fc%23d%25e%20f ",
+        "200 OK",
+        r#"{"store":{"id":"s1","name":"my docs#1"},"user_id":"u1","user_name":"a/b?c#d%e f"}"#,
+    );
+    let revoked = json_stdout(
+        cmd_with_dir(&dir)
+            .env("LOCALDB_DAEMON_URL", format!("http://127.0.0.1:{port}"))
+            .env("LOCALDB_API_KEY", "ldb_admin_key")
+            .args(["--json", "store", "revoke", store, user, "--yes"]),
+    );
+    assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    assert_eq!(revoked["user"], user);
 }
 
 /// Embedded `store grant`/`store revoke` refuse an identifier that is one

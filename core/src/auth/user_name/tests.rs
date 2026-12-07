@@ -39,3 +39,13 @@ fn a_ulid_shaped_name_is_rejected_in_either_case() {
     // 26 characters that are not a ULID are an ordinary name.
     assert!(validate_user_name("abcdefghijklmnopqrstuvwxyz").is_ok());
 }
+
+#[test]
+fn a_dot_segment_name_is_rejected_but_dots_elsewhere_are_not() {
+    assert!(rejected("."));
+    assert!(rejected(".."));
+    assert!(rejected(" .. "));
+    assert!(validate_user_name("...").is_ok());
+    assert!(validate_user_name(".alice").is_ok());
+    assert!(validate_user_name("a.b").is_ok());
+}
