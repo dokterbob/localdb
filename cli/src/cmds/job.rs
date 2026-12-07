@@ -48,7 +48,7 @@ const JOB_LIST_REJECT_MESSAGE: &str =
 /// *remote* daemon that never needed the local config at all.
 async fn resolve_daemon_base_url_or_exit(ctx: &CliContext) -> String {
     if let Some(url) = ctx.daemon_url.as_deref() {
-        return url.to_string();
+        return crate::credentials::normalize_base_url(url).to_string();
     }
     let config_loader = load_config_scaffolded(ctx).await;
     // `ctx.daemon_url` is `None` here (handled above), so this call is
@@ -65,14 +65,18 @@ async fn resolve_daemon_base_url_or_exit(ctx: &CliContext) -> String {
 /// `server::build_router` instance (mirroring
 /// `cli::job_attach::attach_daemon_job`'s testing style) without going
 /// through `exit_err`'s process-exiting error path.
-pub(crate) async fn cancel_daemon_job(base_url: &str, id: &str) -> Result<IndexJob, Error> {
+pub(crate) async fn cancel_daemon_job(
+    ctx: &CliContext,
+    base_url: &str,
+    id: &str,
+) -> Result<IndexJob, Error> {
     // `id` is percent-encoded before it's interpolated into the URL path
     // segment — see `encode_path_segment`'s doc comment; same class of bug
     // as `store remove`/`source remove`'s DELETE call sites
     // (`cli/src/cmds/store.rs`, `cli/src/cmds/source.rs`), which this
     // mirrors.
     let url = format!("{base_url}/v1/jobs/{}", encode_path_segment(id));
-    let v = daemon_request_async(reqwest::Method::DELETE, &url, None).await?;
+    let v = daemon_request_async(ctx, base_url, reqwest::Method::DELETE, &url, None).await?;
     serde_json::from_value(v).map_err(|e| Error::Internal {
         message: format!("cannot parse job from daemon: {}", e),
         correlation_id: "daemon_job_cancel_parse".to_string(),
@@ -90,7 +94,7 @@ pub(crate) async fn run_job_cancel_async(ctx: &CliContext, id: &str) {
 
     let base_url = resolve_daemon_base_url_or_exit(ctx).await;
 
-    match cancel_daemon_job(&base_url, id).await {
+    match cancel_daemon_job(ctx, &base_url, id).await {
         Ok(job) => {
             if ctx.json {
                 print_json(&serde_json::json!({
@@ -110,9 +114,12 @@ pub(crate) async fn run_job_cancel_async(ctx: &CliContext, id: &str) {
 }
 
 /// `GET /v1/jobs` against a running daemon, parsing the full job list.
-pub(crate) async fn list_daemon_jobs(base_url: &str) -> Result<Vec<IndexJob>, Error> {
+pub(crate) async fn list_daemon_jobs(
+    ctx: &CliContext,
+    base_url: &str,
+) -> Result<Vec<IndexJob>, Error> {
     let url = format!("{base_url}/v1/jobs");
-    let v = daemon_request_async(reqwest::Method::GET, &url, None).await?;
+    let v = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
     serde_json::from_value(v).map_err(|e| Error::Internal {
         message: format!("cannot parse job list from daemon: {}", e),
         correlation_id: "daemon_job_list_parse".to_string(),
@@ -130,7 +137,7 @@ pub(crate) async fn run_job_list_async(ctx: &CliContext) {
 
     let base_url = resolve_daemon_base_url_or_exit(ctx).await;
 
-    match list_daemon_jobs(&base_url).await {
+    match list_daemon_jobs(ctx, &base_url).await {
         Ok(jobs) => {
             if ctx.json {
                 print_json(

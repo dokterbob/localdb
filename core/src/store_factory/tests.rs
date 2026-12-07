@@ -13,7 +13,6 @@ fn default_store_row_uses_explicit_context_for_libsql_row() -> Result<(), Error>
     assert_eq!(row.backend, "libsql");
     assert_eq!(row.indexing_policy, serde_json::to_string(&policy).unwrap());
     assert_eq!(row.policy_version, "v1");
-    assert_eq!(row.acl, "{}");
     assert_eq!(row.created_at, "2026-06-10T12:00:00Z");
 
     Ok(())

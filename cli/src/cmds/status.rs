@@ -42,6 +42,7 @@ pub(crate) struct StoreStatusEntry {
 /// (`build_status_json`/`print_status_human`) consumes this regardless of
 /// which transport produced it.
 pub(crate) struct StatusOutcome {
+    pub(crate) identity: Option<serde_json::Value>,
     pub(crate) daemon_status: String,
     pub(crate) stores: Vec<StoreStatusEntry>,
     pub(crate) db_path: PathBuf,
@@ -169,31 +170,33 @@ pub(crate) fn print_status_human(
     }
 
     println!();
-    println!("database: {}", db_path.display());
-    match db_size.main_bytes {
-        Some(bytes) => {
-            print!("  size: {}", format_bytes(bytes));
-            if let Some(wal) = db_size.wal_bytes {
-                print!(" (+ {} WAL)", format_bytes(wal));
+    if !db_path.as_os_str().is_empty() {
+        println!("database: {}", db_path.display());
+        match db_size.main_bytes {
+            Some(bytes) => {
+                print!("  size: {}", format_bytes(bytes));
+                if let Some(wal) = db_size.wal_bytes {
+                    print!(" (+ {} WAL)", format_bytes(wal));
+                }
+                println!();
             }
-            println!();
+            None => println!("  size: unknown (file not found)"),
         }
-        None => println!("  size: unknown (file not found)"),
-    }
 
-    let total_chunks = total_chunk_count(stores);
-    if let Some(bpc) = bytes_per_chunk(db_size.total_bytes(), total_chunks) {
-        println!(
-            "  ~{} per chunk ({} chunks total)",
-            format_bytes(bpc),
-            total_chunks
-        );
-    }
+        let total_chunks = total_chunk_count(stores);
+        if let Some(bpc) = bytes_per_chunk(db_size.total_bytes(), total_chunks) {
+            println!(
+                "  ~{} per chunk ({} chunks total)",
+                format_bytes(bpc),
+                total_chunks
+            );
+        }
 
-    if !largest_tables.is_empty() {
-        println!("  largest tables:");
-        for t in largest_tables {
-            println!("    {} — {}", t.name, format_bytes(t.bytes));
+        if !largest_tables.is_empty() {
+            println!("  largest tables:");
+            for t in largest_tables {
+                println!("    {} — {}", t.name, format_bytes(t.bytes));
+            }
         }
     }
 }
@@ -249,7 +252,7 @@ impl DaemonAwareCommand for StatusCmd {
                 .join("&");
             format!("{base_url}/v1/status?{query}")
         };
-        let v = daemon_request_async(reqwest::Method::GET, &url, None).await?;
+        let v = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
 
         let daemon_stores: Vec<StoreStatusEntry> = v
             .get("stores")
@@ -293,10 +296,7 @@ impl DaemonAwareCommand for StatusCmd {
         let stores =
             apply_daemon_store_scope(&daemon_stores, |s| s.name.as_str(), ctx, Self::SCOPE_POLICY)?;
 
-        let db = v.get("database").ok_or_else(|| Error::Internal {
-            message: "daemon status response missing 'database' object".to_string(),
-            correlation_id: "daemon_status_shape".to_string(),
-        })?;
+        let db = v.get("database").unwrap_or(&serde_json::Value::Null);
         let db_path = PathBuf::from(db.get("path").and_then(|p| p.as_str()).unwrap_or(""));
         let db_size = DbFileSize {
             main_bytes: db.get("size_bytes").and_then(|n| n.as_u64()),
@@ -313,7 +313,30 @@ impl DaemonAwareCommand for StatusCmd {
             })?
             .unwrap_or_default();
 
+        let mut identity = daemon_request_async(
+            ctx,
+            base_url,
+            reqwest::Method::GET,
+            &format!("{base_url}/v1/auth/me"),
+            None,
+        )
+        .await
+        .ok();
+        if ctx.api_key.is_none() {
+            let expiry = crate::daemon_client::resolved_config_file(ctx)
+                .and_then(|config| {
+                    crate::credentials::lookup_entry(
+                        &crate::credentials::credentials_path(&config),
+                        base_url,
+                    )
+                })
+                .and_then(|entry| entry.access_expires_at);
+            if let (Some(identity), Some(expiry)) = (&mut identity, expiry) {
+                identity["access_expires_at"] = json!(expiry);
+            }
+        }
         Ok(StatusOutcome {
+            identity,
             daemon_status: format!("running ({base_url})"),
             stores,
             db_path,
@@ -342,6 +365,7 @@ impl DaemonAwareCommand for StatusCmd {
             .unwrap_or_default();
 
         Ok(StatusOutcome {
+            identity: None,
             daemon_status: "not running (embedded mode)".to_string(),
             stores,
             db_path,
@@ -367,14 +391,31 @@ pub(crate) async fn run_status_async(ctx: &CliContext) {
     .await;
 
     if ctx.json {
-        print_json(&build_status_json(
+        let mut value = build_status_json(
             &outcome.daemon_status,
             &outcome.stores,
             &outcome.db_path,
             outcome.db_size,
             &outcome.largest_tables,
-        ));
+        );
+        if outcome.db_path.as_os_str().is_empty() {
+            value.as_object_mut().unwrap().remove("database");
+        }
+        if let Some(identity) = &outcome.identity {
+            value["identity"] = identity.clone();
+        }
+        print_json(&value);
     } else {
+        if let Some(identity) = &outcome.identity {
+            println!(
+                "identity: {} ({})",
+                identity["name"].as_str().unwrap_or("?"),
+                identity["role"].as_str().unwrap_or("?")
+            );
+            if let Some(expiry) = identity["access_expires_at"].as_str() {
+                println!("token expires: {expiry}");
+            }
+        }
         print_status_human(
             &outcome.daemon_status,
             &outcome.stores,

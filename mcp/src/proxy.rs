@@ -31,6 +31,8 @@
 //! agent from *accidentally* reading another project's docs; it does not
 //! contain a hostile one. See specs/05-surfaces.md §4.2.1.
 
+use std::sync::Arc;
+
 use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -42,6 +44,10 @@ use rmcp::{
     },
     ErrorData as McpError, ServerHandler, ServiceExt,
 };
+
+mod auth;
+use auth::{upstream_http_client, RefreshingHttpClient};
+pub use auth::{BearerSource, RefreshRateLimited, StaticBearer};
 
 /// One store the upstream daemon exposes over MCP, as reported by its own
 /// `list_stores` tool.
@@ -75,14 +81,15 @@ impl ProxyScope {
     /// store the *upstream* would resolve it to, or `None` if it names no
     /// store at all.
     ///
-    /// Id pass before name pass, matching `tools::select_mcp_stores` exactly:
-    /// ids are unique and machine-generated, names are user-chosen and may
-    /// legitimately collide with some other store's id.
+    /// Id pass before name pass, matching `tools::select_mcp_stores` exactly
+    /// — both go through `crate::store_lookup::resolve_by_id_then_name`.
     fn resolve(&self, value: &str) -> Option<&UpstreamStore> {
-        self.upstream_stores
-            .iter()
-            .find(|s| s.id == value)
-            .or_else(|| self.upstream_stores.iter().find(|s| s.name == value))
+        crate::store_lookup::resolve_by_id_then_name(
+            &self.upstream_stores,
+            value,
+            |s| s.id.as_str(),
+            |s| s.name.as_str(),
+        )
     }
 
     /// Whether `id` is inside the scope.
@@ -156,8 +163,23 @@ fn scope_rejection(requested: &str, allowed: &str) -> CallToolResult {
 #[derive(Debug)]
 pub enum ProxyConnectError {
     /// The upstream could not be reached, or its handshake/`list_stores`
-    /// call failed -> `daemon_unreachable`, exit 5.
+    /// call failed for a reason other than authentication ->
+    /// `daemon_unreachable`, exit 5.
     Unreachable(anyhow::Error),
+    /// The upstream rejected the bearer of the connect handshake, or of the
+    /// scoped connect's `list_stores`, with a 401 and there was no
+    /// replacement to retry with -> unauthenticated, exit 6. Distinct from
+    /// `Unreachable`: the daemon answered, and answered that the caller has
+    /// no valid credential, which is a problem `localdb login`/
+    /// `LOCALDB_API_KEY` fixes, not one that goes away by retrying or
+    /// restarting the daemon.
+    Unauthorized,
+    /// The upstream rejected the handshake's or `list_stores`' bearer and
+    /// that request's refresh was rate-limited -> `rate_limited`, exit 5.
+    /// The refresh credential is unspent, so the login is intact and a
+    /// later retry can succeed; reporting `Unauthorized` would wrongly send
+    /// the user to log in again.
+    RefreshRateLimited,
     /// A `--store` name the daemon does not have -> `store_not_found`, exit 3.
     StoreNotFound(String),
 }
@@ -166,12 +188,80 @@ impl std::fmt::Display for ProxyConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unreachable(e) => write!(f, "mcp proxy: upstream unreachable: {e}"),
+            Self::Unauthorized => write!(
+                f,
+                "mcp proxy: upstream rejected the connection as unauthenticated"
+            ),
+            Self::RefreshRateLimited => write!(
+                f,
+                "mcp proxy: the token refresh was rate-limited; retry shortly"
+            ),
             Self::StoreNotFound(name) => write!(f, "store not found: {name}"),
         }
     }
 }
 
 impl std::error::Error for ProxyConnectError {}
+
+/// Classify a failed upstream `initialize` handshake: a transport error
+/// whose cause, anywhere in its `source()` chain, is the upstream rejecting
+/// the connection as unauthenticated becomes
+/// [`ProxyConnectError::Unauthorized`], or
+/// [`ProxyConnectError::RefreshRateLimited`] when the refresh that would
+/// have replaced the rejected bearer was rate-limited; everything else
+/// (connection refused, timeout, protocol mismatch, ...) stays
+/// [`ProxyConnectError::Unreachable`].
+///
+/// Both transports this module builds (`RefreshingHttpClient` and the plain
+/// `reqwest::Client` from `auth::upstream_http_client`) have
+/// `StreamableHttpClient::Error = reqwest::Error`, so the transport-level
+/// error rmcp boxes into `ClientInitializeError::TransportError` is always a
+/// `StreamableHttpError<reqwest::Error>` — the same type
+/// `proxy::auth::is_auth_rejection` already classifies for a rejected
+/// in-session call.
+fn connect_error_from_initialize(error: rmcp::service::ClientInitializeError) -> ProxyConnectError {
+    let failure = match &error {
+        rmcp::service::ClientInitializeError::TransportError { error: boxed, .. } => {
+            credential_failure(boxed.error.as_ref())
+        }
+        _ => None,
+    };
+    failure.unwrap_or_else(|| ProxyConnectError::Unreachable(error.into()))
+}
+
+/// Classify a failed post-handshake request (the scoped connect's
+/// `list_stores`) the same way as a failed handshake, from that request's
+/// own error.
+fn connect_error_from_service(error: ServiceError) -> ProxyConnectError {
+    let failure = match &error {
+        ServiceError::TransportSend(transport) => credential_failure(transport.error.as_ref()),
+        _ => None,
+    };
+    failure.unwrap_or_else(|| ProxyConnectError::Unreachable(error.into()))
+}
+
+/// What a failed request's error chain says about its bearer:
+/// `RefreshRateLimited` when it was rejected and its refresh rate-limited,
+/// `Unauthorized` when it was rejected with no replacement to retry with,
+/// `None` when the failure was about something else.
+fn credential_failure(error: &(dyn std::error::Error + 'static)) -> Option<ProxyConnectError> {
+    let mut cause = Some(error);
+    while let Some(current) = cause {
+        if let Some(http_error) = current
+            .downcast_ref::<rmcp::transport::streamable_http_client::StreamableHttpError<
+            reqwest::Error,
+        >>() {
+            if auth::is_refresh_rate_limited(http_error) {
+                return Some(ProxyConnectError::RefreshRateLimited);
+            }
+            if auth::is_auth_rejection(http_error) {
+                return Some(ProxyConnectError::Unauthorized);
+            }
+        }
+        cause = current.source();
+    }
+    None
+}
 
 /// A `ServerHandler` that proxies every `tools/list`/`tools/call` request to
 /// an upstream rmcp server reached over Streamable HTTP — used when
@@ -213,19 +303,53 @@ impl ProxyHandler {
     /// constructed, the upstream handshake fails (e.g. the daemon went down
     /// between `probe_daemon` succeeding in `cli` and this call), or its
     /// `list_stores` answer cannot be parsed;
+    /// [`ProxyConnectError::Unauthorized`] if the handshake's or
+    /// `list_stores`' bearer was rejected with no replacement;
+    /// [`ProxyConnectError::RefreshRateLimited`] (via `connect_with_auth`)
+    /// if the handshake's or `list_stores`' bearer was rejected and that
+    /// request's refresh was rate-limited;
     /// [`ProxyConnectError::StoreNotFound`] if a requested name is absent
-    /// from the upstream's store set.
+    /// from the upstream's store set. Redirects from the upstream are never
+    /// followed, with or without a bearer.
     pub async fn connect(
         daemon_base_url: &str,
         scope_names: &[String],
     ) -> Result<Self, ProxyConnectError> {
-        let transport = StreamableHttpClientTransport::from_config(
-            StreamableHttpClientTransportConfig::with_uri(format!("{daemon_base_url}/mcp")),
-        );
-        let upstream = rmcp::model::ClientConfig::default()
-            .serve(transport)
-            .await
-            .map_err(|e| ProxyConnectError::Unreachable(e.into()))?;
+        Self::connect_with_auth(daemon_base_url, scope_names, None).await
+    }
+
+    pub async fn connect_with_auth(
+        daemon_base_url: &str,
+        scope_names: &[String],
+        bearer: Option<Arc<dyn BearerSource>>,
+    ) -> Result<Self, ProxyConnectError> {
+        let config =
+            StreamableHttpClientTransportConfig::with_uri(format!("{daemon_base_url}/mcp"));
+        let upstream = match bearer {
+            // No `auth_header` on the config: `RefreshingHttpClient` asks
+            // `source` for a token on every call instead, so a token
+            // refreshed mid-session (by this process or another one) is
+            // picked up on the very next request rather than only at the
+            // next `connect`.
+            Some(source) => {
+                let transport = StreamableHttpClientTransport::with_client(
+                    RefreshingHttpClient::new(source),
+                    config,
+                );
+                rmcp::model::ClientConfig::default()
+                    .serve(transport)
+                    .await
+                    .map_err(connect_error_from_initialize)?
+            }
+            None => {
+                let transport =
+                    StreamableHttpClientTransport::with_client(upstream_http_client(), config);
+                rmcp::model::ClientConfig::default()
+                    .serve(transport)
+                    .await
+                    .map_err(connect_error_from_initialize)?
+            }
+        };
 
         if scope_names.is_empty() {
             return Ok(Self {
@@ -234,9 +358,7 @@ impl ProxyHandler {
             });
         }
 
-        let upstream_stores = fetch_upstream_stores(&upstream)
-            .await
-            .map_err(ProxyConnectError::Unreachable)?;
+        let upstream_stores = fetch_upstream_stores(&upstream).await?;
 
         let mut allowed_ids: Vec<String> = Vec::new();
         for name in scope_names {
@@ -287,7 +409,7 @@ impl ProxyHandler {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::Array(items)) if items.is_empty() => None,
             Some(serde_json::Value::Array(items)) => {
-                let mut names = Vec::with_capacity(items.len());
+                let mut names = Vec::new();
                 for item in items {
                     match item.as_str() {
                         Some(s) => names.push(s.to_string()),
@@ -306,7 +428,7 @@ impl ProxyHandler {
         let effective: Vec<String> = match requested {
             None => scope.allowed_ids.clone(),
             Some(names) => {
-                let mut ids = Vec::with_capacity(names.len());
+                let mut ids = Vec::new();
                 for name in &names {
                     match scope.canonicalize(name) {
                         Ok(id) => ids.push(id),
@@ -458,14 +580,22 @@ impl ProxyHandler {
 /// Ask the upstream for its store set via its own `list_stores` tool.
 async fn fetch_upstream_stores(
     upstream: &RunningService<RoleClient, rmcp::model::ClientConfig>,
-) -> anyhow::Result<Vec<UpstreamStore>> {
+) -> Result<Vec<UpstreamStore>, ProxyConnectError> {
+    // A rejected bearer or a rate-limited refresh is read from this
+    // request's own error, as during the handshake; anything else about the
+    // call or its answer means the daemon is not usable as an upstream.
     let result = upstream
         .call_tool(CallToolRequestParams::new("list_stores"))
-        .await?;
+        .await
+        .map_err(connect_error_from_service)?;
+    parse_upstream_stores(&result).map_err(ProxyConnectError::Unreachable)
+}
+
+fn parse_upstream_stores(result: &CallToolResult) -> anyhow::Result<Vec<UpstreamStore>> {
     if result.is_error == Some(true) {
         anyhow::bail!("upstream list_stores returned an error result");
     }
-    let parsed = parse_result_json(&result)
+    let parsed = parse_result_json(result)
         .ok_or_else(|| anyhow::anyhow!("upstream list_stores returned no parseable JSON"))?;
     let stores = parsed
         .get("stores")

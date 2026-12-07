@@ -11,6 +11,7 @@ fn test_ctx(config: Option<PathBuf>) -> CliContext {
         yes: false,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     }
 }
 

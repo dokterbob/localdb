@@ -28,6 +28,7 @@ pub async fn create_schema(
     create_triggers(conn).await?;
     create_sync_state(conn).await?;
     create_credentials(conn).await?;
+    create_auth_tables(conn).await?;
     Ok(())
 }
 
@@ -316,6 +317,237 @@ async fn create_credentials(conn: &Connection) -> Result<(), libsql::Error> {
         (),
     )
     .await?;
+    Ok(())
+}
+
+/// DDL for the auth subsystem: `users`, `auth_tokens`, `oauth_clients`,
+/// `auth_codes`, `auth_compromised_families`, `store_grants`, `invites`,
+/// `invite_store_grants`, `access_requests` and `pending_bootstrap`, plus
+/// their indexes.
+///
+/// Every statement is byte-for-byte identical to the chain migration
+/// framework's `v9` entry (`create_auth_tables`,
+/// `store-libsql/src/migrations/chain.rs`) so both paths converge on an
+/// identical schema (the write-twice rule — see `docs/migrations.md`): the
+/// drift guard compares `sqlite_master.sql` as SQLite stored it, which is the
+/// source text, whitespace included.
+async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS users (
+            id         TEXT PRIMARY KEY NOT NULL,
+            name       TEXT NOT NULL UNIQUE,
+            role       TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )",
+        (),
+    )
+    .await?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS auth_tokens (
+            id               TEXT PRIMARY KEY NOT NULL,
+            user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind             TEXT NOT NULL,
+            secret_hash      TEXT NOT NULL UNIQUE,
+            expires_at       TEXT,
+            last_used_at     TEXT,
+            revoked_at       TEXT,
+            created_at       TEXT NOT NULL,
+            family_id        TEXT,
+            rotated_from     TEXT,
+            minted_by_family TEXT,
+            client_id        TEXT REFERENCES oauth_clients(id) ON DELETE CASCADE
+        )",
+        (),
+    )
+    .await?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id)",
+        (),
+    )
+    .await?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_family ON auth_tokens(family_id)",
+        (),
+    )
+    .await?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_minted_by_family \
+         ON auth_tokens(minted_by_family)",
+        (),
+    )
+    .await?;
+
+    // Pruning or evicting a dynamically registered client cascades to the
+    // tokens bound to it; without this index each deleted client's cascade
+    // probe is a full scan of `auth_tokens`.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_client ON auth_tokens(client_id)",
+        (),
+    )
+    .await?;
+
+    // OAuth2 dynamic client registration (RFC 7591): `server/src/auth/register.rs`'s
+    // `/register` route calls `AuthService::register_client`, which inserts a
+    // row here via `create_oauth_client`.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS oauth_clients (
+            id            TEXT PRIMARY KEY NOT NULL,
+            client_name   TEXT,
+            redirect_uris TEXT NOT NULL DEFAULT '[]',
+            created_at    TEXT NOT NULL
+        )",
+        (),
+    )
+    .await?;
+
+    // Seed the built-in `localdb-cli` public client
+    // (`localdb_core::auth::LOCALDB_CLI_CLIENT_ID`). Its recognition and
+    // redirect-uri policy (RFC 8252 §7.3 loopback exception) are pure-core
+    // logic (`localdb_core::auth::validate_redirect_uri`) — this row exists
+    // solely so `auth_codes.client_id`'s FK constraint is satisfiable when
+    // `/authorize` issues a code for it; `redirect_uris` is left empty here
+    // since the actual policy is enforced in `core`, not read from this row.
+    conn.execute(
+        "INSERT OR IGNORE INTO oauth_clients (id, client_name, redirect_uris, created_at) \
+         VALUES ('localdb-cli', 'localdb CLI', '[]', '1970-01-01T00:00:00Z')",
+        (),
+    )
+    .await?;
+
+    // OAuth2 authorization codes (code+PKCE flow, `server/src/auth/oauth.rs`).
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS auth_codes (
+            id                    TEXT PRIMARY KEY NOT NULL,
+            client_id             TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+            user_id               TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code_hash             TEXT NOT NULL UNIQUE,
+            code_challenge        TEXT NOT NULL,
+            code_challenge_method TEXT NOT NULL DEFAULT 'S256',
+            redirect_uri          TEXT NOT NULL,
+            expires_at            TEXT NOT NULL,
+            consumed_at           TEXT,
+            created_at            TEXT NOT NULL,
+            minted_by_family      TEXT,
+            issued_family_id      TEXT
+        )",
+        (),
+    )
+    .await?;
+
+    // Dynamic client registration's prune/eviction probes `auth_codes` by
+    // `client_id` once per client inside one write transaction, and codes
+    // are never deleted — without this index each probe is a full scan.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)",
+        (),
+    )
+    .await?;
+
+    // Durable marker of every family whose compromise closure
+    // `revoke_compromised_family` has already swept — `insert_token`
+    // consults it so a token insert naming a compromised family as its own
+    // `family_id` or its `minted_by_family` is refused even when it races
+    // the sweep or arrives later via an in-flight OAuth exchange.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS auth_compromised_families (
+            family_id      TEXT PRIMARY KEY NOT NULL,
+            compromised_at TEXT NOT NULL
+        )",
+        (),
+    )
+    .await?;
+
+    // Store-id/user-id grants (D7). The composite primary key doubles as
+    // the required UNIQUE (store, user) index. Keyed on `stores(id)`, never
+    // the name: deleting a store cascades its grants away, and a store
+    // recreated under the same name gets a new id no old grant names.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS store_grants (
+            store_id   TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            granted_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (store_id, user_id)
+        )",
+        (),
+    )
+    .await?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_store_grants_user ON store_grants(user_id)",
+        (),
+    )
+    .await?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS invites (
+            id           TEXT PRIMARY KEY NOT NULL,
+            token_hash   TEXT NOT NULL UNIQUE,
+            mode         TEXT NOT NULL,
+            max_uses     INTEGER NOT NULL DEFAULT 1,
+            uses         INTEGER NOT NULL DEFAULT 0,
+            expires_at   TEXT,
+            revoked_at   TEXT,
+            created_by   TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        )",
+        (),
+    )
+    .await?;
+
+    // The stores an invite grants on redemption, one row per store. Both
+    // foreign keys cascade: deleting a store silently drops it from every
+    // pending invite, and a store later recreated under the same name has a
+    // new id that no existing invite names.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS invite_store_grants (
+            invite_id TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            store_id  TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+            PRIMARY KEY (invite_id, store_id)
+        )",
+        (),
+    )
+    .await?;
+
+    // `collected_at` is the closed-mode invite poll's collected-exactly-once
+    // guard, set in the same transaction that mints the credential.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS access_requests (
+            id                 TEXT PRIMARY KEY NOT NULL,
+            invite_id          TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            requested_name     TEXT NOT NULL,
+            secret_hash        TEXT NOT NULL,
+            state              TEXT NOT NULL DEFAULT 'pending',
+            resulting_user_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at         TEXT NOT NULL,
+            decided_at         TEXT,
+            collected_at       TEXT
+        )",
+        (),
+    )
+    .await?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_access_requests_invite ON access_requests(invite_id)",
+        (),
+    )
+    .await?;
+
+    // Marker of an interrupted first-admin setup, kept so the setup can be
+    // recovered; the `singleton` check allows at most one row.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pending_bootstrap (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            user_id   TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+        )",
+        (),
+    )
+    .await?;
+
     Ok(())
 }
 

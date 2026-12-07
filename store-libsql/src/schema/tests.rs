@@ -94,6 +94,13 @@ async fn all_expected_tables_exist() {
         "chunks_fts",
         "sync_state",
         "credentials",
+        "users",
+        "auth_tokens",
+        "oauth_clients",
+        "auth_codes",
+        "store_grants",
+        "invites",
+        "access_requests",
     ] {
         assert!(
             names.contains(expected),
@@ -118,6 +125,10 @@ async fn all_expected_indexes_exist() {
         "idx_blocks_resource",
         "idx_chunks_store_resource_pos",
         "chunks_vec_idx",
+        "idx_auth_tokens_user",
+        "idx_auth_tokens_family",
+        "idx_store_grants_user",
+        "idx_access_requests_invite",
     ] {
         assert!(
             names.contains(expected),
@@ -214,8 +225,8 @@ async fn insert_two_stores_and_sources(conn: &Connection) {
         conn.execute(
             &format!(
                 "INSERT INTO stores \
-                     (id, name, indexing_policy, policy_version, created_at) \
-                     VALUES ('{id}', '{name}', '{{}}', '1', '2024-01-01T00:00:00Z')"
+                 (id, name, indexing_policy, policy_version, created_at) \
+                 VALUES ('{id}', '{name}', '{{}}', '1', '2024-01-01T00:00:00Z')"
             ),
             (),
         )
@@ -229,7 +240,7 @@ async fn insert_two_stores_and_sources(conn: &Connection) {
         conn.execute(
             &format!(
                 "INSERT INTO sources (id, store_id, kind, root, created_at) \
-                     VALUES ('{id}', '{store_id}', 'path', '{root}', '2024-01-01T00:00:00Z')"
+                 VALUES ('{id}', '{store_id}', 'path', '{root}', '2024-01-01T00:00:00Z')"
             ),
             (),
         )
@@ -259,13 +270,13 @@ async fn cross_store_source_reference_is_rejected() {
     let result = conn
         .execute(
             "INSERT INTO resources \
-                 (store_id, id, source_id, ingestor_kind, resource_kind, uri, \
-                  content_hash, added_at, modified_at, origin_store, policy_version, \
-                  metadata_json, extractor_version) \
-                 VALUES \
-                 ('store-a', 'res-x', 'src-b', 'path', 'file', 'file:///doc.md', \
-                  'abc', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00Z', 'store-a', '1', \
-                  '{}', '1')",
+             (store_id, id, source_id, ingestor_kind, resource_kind, uri, \
+              content_hash, added_at, modified_at, origin_store, policy_version, \
+              metadata_json, extractor_version) \
+             VALUES \
+             ('store-a', 'res-x', 'src-b', 'path', 'file', 'file:///doc.md', \
+              'abc', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00Z', 'store-a', '1', \
+              '{}', '1')",
             (),
         )
         .await;
@@ -273,7 +284,7 @@ async fn cross_store_source_reference_is_rejected() {
     assert!(
         result.is_err(),
         "inserting a resource in store-a that references a source in store-b \
-             should be rejected by the composite FK constraint"
+         should be rejected by the composite FK constraint"
     );
     let err_msg = result.unwrap_err().to_string();
     assert!(
@@ -295,13 +306,13 @@ async fn deleting_store_b_does_not_cascade_to_store_a_resources() {
     // Insert a resource in store-a that references store-a's own source.
     conn.execute(
         "INSERT INTO resources \
-             (store_id, id, source_id, ingestor_kind, resource_kind, uri, \
-              content_hash, added_at, modified_at, origin_store, policy_version, \
-              metadata_json, extractor_version) \
-             VALUES \
-             ('store-a', 'res-1', 'src-a', 'path', 'file', 'file:///doc.md', \
-              'abc', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00Z', 'store-a', '1', \
-              '{}', '1')",
+         (store_id, id, source_id, ingestor_kind, resource_kind, uri, \
+          content_hash, added_at, modified_at, origin_store, policy_version, \
+          metadata_json, extractor_version) \
+         VALUES \
+         ('store-a', 'res-1', 'src-a', 'path', 'file', 'file:///doc.md', \
+          'abc', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00Z', 'store-a', '1', \
+          '{}', '1')",
         (),
     )
     .await

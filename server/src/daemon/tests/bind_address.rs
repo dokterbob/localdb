@@ -78,7 +78,7 @@ fn client_base_url_passes_through_specific_addresses() {
 
 #[test]
 fn mcp_allowed_hosts_includes_localhost_defaults_for_loopback_bind() {
-    let hosts = mcp_allowed_hosts("127.0.0.1:7700".parse().unwrap());
+    let hosts = mcp_allowed_hosts("127.0.0.1:7700".parse().unwrap(), None);
     assert!(hosts.contains(&"localhost".to_string()));
     assert!(hosts.contains(&"127.0.0.1".to_string()));
     assert!(hosts.contains(&"::1".to_string()));
@@ -91,7 +91,7 @@ fn mcp_allowed_hosts_includes_localhost_defaults_for_loopback_bind() {
 /// to it) would 403 on `/mcp` despite working on every other route.
 #[test]
 fn mcp_allowed_hosts_includes_the_specific_bind_address() {
-    let hosts = mcp_allowed_hosts("192.0.2.1:7700".parse().unwrap());
+    let hosts = mcp_allowed_hosts("192.0.2.1:7700".parse().unwrap(), None);
     assert!(
         hosts.contains(&"192.0.2.1".to_string()),
         "expected the bind address itself to be allow-listed, got: {hosts:?}"
@@ -107,11 +107,38 @@ fn mcp_allowed_hosts_includes_the_specific_bind_address() {
 #[test]
 fn mcp_allowed_hosts_disables_the_check_for_wildcard_binds() {
     assert_eq!(
-        mcp_allowed_hosts("0.0.0.0:7700".parse().unwrap()),
+        mcp_allowed_hosts("0.0.0.0:7700".parse().unwrap(), None),
         Vec::<String>::new()
     );
     assert_eq!(
-        mcp_allowed_hosts("[::]:7700".parse().unwrap()),
+        mcp_allowed_hosts("[::]:7700".parse().unwrap(), None),
         Vec::<String>::new()
+    );
+}
+
+/// Behind a reverse proxy that preserves the client's `Host` header, `/mcp`
+/// sees the public host — it must be on the list alongside the defaults.
+#[test]
+fn mcp_allowed_hosts_includes_the_public_url_host() {
+    let hosts = mcp_allowed_hosts(
+        "127.0.0.1:7700".parse().unwrap(),
+        Some("https://localdb.example.com/prefix"),
+    );
+    assert!(
+        hosts.contains(&"localdb.example.com".to_string()),
+        "expected the public_url host to be allow-listed, got: {hosts:?}"
+    );
+    assert!(hosts.contains(&"localhost".to_string()));
+}
+
+#[test]
+fn mcp_allowed_hosts_keeps_a_non_default_public_url_port() {
+    let hosts = mcp_allowed_hosts(
+        "127.0.0.1:7700".parse().unwrap(),
+        Some("https://localdb.example.com:8443"),
+    );
+    assert!(
+        hosts.contains(&"localdb.example.com:8443".to_string()),
+        "got: {hosts:?}"
     );
 }

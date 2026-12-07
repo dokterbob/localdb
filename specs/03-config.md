@@ -13,7 +13,29 @@ version: 1
 server:
   bind: 127.0.0.1 # local-only by default; see 05-surfaces.md §3
   port: 7700
+  auth:
+    auto # auto | required | off — default auto: enforced iff bound non-loopback;
+    #   a hard error on a loopback bind when public_url or trusted_proxies is set
+    #   (a reverse proxy would forward remote callers as local-trust admins).
+    #   required: always enforced; off: hard error if bind is non-loopback.
+    #   See 05-surfaces.md §3.
+  # public_url: https://localdb.example.com   # optional; only set behind a TLS-terminating
+  #   reverse proxy — used as the OAuth issuer/resource identifier in
+  #   the .well-known responses (05-surfaces.md §3.1); its host is also allowed
+  #   by the /mcp Host check. Requires auth: required (or an explicit off) on a
+  #   loopback bind. Must be an absolute HTTP(S) URL
+  #   without credentials, query, fragment, or an empty path segment (`//`, which
+  #   would turn a path built under it into a scheme-relative URL naming another
+  #   host — a double trailing slash counts too); optional path prefixes and
+  #   one trailing slash (trimmed) are allowed.
   job_workers: 1 # daemon job-queue workers; see §5
+  abuse_limits: # limits on the public, unauthenticated auth routes (05-surfaces.md §3.1)
+    enable: true # a direct loopback peer not itself a trusted proxy is exempt from the rate limit
+    max_dynamic_clients: 1000 # POST /register cap; the built-in localdb-cli client is exempt
+    unused_client_ttl_secs: 86400 # how long an unused registration may sit before pruning/eviction
+    requests_per_second: 5 # per-client-address token bucket across the limited public auth routes
+    burst: 20
+    trusted_proxies: [] # peers whose X-Forwarded-For is honored; e.g. [127.0.0.1, ::1]; see §1
 
 paths: # all optional; platform defaults in §4
   data: ~ # index data, socket
@@ -154,6 +176,9 @@ path; `paths.*` in config override the rest.
 - **Validation:** fail fast at load with path-precise errors
   (`stores[0].sources[1].refresh: invalid duration`). Surfaces map this to `invalid_config`
   ([05-surfaces.md](05-surfaces.md) §5).
+- **Load time:** the daemon reads its configuration once at startup; it does not watch the file or
+  re-read it while running. Edits to the config file take effect only on the next
+  `localdb serve`/daemon restart.
 - **`http.rate_limit`:** `requests_per_second` and `burst` are both `u32` and must each be `>= 1`;
   `0` is rejected with a path-precise message
   (`http.rate_limit.requests_per_second must be greater than zero`, and likewise for `burst`) rather
@@ -164,6 +189,25 @@ path; `paths.*` in config override the rest.
   always serialized via the per-store in-flight guard, regardless of worker count — see
   [05-surfaces.md](05-surfaces.md) §3. Embedded (non-daemon) CLI indexing is unaffected: it always
   runs its own single-worker queue and never reads this key.
+- **`server.abuse_limits`:** `max_dynamic_clients` (`u64`), `unused_client_ttl_secs` (`i64`),
+  `requests_per_second` (`u32`), and `burst` (`u32`) must each be `>= 1`; `0` is rejected with a
+  path-precise message for each key, the same convention as `http.rate_limit`.
+  `unused_client_ttl_secs` additionally has an upper bound of `315360000` (10 years) — a value past
+  it is rejected the same way, since it feeds `chrono` duration arithmetic
+  (`AuthService::register_client`'s negated-delta call to `rfc3339_from_now`) that would otherwise
+  overflow; that helper also saturates rather than panicking as a second line of defense. `enable`
+  (`bool`, default `true`) is the master switch for this whole section — see
+  [05-surfaces.md](05-surfaces.md) §3.1 for what each limit bounds and the loopback exemption.
+  `trusted_proxies` (`Vec<String>`, default empty) is validated entry-by-entry: each must parse as a
+  single IPv4/IPv6 address or that address with a `/<prefix-len>` CIDR suffix (prefix length in
+  range for the address's family — 0-32 for IPv4, 0-128 for IPv6); a malformed entry is rejected
+  with a path-precise message naming its index (`server.abuse_limits.trusted_proxies[0]: ...`). An
+  IPv4-mapped IPv6 entry (`::ffff:a.b.c.d`, bare or as a CIDR range) is rejected the same way,
+  naming the plain IPv4 form to use instead — the resolved peer address is normalized to IPv4 before
+  matching (`server::auth::trusted_proxy::unmap_ipv4`), so a mapped entry could never match it. An
+  IPv4 range never matches an IPv6 peer and vice versa — `::/0` does not cover an IPv4 peer, and
+  `0.0.0.0/0` does not cover an IPv6 one — so an operator who means "trust every peer" must list
+  both `0.0.0.0/0` and `::/0`, not just one of the two.
 - **Unknown keys:** hard error, not a warning. Catches typos (`chunking` vs `chunkng`) — the cost of
   strictness is low while there is no plugin ecosystem. Revisit if third-party extensions appear.
 - **Versioning:** top-level `version: 1` required. Breaking schema changes bump the version; the
@@ -185,6 +229,32 @@ Ingestor credentials (API tokens, phone auth sessions) are stored in the `creden
 unified database, keyed by `(ingestor_kind, source_id, key)`. The values are stored encrypted
 (details TBD per ingestor). Interactive credential setup is handled by the ingestor's setup flow in
 `cli`, not by YAML config.
+
+**`credentials.json`** (auth, [05-surfaces.md](05-surfaces.md) §3.1): a separate file, `0600`
+permissions, living next to `config.yaml` (§4), that caches locally-issued API keys/tokens the CLI
+uses to authenticate to a given daemon. Keyed by the daemon's base URL, so a machine talking to
+multiple daemons keeps a separate cached credential per one. Written by `localdb login` (planned,
+§3.1) and read by every daemon-attached command. Never written into or read from the YAML config —
+it is credential material, not declarative config. The `LOCALDB_API_KEY` environment variable, when
+set, overrides the cached credential for that invocation and is never refreshed.
+
+An entry is used only for the exact daemon base URL it is keyed by (a trailing `/` is
+insignificant): an entry for `https://example.com` is never sent to a daemon served at
+`https://example.com/team`, which may be a different daemon with different users. The file is
+refused while its mode grants any permission to group or other (Unix) — the error names the file and
+the `chmod 600` fix — and while its `version` is not one this build reads (only `1`): `login` and
+`logout` fail with exit 2 before doing anything, other commands warn and send no cached credential.
+Nothing rewrites a refused file, and a `logout` with no entry to remove leaves the file untouched.
+The CLI never follows an HTTP redirect from the daemon (an SSO gateway in front of it, say): a `3xx`
+is a failure, so a redirected `/revoke` keeps the cache and a redirected `/token` ends the login.
+This holds for every client that carries the bearer — the `/v1` requests, the live job-progress
+stream (`index` falls back to polling) and the `localdb mcp` proxy — so a redirect to another path
+on the same origin never receives the credential.
+
+Every daemon-bound request refreshes an already-expired, or about-to-expire, cached access token
+before sending it, through one shared helper (`cli::daemon_client::fresh_bearer_for_url`) — not just
+after the fact. A request still retries once more on an outright `401` (a token revoked out of band,
+or one that expired mid-flight) as a backstop.
 
 ## 7. Local embedding provider selection (`local` / `local-coreml` / `local-onnx`)
 
@@ -246,8 +316,8 @@ no store here yet" instead of surfacing it.
 (`config.yaml.tmp-<pid>-<ulid>`) in the same directory as the target, then hard-linked into place; a
 concurrent racer that loses the link race (`AlreadyExists`) is treated as success rather than an
 error, since every racer is writing byte-identical content. The temp file is removed in every case
-(success, lost race, or hard failure). This guarantees a concurrent reader — in particular the
-daemon's config file watcher — never observes partial content.
+(success, lost race, or hard failure). This guarantees a concurrent reader — in particular the next
+config reader — never observes partial content. Configuration changes require a daemon restart.
 
 **An explicit `--config` with a missing parent directory is still a hard failure, exit 2, on every
 surface that scaffolds** — not only `init`. Previously the CLI's lenient path silently fell back to

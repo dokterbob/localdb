@@ -725,27 +725,28 @@ async fn migrate_store_on_real_chain_drops_block_id_and_retags_metadata() {
         .unwrap();
 
     assert_eq!(report.from_version, BASELINE_VERSION);
-    assert_eq!(report.to_version, BASELINE_VERSION + 4);
+    assert_eq!(report.to_version, chain::head_version_current());
     assert_eq!(
         report.applied.iter().map(|s| s.version).collect::<Vec<_>>(),
         vec![
             BASELINE_VERSION + 1,
             BASELINE_VERSION + 2,
             BASELINE_VERSION + 3,
-            BASELINE_VERSION + 4
+            BASELINE_VERSION + 4,
+            BASELINE_VERSION + 5
         ],
         "a v4 store steps through the whole compiled chain, not just v5"
     );
     assert!(!report.legacy_rebuilt);
     assert!(
         report.staleness_marked,
-        "the block_id-drop migration is needs_reindex: true (v6/v7/v8, the index \
-         shrink, the index_updated_at backfill, and the conditional-GET validator columns, \
-         are not)"
+        "the block_id-drop migration is needs_reindex: true (v6-v9, the index \
+         shrink, the index_updated_at backfill, the conditional-GET validator columns and \
+         the auth tables, are not)"
     );
 
     let (_db, conn) = open_conn(&path).await;
-    assert_eq!(user_version(&conn).await, BASELINE_VERSION + 4);
+    assert_eq!(user_version(&conn).await, chain::head_version_current());
     assert!(!column_exists(&conn, "chunks", "block_id").await);
     assert!(!index_exists(&conn, "idx_chunks_store_resource").await);
     assert!(index_exists(&conn, "idx_chunks_store_resource_pos").await);
@@ -793,7 +794,7 @@ async fn migrate_store_on_real_chain_backfills_index_updated_at_from_added_at() 
     let report = store_libsql::migrate_store(&path, &ctx(), false)
         .await
         .unwrap();
-    assert_eq!(report.to_version, BASELINE_VERSION + 4);
+    assert_eq!(report.to_version, chain::head_version_current());
 
     let (_db, conn) = open_conn(&path).await;
     assert!(column_exists(&conn, "resources", "index_updated_at").await);
@@ -893,7 +894,7 @@ async fn migrate_v7_relaxes_modified_at_not_null() {
     let report = store_libsql::migrate_store(&path, &ctx(), false)
         .await
         .unwrap();
-    assert_eq!(report.to_version, BASELINE_VERSION + 4);
+    assert_eq!(report.to_version, chain::head_version_current());
 
     let (_db, conn) = open_conn(&path).await;
 
@@ -1000,7 +1001,7 @@ async fn migrate_store_on_real_chain_adds_conditional_get_validator_columns() {
     let report = store_libsql::migrate_store(&path, &ctx(), false)
         .await
         .unwrap();
-    assert_eq!(report.to_version, BASELINE_VERSION + 4);
+    assert_eq!(report.to_version, chain::head_version_current());
 
     let (_db, conn) = open_conn(&path).await;
 
@@ -1151,4 +1152,151 @@ async fn downgrade_real_chain_from_head_to_v7_drops_conditional_get_validator_co
     assert_eq!(row.get::<String>(0).unwrap(), "path");
     assert_eq!(row.get::<String>(1).unwrap(), "/test/path1");
     assert_eq!(row.get::<String>(2).unwrap(), "2024-01-01T00:00:00Z");
+}
+
+/// Every table the real chain's auth step (`create_auth_tables`) creates.
+const AUTH_TABLES: [&str; 10] = [
+    "users",
+    "auth_tokens",
+    "oauth_clients",
+    "auth_codes",
+    "auth_compromised_families",
+    "store_grants",
+    "invites",
+    "invite_store_grants",
+    "access_requests",
+    "pending_bootstrap",
+];
+
+/// One row in every auth table, including the single-use and revocation
+/// markers and bindings (`access_requests.collected_at`,
+/// `auth_tokens.minted_by_family`, `auth_tokens.client_id`,
+/// `auth_codes.minted_by_family`, `auth_codes.issued_family_id`,
+/// `auth_compromised_families`) a partial
+/// downgrade could otherwise strip while keeping the rows they guard.
+async fn seed_auth_rows(conn: &Connection) {
+    let ts = "2026-01-01T00:00:00Z";
+    for sql in [
+        format!("INSERT INTO users (id, name, role, created_at) VALUES ('admin', 'admin', 'admin', '{ts}')"),
+        format!("INSERT INTO users (id, name, role, created_at) VALUES ('bob', 'bob', 'reader', '{ts}')"),
+        format!(
+            "INSERT INTO oauth_clients (id, client_name, created_at) \
+             VALUES ('client-1', 'registered', '{ts}')"
+        ),
+        format!(
+            "INSERT INTO auth_tokens (id, user_id, kind, secret_hash, created_at, family_id, \
+             client_id) \
+             VALUES ('session-1', 'admin', 'session', 'hash-session', '{ts}', 'fam-1', \
+             'client-1')"
+        ),
+        format!(
+            "INSERT INTO auth_tokens (id, user_id, kind, secret_hash, created_at, minted_by_family) \
+             VALUES ('key-1', 'admin', 'api_key', 'hash-key', '{ts}', 'fam-1')"
+        ),
+        format!(
+            "INSERT INTO auth_codes (id, client_id, user_id, code_hash, code_challenge, \
+             redirect_uri, expires_at, consumed_at, created_at, minted_by_family, \
+             issued_family_id) \
+             VALUES ('code-1', 'client-1', 'admin', 'hash-code', 'challenge', \
+             'http://127.0.0.1/cb', '{ts}', '{ts}', '{ts}', 'fam-1', 'fam-2')"
+        ),
+        format!(
+            "INSERT INTO auth_compromised_families (family_id, compromised_at) \
+             VALUES ('fam-0', '{ts}')"
+        ),
+        format!(
+            "INSERT INTO store_grants (store_id, user_id, granted_by, created_at) \
+             VALUES ('store-1', 'bob', 'admin', '{ts}')"
+        ),
+        format!(
+            "INSERT INTO invites (id, token_hash, mode, created_by, created_at) \
+             VALUES ('invite-1', 'hash-invite', 'closed', 'admin', '{ts}')"
+        ),
+        "INSERT INTO invite_store_grants (invite_id, store_id) VALUES ('invite-1', 'store-2')"
+            .to_string(),
+        format!(
+            "INSERT INTO access_requests (id, invite_id, requested_name, secret_hash, state, \
+             resulting_user_id, created_at, decided_at, collected_at) \
+             VALUES ('request-1', 'invite-1', 'bob', 'hash-poll', 'approved', 'bob', \
+             '{ts}', '{ts}', '{ts}')"
+        ),
+        "INSERT INTO pending_bootstrap (singleton, user_id) VALUES (1, 'admin')".to_string(),
+    ] {
+        conn.execute(&sql, ()).await.unwrap();
+    }
+}
+
+/// A populated v8 store upgrades to v9, gains auth state in every auth
+/// table, and downgrades back to exactly the v8 schema with every auth
+/// table — and so every auth row — gone, while indexed content survives.
+/// The re-upgrade then starts from empty auth tables: nothing collected,
+/// consumed or revoked before the downgrade comes back in a usable state.
+#[tokio::test]
+async fn auth_migration_round_trip_drops_all_auth_state_and_keeps_content() {
+    let (_dir, path) = temp_db_path();
+    let before;
+    {
+        let (_db, conn) = open_conn(&path).await;
+        create_baseline_schema(&conn, &ctx()).await.unwrap();
+        seed_v4_data(&conn).await;
+        apply_pending(&conn, &chain::migrations()[..4], &ctx())
+            .await
+            .unwrap();
+        assert_eq!(user_version(&conn).await, BASELINE_VERSION + 4);
+        before = normalized_master_rows(&conn).await;
+    }
+
+    for round in 0..2 {
+        let report = store_libsql::migrate_store(&path, &ctx(), false)
+            .await
+            .unwrap();
+        assert_eq!(report.from_version, BASELINE_VERSION + 4);
+        assert_eq!(report.to_version, BASELINE_VERSION + 5);
+        assert_eq!(report.to_version, chain::head_version_current());
+        assert!(!report.staleness_marked);
+        {
+            let (_db, conn) = open_conn(&path).await;
+            for table in AUTH_TABLES {
+                assert!(table_exists(&conn, table).await, "{table} must exist");
+            }
+            // Only the built-in CLI client is present after an upgrade; on
+            // the second round this proves the first round's rows did not
+            // survive the downgrade.
+            for table in AUTH_TABLES {
+                let expected = i64::from(table == "oauth_clients");
+                assert_eq!(
+                    row_count(&conn, table).await,
+                    expected,
+                    "round {round}: {table} must start out holding only seed rows"
+                );
+            }
+            seed_auth_rows(&conn).await;
+            assert_eq!(row_count(&conn, "auth_tokens").await, 2);
+            assert_eq!(row_count(&conn, "oauth_clients").await, 2);
+        }
+
+        let report = store_libsql::downgrade_store(&path, Some(BASELINE_VERSION + 4))
+            .await
+            .unwrap();
+        assert_eq!(report.to_version, BASELINE_VERSION + 4);
+
+        let (_db, conn) = open_conn(&path).await;
+        assert_eq!(user_version(&conn).await, BASELINE_VERSION + 4);
+        for table in AUTH_TABLES {
+            assert!(
+                !table_exists(&conn, table).await,
+                "{table} must be dropped by the downgrade"
+            );
+        }
+        assert_eq!(
+            normalized_master_rows(&conn).await,
+            before,
+            "downgrading past the auth step must restore exactly the v8 schema"
+        );
+        assert_eq!(row_count(&conn, "stores").await, 2);
+        assert_eq!(row_count(&conn, "sources").await, 2);
+        assert_eq!(row_count(&conn, "resources").await, 2);
+        assert_eq!(row_count(&conn, "blocks").await, 4);
+        assert_eq!(row_count(&conn, "chunks").await, 4);
+    }
 }

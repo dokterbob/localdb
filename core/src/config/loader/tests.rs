@@ -265,6 +265,145 @@ fn http_rate_limit_valid_values_accepted() {
     assert_eq!(cfg.http.rate_limit.burst, 8);
 }
 
+// --- server.abuse_limits.unused_client_ttl_secs validation ---
+
+#[test]
+fn abuse_limits_unused_client_ttl_secs_zero_rejected() {
+    let yaml = "version: 1\nserver:\n  abuse_limits:\n    unused_client_ttl_secs: 0\n";
+    let err = load_config_from_str(yaml).unwrap_err();
+    match err {
+        Error::InvalidConfig { message } => {
+            assert!(
+                message.contains("server.abuse_limits.unused_client_ttl_secs"),
+                "error message '{}' should mention the offending path",
+                message
+            );
+        }
+        other => panic!("expected InvalidConfig, got {:?}", other),
+    }
+}
+
+/// A TTL past the 10-year ceiling must be rejected at load time — an
+/// unbounded value here reaches `rfc3339_from_now`'s negated-delta
+/// arithmetic in `AuthService::register_client`, which panicked on
+/// overflow before this bound existed.
+#[test]
+fn abuse_limits_unused_client_ttl_secs_past_the_ceiling_rejected() {
+    let yaml =
+        "version: 1\nserver:\n  abuse_limits:\n    unused_client_ttl_secs: 9223372036854775807\n";
+    let err = load_config_from_str(yaml).unwrap_err();
+    match err {
+        Error::InvalidConfig { message } => {
+            assert!(
+                message.contains("server.abuse_limits.unused_client_ttl_secs"),
+                "error message '{}' should mention the offending path",
+                message
+            );
+        }
+        other => panic!("expected InvalidConfig, got {:?}", other),
+    }
+}
+
+#[test]
+fn abuse_limits_unused_client_ttl_secs_at_the_ceiling_accepted() {
+    let yaml = "version: 1\nserver:\n  abuse_limits:\n    unused_client_ttl_secs: 315360000\n";
+    let cfg = load_config_from_str(yaml).expect("the 10-year ceiling itself should load");
+    assert_eq!(cfg.server.abuse_limits.unused_client_ttl_secs, 315_360_000);
+}
+
+// --- server.abuse_limits.trusted_proxies validation ---
+
+#[test]
+fn trusted_proxies_accepts_bare_addresses_and_cidr_ranges() {
+    let yaml = "version: 1\nserver:\n  abuse_limits:\n    trusted_proxies:\n      - 127.0.0.1\n      - ::1\n      - 10.0.0.0/8\n      - 203.0.113.0/24\n      - 2001:db8::/32\n";
+    let cfg = load_config_from_str(yaml).expect("valid trusted_proxies entries should load");
+    assert_eq!(
+        cfg.server.abuse_limits.trusted_proxies,
+        vec![
+            "127.0.0.1",
+            "::1",
+            "10.0.0.0/8",
+            "203.0.113.0/24",
+            "2001:db8::/32"
+        ]
+    );
+}
+
+/// `::ffff:127.0.0.1` normalizes to the same address as `127.0.0.1` once
+/// resolved (`server::auth::trusted_proxy::unmap_ipv4`), so accepting it
+/// here would configure an entry that can never match: the IPv4 form is the
+/// only one the matcher ever compares against.
+#[test]
+fn trusted_proxies_rejects_an_ipv4_mapped_address() {
+    let yaml =
+        "version: 1\nserver:\n  abuse_limits:\n    trusted_proxies:\n      - ::ffff:127.0.0.1\n";
+    let err = load_config_from_str(yaml).unwrap_err();
+    match err {
+        Error::InvalidConfig { message } => {
+            assert!(
+                message.contains("127.0.0.1"),
+                "error message '{}' should name the IPv4 form to use instead",
+                message
+            );
+        }
+        other => panic!("expected InvalidConfig, got {:?}", other),
+    }
+}
+
+#[test]
+fn trusted_proxies_rejects_an_ipv4_mapped_cidr_range() {
+    let yaml =
+        "version: 1\nserver:\n  abuse_limits:\n    trusted_proxies:\n      - ::ffff:10.0.0.0/104\n";
+    let err = load_config_from_str(yaml).unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidConfig { .. }),
+        "an IPv4-mapped IPv6 CIDR range should be rejected: {:?}",
+        err
+    );
+}
+
+#[test]
+fn trusted_proxies_defaults_to_empty() {
+    let cfg = load_config_from_str("version: 1\n").expect("minimal config should load");
+    assert!(cfg.server.abuse_limits.trusted_proxies.is_empty());
+}
+
+#[test]
+fn trusted_proxies_rejects_an_unparseable_entry() {
+    let yaml =
+        "version: 1\nserver:\n  abuse_limits:\n    trusted_proxies:\n      - not-an-address\n";
+    let err = load_config_from_str(yaml).unwrap_err();
+    match err {
+        Error::InvalidConfig { message } => {
+            assert!(
+                message.contains("server.abuse_limits.trusted_proxies[0]"),
+                "error message '{}' should name the offending index",
+                message
+            );
+        }
+        other => panic!("expected InvalidConfig, got {:?}", other),
+    }
+}
+
+#[test]
+fn trusted_proxies_rejects_a_prefix_length_out_of_range() {
+    let yaml =
+        "version: 1\nserver:\n  abuse_limits:\n    trusted_proxies:\n      - 203.0.113.0/33\n";
+    let err = load_config_from_str(yaml).unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidConfig { .. }),
+        "an IPv4 CIDR prefix length over 32 should be rejected: {:?}",
+        err
+    );
+}
+
+#[test]
+fn trusted_proxies_rejects_an_empty_entry() {
+    let yaml = "version: 1\nserver:\n  abuse_limits:\n    trusted_proxies:\n      - \"\"\n";
+    let err = load_config_from_str(yaml).unwrap_err();
+    assert!(matches!(err, Error::InvalidConfig { .. }));
+}
+
 #[test]
 fn load_valid_full_config() {
     let yaml = r#"
@@ -466,5 +605,58 @@ fn refuses_to_open_with_legacy_stores_dir() {
             assert!(message.contains("legacy") || message.contains("stores"));
         }
         other => panic!("expected InvalidConfig, got: {other:?}"),
+    }
+}
+
+#[test]
+fn validates_and_normalizes_oauth_public_url() {
+    for (case, value) in [
+        "https:host",
+        "https:///host",
+        "localdb.example.com",
+        "ftp://host",
+        "https://user:pass@host",
+        "https://host/?q=x",
+        "https://host/#x",
+        "",
+        "https://ho st",
+        // An empty inner path segment: paths built under it would start
+        // with `//`, a scheme-relative URL naming another host.
+        "https://gateway.example//tenant.example/db",
+        "https://gateway.example/team//db",
+        // A second trailing slash is an empty segment too, not a longer
+        // trailing slash.
+        "https://gateway.example/team//",
+        "https://host/localdb///",
+        "https://host//",
+        // Dot segments must not hide an empty segment: the parser would
+        // resolve these to `/db`, `/` and `/db/`.
+        "https://gateway.example/team//../db",
+        "https://host//..",
+        "https://host/a/.//../db/",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let yaml = format!("version: 1\nserver:\n  public_url: {value:?}\n");
+        assert!(load_config_from_str(&yaml).is_err(), "accepted case {case}");
+    }
+    for (input, expected) in [
+        ("https://db.example.com/", "https://db.example.com"),
+        ("http://[::1]:7700/", "http://[::1]:7700"),
+        ("https://host/localdb/", "https://host/localdb"),
+        ("https://host/localdb", "https://host/localdb"),
+        ("https://host", "https://host"),
+        ("https://host/team/../localdb/", "https://host/localdb"),
+    ] {
+        let yaml = format!("version: 1\nserver:\n  public_url: {input:?}\n");
+        assert_eq!(
+            load_config_from_str(&yaml)
+                .unwrap()
+                .server
+                .public_url
+                .as_deref(),
+            Some(expected)
+        );
     }
 }

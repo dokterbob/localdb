@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
+
+use localdb_core::auth::AuthService;
 use localdb_core::{
     config::{
         loader::{load_config, load_config_from_str, ConfigLoader, LoadOptions, ResolvedPaths},
@@ -10,12 +13,18 @@ use localdb_core::{
     types::StoreVisibility,
     Error, StoreBackend, StoreBackendConfig, StoreRow,
 };
-use store_libsql::SqliteBackend;
+use mcp::{AvailableStore, StoreDescriptor, StoreProvider};
+use store_libsql::{LibsqlAuthStore, SqliteBackend};
 
-use crate::{daemon_client::CliContext, normalize::exit_err};
+use crate::{daemon_client::CliContext, normalize::exit_err, normalize::visibility_to_string};
 
 pub struct AppDb {
     backend: Arc<dyn StoreBackend>,
+    /// Auth tables live in the same unified database file
+    /// (`<data_dir>/localdb.db`) as everything else — this handle shares
+    /// `backend`'s connection. Used by the break-glass `localdb user`/`key`
+    /// commands (specs/05-surfaces.md §2).
+    auth_store: Arc<LibsqlAuthStore>,
     default_indexing_policy: IndexingPolicyConfig,
     default_policy_version: String,
 }
@@ -34,10 +43,13 @@ impl AppDb {
                 }
             })?;
         let config = StoreBackendConfig::local_path(paths.db_path(), dim, encoding);
-        let backend = Arc::new(SqliteBackend::open(config).await?) as Arc<dyn StoreBackend>;
+        let backend = Arc::new(SqliteBackend::open(config).await?);
+        let auth_store = Arc::new(backend.auth_store());
+        let backend = backend as Arc<dyn StoreBackend>;
         let default_policy_version = compute_policy_version(&default_indexing_policy);
         Ok(Self {
             backend,
+            auth_store,
             default_indexing_policy,
             default_policy_version,
         })
@@ -49,6 +61,18 @@ impl AppDb {
 
     pub fn backend_arc(&self) -> Arc<dyn StoreBackend> {
         self.backend.clone()
+    }
+
+    /// The libsql `AuthStore` over this database (break-glass user/key
+    /// management; direct queries like `get_user_by_name`).
+    pub fn auth_store(&self) -> &Arc<LibsqlAuthStore> {
+        &self.auth_store
+    }
+
+    /// An `AuthService` (core policy layer) over this database's auth
+    /// tables. Cheap to construct — it only clones the shared store handle.
+    pub fn auth_service(&self) -> AuthService<LibsqlAuthStore> {
+        AuthService::new(self.auth_store.clone())
     }
 
     pub fn default_indexing_policy(&self) -> &IndexingPolicyConfig {
@@ -66,6 +90,56 @@ impl AppDb {
                 id: name.to_string(),
             }),
         }
+    }
+}
+
+/// A `StoreProvider` over an embedded-mode `AppDb` (the CLI's own in-process
+/// libsql handle, used when `localdb mcp` is *not* proxying to a running
+/// daemon — see `cmds::surface::run_mcp_async`). Each call re-derives the
+/// store list from the DB via `list_stores`, narrowed by `store_names`
+/// (mirrors `--store` on `localdb search`/`localdb mcp`; empty means "all
+/// runtime stores, whatever they are at call time") — so a store added by a
+/// concurrent `localdb store add` (or another process sharing the same
+/// SQLite WAL-mode database) is visible on the very next MCP tool call, with
+/// no restart of this stdio process needed.
+pub(crate) struct AppDbStoreProvider {
+    db: Arc<AppDb>,
+    store_names: Vec<String>,
+}
+
+impl AppDbStoreProvider {
+    /// `store_names` empty means "all runtime stores"; non-empty narrows to
+    /// just those names (unknown names are silently omitted, matching the
+    /// pre-existing `run_mcp_async` behavior this replaces).
+    pub(crate) fn new(db: Arc<AppDb>, store_names: Vec<String>) -> Self {
+        Self { db, store_names }
+    }
+}
+
+#[async_trait]
+impl StoreProvider for AppDbStoreProvider {
+    async fn available_stores(&self) -> Result<Vec<AvailableStore>, Error> {
+        let runtime_stores = self.db.backend().list_stores().await?;
+        let selected: Vec<&StoreRow> = if self.store_names.is_empty() {
+            runtime_stores.iter().collect()
+        } else {
+            runtime_stores
+                .iter()
+                .filter(|s| self.store_names.contains(&s.name))
+                .collect()
+        };
+
+        let mut available = Vec::with_capacity(selected.len());
+        for store_row in selected {
+            let descriptor = StoreDescriptor {
+                id: store_row.id.clone(),
+                name: store_row.name.clone(),
+                visibility: visibility_to_string(&store_row.visibility).to_string(),
+            };
+            let handle = self.db.backend().retrieval_store(&store_row.id).await?;
+            available.push(AvailableStore::from_arc(descriptor, handle));
+        }
+        Ok(available)
     }
 }
 
@@ -488,9 +562,12 @@ pub(crate) async fn resolve_daemon_store_scope(
 /// pagination cursor (not just an immediate repeat — a daemon alternating
 /// between two or more cursors is caught too), and on an absolute page-count
 /// cap, so a broken or hostile daemon response can't spin this loop forever.
-async fn fetch_all_daemon_store_names(base_url: &str) -> Result<Vec<String>, Error> {
+async fn fetch_all_daemon_store_names(
+    ctx: &CliContext,
+    base_url: &str,
+) -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
-    crate::daemon_client::walk_daemon_pages(base_url, "/v1/stores", |items| {
+    crate::daemon_client::walk_daemon_pages(ctx, base_url, "/v1/stores", |items| {
         for item in items {
             if let Some(name) = item.get("name").and_then(|n| n.as_str()) {
                 names.push(name.to_string());
@@ -533,7 +610,7 @@ pub(crate) async fn resolve_daemon_store_scope_inner(
     for name in &ctx.stores {
         crate::normalize::validate_store_name(name)?;
     }
-    let daemon_names = fetch_all_daemon_store_names(base_url).await?;
+    let daemon_names = fetch_all_daemon_store_names(ctx, base_url).await?;
     apply_daemon_store_scope(&daemon_names, |n| n.as_str(), ctx, policy)
 }
 

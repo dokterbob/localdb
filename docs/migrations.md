@@ -65,8 +65,8 @@ Read-only, never refuses — reports state even for a too-new or legacy store:
 
 ```
 $ localdb db status
-schema version: 4 (this binary's head: 6, baseline: 4)
-2 pending migrations; run `localdb db migrate`
+schema version: 4 (this binary's head: 9, baseline: 4)
+5 pending migrations; run `localdb db migrate`
 history:
   v4 baseline  applied 2026-01-01T00:00:00Z  (not downgradable: baseline schema predates the migration framework; cannot downgrade below v4)
 ```
@@ -82,11 +82,11 @@ Before applying anything, `db migrate` re-verifies the store's _existing_ `schem
 already-applied prefix) and refuses, untouched, if that history is drifted or incomplete — a store
 with corrupted bookkeeping never gets new migrations layered on top of it. Only once that passes
 does it apply every pending migration in order, one transaction per step, with per-step progress on
-stderr (`applied migration v5 'create_auth_tables' in 12ms`). If already at head:
+stderr (`applied migration v9 'create_auth_tables' in 12ms`). If already at head:
 
 ```
 $ localdb db migrate
-already at head (v6)
+already at head (v9)
 ```
 
 If the store is a **legacy** (pre-baseline, v1–v3) store, migrating it means an unconditional
@@ -119,21 +119,21 @@ reasonable default for a program calling the library directly, but not what the 
 requires confirmation:
 
 ```
-$ localdb db downgrade --to 5
-This reverses the store's schema to version 5, replaying stored down-SQL and discarding any data
+$ localdb db downgrade --to 8
+This reverses the store's schema to version 8, replaying stored down-SQL and discarding any data
 or structure introduced by later migrations. Continue? [y/N]
 ```
 
 ```
-$ localdb db downgrade --to 5
-downgraded: v6 -> v5 (1 step)
+$ localdb db downgrade --to 8
+downgraded: v9 -> v8 (1 step)
 ```
 
 If a migration on the path to `--to` has `down_unsupported_reason` set, the whole downgrade is
 refused up front — before touching anything — naming the blocking migration and suggesting the
-nearest reachable target. For example, on the current real chain (baseline v4, irreversible v5, head
-v6 — see the [CLI reference](cli.md#localdb-db-status) for the full listing), trying to downgrade
-past v5 (`drop_chunks_block_id_and_retag_resource_metadata`, which is `Down::Unsupported`) to v4:
+nearest reachable target. For example, on a database at v6 (see the
+[CLI reference](cli.md#localdb-db-status) for the full listing), trying to downgrade past v5
+(`drop_chunks_block_id_and_retag_resource_metadata`, which is `Down::Unsupported`) to v4:
 
 ```
 $ localdb db downgrade --to 4
@@ -266,12 +266,34 @@ downgrade time. That's what lets an older binary downgrade a store a newer one m
   holds; there's no separate mechanism that enforces it beyond your own up-then-down test (see
   below).
 
+<a id="down-rule-guards"></a>
+
+**Rule — never revive a spent secret.** Some columns and tables exist only to stop a secret being
+used twice or to keep a revoked credential revoked: a single-use marker (`consumed_at`,
+`collected_at`), a revocation timestamp, a compromised-family record. A down step that drops such a
+column or table must first neutralise every row it protects — delete the rows, or revoke the
+credentials they guard — in the same step, so nothing already spent or revoked becomes usable again
+at the lower version or after a later re-upgrade. If the step cannot neutralise those rows, it is
+`Down::Unsupported`. Dropping the whole table that holds the secrets satisfies the rule, since the
+secrets go with it.
+
 Use **`Down::Unsupported(reason)`** instead when the migration discards information a down-SQL
 statement can't reconstruct (e.g. dropping a column) or is a `RustStep` with no clean inverse. The
 `reason` is a human-readable `&'static str` — it's shown verbatim in the `db downgrade` refusal
 message, so write it for the person hitting that refusal, not for yourself. Downgrade past an
 `Unsupported` step is refused cleanly (pre-scanned before anything runs), naming the migration and
 suggesting the nearest reachable `--to` target.
+
+### `ALTER TABLE ... ADD COLUMN` and the drift guard
+
+SQLite's `ALTER TABLE ... ADD COLUMN` splices the new column definition verbatim immediately before
+the original `CREATE TABLE` statement's closing `)` (or before its first table-level constraint); it
+does not reformat the stored SQL. Because the drift guard byte-compares `sqlite_master` between a
+fresh `create_schema` and baseline+chain, the `create_schema` literal for a table touched by an
+`ADD COLUMN` migration must reproduce that exact splice rather than the naturally-formatted DDL a
+human would write. See `schema.rs`'s `sources` literal, whose
+`config_json TEXT, feed_etag TEXT, feed_last_modified TEXT, feed_inputs_digest TEXT,` line is
+precisely that splice.
 
 ### `needs_reindex`
 
@@ -344,3 +366,30 @@ A migration touching the `chunks_vec_idx` DiskANN vector index should start its 
 partial ANN-index construction on transaction rollback is unverified (see the comment in
 `runner.rs`'s `apply_pending`) — an explicit drop-first keeps a retried migration safe regardless of
 that answer.
+
+### Authentication schema
+
+Main’s v5–v8 migrations retain their version numbers and SQL. Authentication adds one step, v9
+(`create_auth_tables`), which creates every auth table and its indexes and seeds the built-in
+`localdb-cli` OAuth2 client:
+
+- `users`, `auth_tokens` (API keys and sessions, with `family_id`/`rotated_from` for refresh
+  rotation, `minted_by_family` for the session family active when the credential was minted, and
+  `client_id` binding a session to the OAuth client that obtained it — `ON DELETE CASCADE`, indexed
+  by `idx_auth_tokens_client` so a client delete's cascade does not scan every token),
+  `oauth_clients`, `auth_codes` (with the same `minted_by_family` ancestry, `issued_family_id`
+  naming the session a code was redeemed into so a replay can revoke it, and
+  `idx_auth_codes_client`, so dynamic client registration's unused-client probes use an index rather
+  than scanning every code ever issued), `auth_compromised_families` (every family a compromise
+  sweep has revoked), `store_grants` (keyed on `(store_id, user_id)`, referencing `stores(id)`),
+  `invites`, `invite_store_grants` (one row per store an invite grants, keyed on
+  `(invite_id, store_id)`), `access_requests` (with `collected_at`, the closed-invite
+  collected-exactly-once guard), and `pending_bootstrap` (an interrupted first-admin setup kept for
+  recovery) — ten tables in all. Grants and invite stores reference `stores(id)` with
+  `ON DELETE CASCADE`, never the store's name, so deleting a store removes its grants and its
+  pending invite entries, and a store recreated under the same name starts with none.
+
+A populated v8 database upgrades without reindexing. Downgrading v9 to v8 drops every auth table, so
+all auth state — users, credentials, grants, invites, access requests, compromise markers and
+pending setup — is removed together while indexed content is preserved. A later upgrade starts from
+empty auth tables; nothing collected, consumed or revoked before the downgrade comes back.

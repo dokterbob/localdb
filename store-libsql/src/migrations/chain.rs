@@ -220,6 +220,156 @@ fn add_conditional_get_validators_down(_ctx: &MigrationContext) -> Vec<String> {
     ]
 }
 
+/// `v9`: create the auth tables and their indexes, and seed the built-in
+/// CLI OAuth client.
+///
+/// Every statement here is byte-for-byte identical to its counterpart in
+/// `schema::create_auth_tables`: the write-twice drift guard compares
+/// `sqlite_master.sql` exactly as SQLite stored it, which is this source
+/// text, whitespace included.
+fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
+    vec![
+        "CREATE TABLE IF NOT EXISTS users (
+            id         TEXT PRIMARY KEY NOT NULL,
+            name       TEXT NOT NULL UNIQUE,
+            role       TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"
+        .to_string(),
+        "CREATE TABLE IF NOT EXISTS auth_tokens (
+            id               TEXT PRIMARY KEY NOT NULL,
+            user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind             TEXT NOT NULL,
+            secret_hash      TEXT NOT NULL UNIQUE,
+            expires_at       TEXT,
+            last_used_at     TEXT,
+            revoked_at       TEXT,
+            created_at       TEXT NOT NULL,
+            family_id        TEXT,
+            rotated_from     TEXT,
+            minted_by_family TEXT,
+            client_id        TEXT REFERENCES oauth_clients(id) ON DELETE CASCADE
+        )"
+        .to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id)".to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_family ON auth_tokens(family_id)".to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_minted_by_family \
+         ON auth_tokens(minted_by_family)"
+            .to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_client ON auth_tokens(client_id)".to_string(),
+        "CREATE TABLE IF NOT EXISTS oauth_clients (
+            id            TEXT PRIMARY KEY NOT NULL,
+            client_name   TEXT,
+            redirect_uris TEXT NOT NULL DEFAULT '[]',
+            created_at    TEXT NOT NULL
+        )"
+        .to_string(),
+        // Seed the built-in `localdb-cli` OAuth2 public client
+        // (`localdb_core::auth::LOCALDB_CLI_CLIENT_ID`) so
+        // `auth_codes.client_id`'s FK constraint is satisfiable the moment
+        // `/authorize` issues a code for it. This is DML, not DDL, so it
+        // produces no `sqlite_master` row and doesn't participate in the
+        // write-twice drift guard — `schema::create_auth_tables` fires the
+        // identical `INSERT OR IGNORE` for a fresh store. Idempotent, so both
+        // firing is safe regardless of which path a given store took.
+        "INSERT OR IGNORE INTO oauth_clients (id, client_name, redirect_uris, created_at) \
+         VALUES ('localdb-cli', 'localdb CLI', '[]', '1970-01-01T00:00:00Z')"
+            .to_string(),
+        "CREATE TABLE IF NOT EXISTS auth_codes (
+            id                    TEXT PRIMARY KEY NOT NULL,
+            client_id             TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+            user_id               TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code_hash             TEXT NOT NULL UNIQUE,
+            code_challenge        TEXT NOT NULL,
+            code_challenge_method TEXT NOT NULL DEFAULT 'S256',
+            redirect_uri          TEXT NOT NULL,
+            expires_at            TEXT NOT NULL,
+            consumed_at           TEXT,
+            created_at            TEXT NOT NULL,
+            minted_by_family      TEXT,
+            issued_family_id      TEXT
+        )"
+        .to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)".to_string(),
+        "CREATE TABLE IF NOT EXISTS auth_compromised_families (
+            family_id      TEXT PRIMARY KEY NOT NULL,
+            compromised_at TEXT NOT NULL
+        )"
+        .to_string(),
+        "CREATE TABLE IF NOT EXISTS store_grants (
+            store_id   TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            granted_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (store_id, user_id)
+        )"
+        .to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_store_grants_user ON store_grants(user_id)".to_string(),
+        "CREATE TABLE IF NOT EXISTS invites (
+            id           TEXT PRIMARY KEY NOT NULL,
+            token_hash   TEXT NOT NULL UNIQUE,
+            mode         TEXT NOT NULL,
+            max_uses     INTEGER NOT NULL DEFAULT 1,
+            uses         INTEGER NOT NULL DEFAULT 0,
+            expires_at   TEXT,
+            revoked_at   TEXT,
+            created_by   TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        )"
+        .to_string(),
+        "CREATE TABLE IF NOT EXISTS invite_store_grants (
+            invite_id TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            store_id  TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+            PRIMARY KEY (invite_id, store_id)
+        )"
+        .to_string(),
+        "CREATE TABLE IF NOT EXISTS access_requests (
+            id                 TEXT PRIMARY KEY NOT NULL,
+            invite_id          TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            requested_name     TEXT NOT NULL,
+            secret_hash        TEXT NOT NULL,
+            state              TEXT NOT NULL DEFAULT 'pending',
+            resulting_user_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at         TEXT NOT NULL,
+            decided_at         TEXT,
+            collected_at       TEXT
+        )"
+        .to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_access_requests_invite ON access_requests(invite_id)"
+            .to_string(),
+        "CREATE TABLE IF NOT EXISTS pending_bootstrap (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            user_id   TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+        )"
+        .to_string(),
+    ]
+}
+
+/// `v9`'s down: drop every auth table, which takes every auth row with it —
+/// users, credentials, grants, invites, access requests, compromise markers
+/// and pending first-admin setup alike — so a downgraded store holds no auth
+/// state that a re-upgrade could resurrect half-spent. `DROP TABLE` drops a
+/// table's own indexes, so no separate `DROP INDEX` statements are needed.
+/// Tables are dropped children before parents (`invite_store_grants`,
+/// `access_requests`, `auth_codes`, `store_grants` and `pending_bootstrap`
+/// reference `users`, `invites` or `oauth_clients`; `auth_tokens`
+/// references `users`), so the implicit row delete `DROP TABLE` performs
+/// never trips a foreign key.
+fn create_auth_tables_down(_ctx: &MigrationContext) -> Vec<String> {
+    vec![
+        "DROP TABLE invite_store_grants".to_string(),
+        "DROP TABLE access_requests".to_string(),
+        "DROP TABLE auth_codes".to_string(),
+        "DROP TABLE store_grants".to_string(),
+        "DROP TABLE pending_bootstrap".to_string(),
+        "DROP TABLE auth_compromised_families".to_string(),
+        "DROP TABLE auth_tokens".to_string(),
+        "DROP TABLE invites".to_string(),
+        "DROP TABLE oauth_clients".to_string(),
+        "DROP TABLE users".to_string(),
+    ]
+}
+
 /// The real migration registry.
 ///
 /// Consumer branches append entries starting at version `BASELINE_VERSION +
@@ -289,6 +439,18 @@ pub fn migrations() -> Vec<Migration> {
                       re-fetch of every URL and feed entry on the next upgrade",
             up: Up::Sql(add_conditional_get_validators_up),
             down: Down::Sql(add_conditional_get_validators_down),
+            needs_reindex: false,
+        },
+        Migration {
+            version: BASELINE_VERSION + 5,
+            name: "create_auth_tables",
+            summary: "adds the 10 auth tables (users, auth_tokens, oauth_clients, auth_codes, \
+                      auth_compromised_families, store_grants, invites, invite_store_grants, \
+                      access_requests, pending_bootstrap) and their indexes, plus the built-in localdb-cli \
+                      OAuth2 client seed row; downgrading past it drops every auth table and \
+                      all auth state with it",
+            up: Up::Sql(create_auth_tables_up),
+            down: Down::Sql(create_auth_tables_down),
             needs_reindex: false,
         },
     ]

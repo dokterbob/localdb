@@ -203,8 +203,8 @@ fn resolve_source_add_kind_infers_path_and_url_without_override() {
 
 #[test]
 fn resolve_source_add_kind_override_bypasses_classification() {
-    // A URL-shaped string can be forced to "path": #116 says `--kind`
-    // overrides classification uniformly. (The reverse — forcing a
+    // A URL-shaped string can be forced to "path": `--kind` overrides
+    // classification uniformly. (The reverse — forcing a
     // non-URL string to "url" — is rejected; see the scheme-check tests
     // below.)
     let (kind, _) =
@@ -317,7 +317,7 @@ fn source_to_json_value_path_has_no_refresh_field() {
     assert!(v.get("refresh").is_none());
 }
 
-// -- auto-index embedder reuse (Codex review round 2, finding 6) --------
+// -- auto-index embedder reuse --------------------------------------
 
 /// `source add` scoped to two stores must build the (potentially ~706 MB
 /// local) embedder once for the whole request, not once per store.
@@ -358,13 +358,13 @@ async fn source_add_across_two_stores_builds_embedder_once() {
 
     let config_path = dir.path().join("config.yaml");
     std::fs::write(
-            &config_path,
-            format!(
-                "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n",
-                dir.path().display()
-            ),
-        )
-        .unwrap();
+        &config_path,
+        format!(
+            "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
 
     let base_ctx = CliContext {
         config: Some(config_path.clone()),
@@ -373,6 +373,7 @@ async fn source_add_across_two_stores_builds_embedder_once() {
         yes: false,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     };
     // Pre-create both stores: `source add`'s explicit `--store` scope
     // requires them to already exist (`resolve_store_scope_inner`).
@@ -391,6 +392,7 @@ async fn source_add_across_two_stores_builds_embedder_once() {
         yes: false,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     };
     run_source_add_async(
         &add_ctx,
@@ -403,8 +405,8 @@ async fn source_add_across_two_stores_builds_embedder_once() {
     .await;
 
     assert_eq!(
-            EMBEDDER_BUILD_COUNT.load(Ordering::SeqCst),
-            1,
-            "auto-indexing 2 stores in one `source add` must build the embedder once, not once per store"
-        );
+        EMBEDDER_BUILD_COUNT.load(Ordering::SeqCst),
+        1,
+        "auto-indexing 2 stores in one `source add` must build the embedder once, not once per store"
+    );
 }

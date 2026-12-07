@@ -34,6 +34,9 @@ fn router_schema_v1_matches_deny_unknown_fields() {
 
     assert!(!defs.is_empty());
     for (name, def) in defs {
+        if def["type"] != "object" {
+            continue; // String enums have no object properties to constrain.
+        }
         assert_eq!(
             def.get("additionalProperties"),
             Some(&json!(false)),
@@ -123,7 +126,7 @@ fn rate_limit_fields_have_minimum_one_not_schemars_default_zero() {
 }
 
 /// Same trap as `rate_limit_fields_have_minimum_one_not_schemars_default_zero`
-/// above, for `ServerConfig::job_workers` (issue #208): `usize`'s
+/// above, for `ServerConfig::job_workers`: `usize`'s
 /// derived range is `minimum: 0`, but `validate_config` rejects `0` at
 /// load time. Without `#[schemars(range(min = 1))]` on `job_workers` in
 /// `core/src/config/schema.rs`, the published schema would call `0`

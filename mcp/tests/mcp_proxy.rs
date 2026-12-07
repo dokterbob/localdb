@@ -220,14 +220,31 @@ async fn serve_upstream_with_backend(
     stores: Vec<AvailableStore>,
     backend: Arc<dyn localdb_core::StoreBackend>,
 ) -> String {
-    let embedder: Arc<dyn localdb_core::Embedder> = Arc::new(FakeEmbedder::new(4));
+    serve_router(upstream_mounted_at("/mcp", stores, backend)).await
+}
 
+/// A router serving the upstream's Streamable HTTP MCP service at `path`.
+fn upstream_mounted_at(
+    path: &str,
+    stores: Vec<AvailableStore>,
+    backend: Arc<dyn localdb_core::StoreBackend>,
+) -> Router {
+    let embedder: Arc<dyn localdb_core::Embedder> = Arc::new(FakeEmbedder::new(4));
     // `vec![]` disables rmcp's Host-header allowlist entirely — these tests
     // exercise proxy forwarding, not the allowlist itself, and connect
     // over a real loopback socket regardless.
-    let service = mcp::build_streamable_http_service(stores, backend, embedder, vec![]);
-    let app = Router::new().nest_service("/mcp", service);
+    let service = mcp::build_streamable_http_service(
+        std::sync::Arc::new(mcp::StaticStoreProvider::new(stores)),
+        backend,
+        embedder,
+        vec![],
+        Some(localdb_core::auth::Principal::local_trust()),
+    );
+    Router::new().nest_service(path, service)
+}
 
+/// Serve `app` on a fresh loopback listener; returns its base URL.
+async fn serve_router(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind a loopback listener");
@@ -733,6 +750,270 @@ async fn proxy_connect_unknown_store_name_errors() {
     }
 }
 
+/// An upstream that rejects the connect handshake itself with a 401 must
+/// surface as `ProxyConnectError::Unauthorized` (-> exit 6), not
+/// `Unreachable` (-> exit 5): the daemon answered, and answered that the
+/// caller has no valid credential — a problem `localdb login`/
+/// `LOCALDB_API_KEY` fixes, not a reachability problem a retry or a daemon
+/// restart would.
+#[tokio::test]
+async fn proxy_connect_rejects_unauthorized_upstream_with_unauthorized_not_unreachable() {
+    async fn reject_unauthorized() -> axum::response::Response {
+        axum::response::Response::builder()
+            .status(axum::http::StatusCode::UNAUTHORIZED)
+            .header(axum::http::header::WWW_AUTHENTICATE, "Bearer")
+            .body(axum::body::Body::empty())
+            .expect("building a fixed 401 response")
+    }
+    let app = Router::new().fallback(reject_unauthorized);
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a loopback listener");
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let bearer: Arc<dyn mcp::proxy::BearerSource> =
+        Arc::new(mcp::proxy::StaticBearer("ldb_test".to_string()));
+    let err = ProxyHandler::connect_with_auth(&base_url, &[], Some(bearer))
+        .await
+        .err()
+        .expect("a 401 at connect must fail");
+
+    match err {
+        mcp::ProxyConnectError::Unauthorized => {}
+        other => panic!("expected Unauthorized (-> exit 6), got {other:?}"),
+    }
+}
+
+/// A `BearerSource` whose token endpoint rate-limits every refresh.
+struct RateLimitedBearerSource;
+
+#[async_trait::async_trait]
+impl mcp::proxy::BearerSource for RateLimitedBearerSource {
+    async fn current(&self) -> Option<String> {
+        Some("ldb_test".to_string())
+    }
+
+    async fn refresh(
+        &self,
+        _rejected: &str,
+    ) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
+        Err(mcp::proxy::RefreshRateLimited)
+    }
+}
+
+/// Lets the handshake through but rejects every `tools/call` with a 401, so
+/// a scoped connect's `list_stores` is the first request turned away.
+async fn reject_tool_calls(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .expect("buffer the request body");
+    if bytes
+        .windows(b"tools/call".len())
+        .any(|w| w == b"tools/call")
+    {
+        return axum::response::Response::builder()
+            .status(axum::http::StatusCode::UNAUTHORIZED)
+            .header(axum::http::header::WWW_AUTHENTICATE, "Bearer")
+            .body(axum::body::Body::empty())
+            .expect("building a fixed 401 response");
+    }
+    let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+    next.run(request).await
+}
+
+/// Scoped startup (`localdb -s books mcp`): the handshake succeeds, then the
+/// scope-resolving `list_stores` is rejected and its refresh rate-limited.
+/// That is the same retryable condition as during the handshake, not an
+/// unreachable daemon.
+#[tokio::test]
+async fn proxy_scoped_connect_reports_a_rate_limited_refresh_during_scope_resolution() {
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app = upstream_mounted_at("/mcp", vec![], backend)
+        .layer(axum::middleware::from_fn(reject_tool_calls));
+    let base_url = serve_router(app).await;
+
+    let result = ProxyHandler::connect_with_auth(
+        &base_url,
+        &["books".to_string()],
+        Some(Arc::new(RateLimitedBearerSource)),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::RefreshRateLimited)),
+        "a rate-limited refresh during scope resolution must not read as unreachable"
+    );
+}
+
+/// Scoped startup whose `list_stores` bearer is rejected with no
+/// replacement to retry with is a missing login (exit 6), as it would be
+/// during the handshake, not an unreachable daemon.
+#[tokio::test]
+async fn proxy_scoped_connect_reports_a_rejected_bearer_during_scope_resolution() {
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app = upstream_mounted_at("/mcp", vec![], backend)
+        .layer(axum::middleware::from_fn(reject_tool_calls));
+    let base_url = serve_router(app).await;
+
+    let bearer: Arc<dyn mcp::proxy::BearerSource> =
+        Arc::new(mcp::proxy::StaticBearer("ldb_test".to_string()));
+    let result =
+        ProxyHandler::connect_with_auth(&base_url, &["books".to_string()], Some(bearer)).await;
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::Unauthorized)),
+        "a rejected bearer with no replacement must read as unauthorized"
+    );
+}
+
+/// A `BearerSource` whose token endpoint rate-limits every refresh, and
+/// signals `refreshed` each time one is attempted.
+struct SignallingRateLimitedBearerSource {
+    refreshed: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl mcp::proxy::BearerSource for SignallingRateLimitedBearerSource {
+    async fn current(&self) -> Option<String> {
+        Some("ldb_test".to_string())
+    }
+
+    async fn refresh(
+        &self,
+        _rejected: &str,
+    ) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
+        self.refreshed.notify_one();
+        Err(mcp::proxy::RefreshRateLimited)
+    }
+}
+
+/// What [`fail_tool_calls_and_reject_event_streams`] holds a `tools/call`
+/// back on: `refreshed` is signalled by the bearer source once the
+/// background event stream's refresh has been attempted, and `raced` records
+/// that the signal arrived before the 500 was sent.
+#[derive(Clone)]
+struct RefreshGate {
+    refreshed: Arc<tokio::sync::Notify>,
+    raced: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Rejects every event-stream GET with a 401, so the background stream's own
+/// refresh is rate-limited, and fails every `tools/call` with a 500 — but
+/// only once that refresh has been attempted (bounded at 10s), so the 500
+/// is classified while a rate-limited refresh has already happened.
+async fn fail_tool_calls_and_reject_event_streams(
+    axum::extract::State(gate): axum::extract::State<RefreshGate>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let reply = |status| {
+        let mut builder = axum::response::Response::builder().status(status);
+        if status == axum::http::StatusCode::UNAUTHORIZED {
+            builder = builder.header(axum::http::header::WWW_AUTHENTICATE, "Bearer");
+        }
+        builder
+            .body(axum::body::Body::empty())
+            .expect("building a fixed response")
+    };
+    if request.method() == axum::http::Method::GET {
+        return reply(axum::http::StatusCode::UNAUTHORIZED);
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .expect("buffer the request body");
+    if bytes
+        .windows(b"tools/call".len())
+        .any(|w| w == b"tools/call")
+    {
+        let signalled = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            gate.refreshed.notified(),
+        )
+        .await
+        .is_ok();
+        gate.raced
+            .store(signalled, std::sync::atomic::Ordering::SeqCst);
+        return reply(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+    next.run(request).await
+}
+
+/// A scoped startup's `list_stores` is classified by its own outcome: a
+/// failure unrelated to the bearer is an unreachable daemon, even when some
+/// other request's refresh (the background event stream's) was
+/// rate-limited first.
+#[tokio::test]
+async fn proxy_scoped_connect_classifies_scope_resolution_by_its_own_failure() {
+    let gate = RefreshGate {
+        refreshed: Arc::new(tokio::sync::Notify::new()),
+        raced: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app =
+        upstream_mounted_at("/mcp", vec![], backend).layer(axum::middleware::from_fn_with_state(
+            gate.clone(),
+            fail_tool_calls_and_reject_event_streams,
+        ));
+    let base_url = serve_router(app).await;
+
+    let result = ProxyHandler::connect_with_auth(
+        &base_url,
+        &["books".to_string()],
+        Some(Arc::new(SignallingRateLimitedBearerSource {
+            refreshed: gate.refreshed.clone(),
+        })),
+    )
+    .await;
+    assert!(
+        gate.raced.load(std::sync::atomic::Ordering::SeqCst),
+        "the background stream's refresh must be attempted before list_stores fails"
+    );
+    assert!(
+        matches!(result, Err(mcp::ProxyConnectError::Unreachable(_))),
+        "a list_stores that failed for its own unrelated reason must read as unreachable"
+    );
+}
+
+/// `ProxyHandler::connect` without a bearer must not follow a redirect off
+/// the daemon's `/mcp` either: here `/mcp` answers `307` to a path that
+/// serves a working upstream, which a following client would happily use.
+#[tokio::test]
+async fn proxy_connect_without_a_bearer_does_not_follow_a_redirect() {
+    let backend: Arc<dyn localdb_core::StoreBackend> =
+        Arc::new(mcp::tools::StoresBackend::new(&[]));
+    let app = upstream_mounted_at("/elsewhere/mcp", vec![], backend).route(
+        "/mcp",
+        axum::routing::any(|| async {
+            (
+                axum::http::StatusCode::TEMPORARY_REDIRECT,
+                [(axum::http::header::LOCATION, "/elsewhere/mcp")],
+            )
+        }),
+    );
+    let base_url = serve_router(app).await;
+
+    assert!(
+        ProxyHandler::connect(&format!("{base_url}/elsewhere"), &[])
+            .await
+            .is_ok(),
+        "test setup: the redirect target must be a working upstream"
+    );
+    assert!(
+        ProxyHandler::connect(&base_url, &[]).await.is_err(),
+        "a 307 from the upstream's /mcp must not be followed"
+    );
+}
+
 /// A scoped session serves only the five tools whose store semantics the
 /// proxy knows. Any other name is refused rather than relayed, so the first
 /// mutating tool added under `--allow-write` cannot silently bypass the
@@ -782,7 +1063,13 @@ async fn mcp_tool_set_identical_with_and_without_allow_write() {
         let backend: Arc<dyn localdb_core::StoreBackend> =
             Arc::new(mcp::tools::StoresBackend::new(&stores));
         let embedder: Arc<dyn localdb_core::Embedder> = Arc::new(FakeEmbedder::new(4));
-        let handler = mcp::McpHandler::new(stores, backend, embedder, allow_write);
+        let handler = mcp::McpHandler::new(
+            std::sync::Arc::new(mcp::StaticStoreProvider::new(stores)),
+            backend,
+            embedder,
+            allow_write,
+            Some(localdb_core::auth::Principal::local_trust()),
+        );
 
         let (server_transport, client_transport) = tokio::io::duplex(8192);
         tokio::spawn(async move {

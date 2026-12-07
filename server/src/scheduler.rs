@@ -30,6 +30,10 @@ use crate::state::AppState;
 pub struct UrlRefreshRecord {
     /// Source ID.
     pub source_id: String,
+    /// Id of the store row owning this source, known when the source is
+    /// registered: every refresh job is submitted for it, so it counts
+    /// toward that store and no other.
+    pub store_row_id: String,
     /// Store name owning this source.
     pub store_name: String,
     /// The URL to fetch.
@@ -138,12 +142,14 @@ impl UrlRefreshScheduler {
     pub async fn register(
         &self,
         source_id: String,
+        store_row_id: String,
         store_name: String,
         url: String,
         interval_secs: Option<u64>,
     ) {
         let record = UrlRefreshRecord {
             source_id: source_id.clone(),
+            store_row_id,
             store_name,
             url,
             interval: interval_secs.map(Duration::from_secs),
@@ -160,6 +166,15 @@ impl UrlRefreshScheduler {
         records.remove(source_id);
     }
 
+    /// Unregister every one of `source_ids` under a single acquisition of
+    /// the registry lock.
+    pub async fn unregister_all<'a>(&self, source_ids: impl IntoIterator<Item = &'a str>) {
+        let mut records = self.records.write().await;
+        for source_id in source_ids {
+            records.remove(source_id);
+        }
+    }
+
     /// Check all registered sources and submit refresh jobs for those that
     /// are due (see [`UrlRefreshRecord::is_due`]); each submitted job runs
     /// [`run_refresh_job`].
@@ -173,15 +188,13 @@ impl UrlRefreshScheduler {
             let state = self.state.read().await.clone();
             let store_name = record.store_name.clone();
             let source_id = record.source_id.clone();
+            let scope = IndexJobScope::Source {
+                source_id: record.source_id.clone(),
+            };
+            let task = move |progress| run_refresh_job(state, store_name, source_id, progress);
             let submit_result = self
                 .queue
-                .submit(
-                    &record.store_name,
-                    IndexJobScope::Source {
-                        source_id: record.source_id.clone(),
-                    },
-                    move |progress| run_refresh_job(state, store_name, source_id, progress),
-                )
+                .submit_for_store(&record.store_row_id, &record.store_name, scope, task)
                 .await;
 
             match submit_result {
@@ -277,6 +290,15 @@ impl UrlRefreshScheduler {
     /// Number of registered URL sources.
     pub async fn source_count(&self) -> usize {
         self.records.read().await.len()
+    }
+
+    /// Hold the registry's write lock until the returned guard drops, so a
+    /// test can park a register/unregister call at the lock.
+    #[cfg(test)]
+    pub(crate) async fn lock_records(
+        &self,
+    ) -> tokio::sync::RwLockWriteGuard<'_, HashMap<String, UrlRefreshRecord>> {
+        self.records.write().await
     }
 }
 

@@ -32,11 +32,19 @@ async fn spawn_real_daemon() -> (tempfile::TempDir, server::AppState, String) {
         dir.path().join("models"),
         queue.clone(),
         server::UrlRefreshScheduler::new(queue),
+        server::auth::AuthMode::Open,
     )
     .await
     .unwrap();
     let embedder: Arc<dyn Embedder> = Arc::new(localdb_core::FakeEmbedder::new(128));
-    let router = server::build_router(state.clone(), vec![], embedder, vec![]);
+    let router = server::build_router(
+        state.clone(),
+        std::sync::Arc::new(server::mcp_bridge::AppStateStoreProvider::new(
+            state.clone(),
+        )),
+        embedder,
+        vec![],
+    );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -50,7 +58,7 @@ async fn spawn_real_daemon() -> (tempfile::TempDir, server::AppState, String) {
 #[tokio::test]
 async fn cancel_daemon_job_unknown_id_returns_job_not_found() {
     let (_dir, _state, base_url) = spawn_real_daemon().await;
-    let err = cancel_daemon_job(&base_url, "nonexistent-job-id")
+    let err = cancel_daemon_job(&crate::tests::context(), &base_url, "nonexistent-job-id")
         .await
         .unwrap_err();
     assert!(
@@ -81,7 +89,9 @@ async fn cancel_daemon_job_on_a_running_job_succeeds_and_it_eventually_reaches_j
         .unwrap();
     started_rx.await.unwrap();
 
-    let snapshot = cancel_daemon_job(&base_url, &job.id).await.unwrap();
+    let snapshot = cancel_daemon_job(&crate::tests::context(), &base_url, &job.id)
+        .await
+        .unwrap();
     assert_eq!(snapshot.id, job.id);
 
     // Poll until the job reaches its eventual terminal state — no wall
@@ -125,7 +135,9 @@ async fn cancel_daemon_job_on_a_completed_job_returns_job_already_terminal() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
-    let err = cancel_daemon_job(&base_url, &job.id).await.unwrap_err();
+    let err = cancel_daemon_job(&crate::tests::context(), &base_url, &job.id)
+        .await
+        .unwrap_err();
     assert!(
         matches!(err, Error::JobAlreadyTerminal),
         "expected JobAlreadyTerminal, got: {err:?}"
@@ -147,6 +159,7 @@ fn job_cancel_reject_message_is_used_for_a_nonempty_store_scope() {
         yes: false,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     };
     let err = reject_store_flag_inner(&ctx, JOB_CANCEL_REJECT_MESSAGE).unwrap_err();
     assert_eq!(
@@ -181,7 +194,9 @@ async fn list_daemon_jobs_returns_every_job_across_stores() {
         .await
         .unwrap();
 
-    let jobs = list_daemon_jobs(&base_url).await.unwrap();
+    let jobs = list_daemon_jobs(&crate::tests::context(), &base_url)
+        .await
+        .unwrap();
     let ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
     assert!(
         ids.contains(&job_a.id.as_str()) && ids.contains(&job_b.id.as_str()),
@@ -249,6 +264,7 @@ fn job_list_reject_message_is_used_for_a_nonempty_store_scope() {
         yes: false,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     };
     let err = reject_store_flag_inner(&ctx, JOB_LIST_REJECT_MESSAGE).unwrap_err();
     assert_eq!(
@@ -279,6 +295,7 @@ fn invalid_config_ctx(daemon_url: String) -> (tempfile::TempDir, CliContext) {
         yes: false,
         daemon_url: Some(daemon_url),
         config_env: None,
+        api_key: None,
     };
     (dir, ctx)
 }

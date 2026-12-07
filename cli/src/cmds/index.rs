@@ -209,7 +209,7 @@ impl DaemonAwareCommand for IndexCmd<'_> {
         // store, exactly as `run_embedded` narrows its own `store_rows` —
         // see `resolve_daemon_source_owner`'s doc comment.
         let target_names: Vec<String> = match self.source_id {
-            Some(sid) => vec![resolve_daemon_source_owner(base_url, &store_names, sid).await?],
+            Some(sid) => vec![resolve_daemon_source_owner(ctx, base_url, &store_names, sid).await?],
             None => store_names,
         };
 
@@ -402,6 +402,7 @@ pub(crate) async fn run_index_async(
 /// silently landed on the wrong endpoint (finding 1's bug) used to be
 /// misreported as a clean "not found" instead of failing loudly.
 async fn daemon_store_has_source(
+    ctx: &CliContext,
     base_url: &str,
     store_name: &str,
     source_id: &str,
@@ -411,7 +412,7 @@ async fn daemon_store_has_source(
         crate::daemon_client::encode_path_segment(store_name)
     );
     let mut found = false;
-    crate::daemon_client::walk_daemon_pages(base_url, &path, |items| {
+    crate::daemon_client::walk_daemon_pages(ctx, base_url, &path, |items| {
         if items
             .iter()
             .any(|it| it.get("id").and_then(|i| i.as_str()) == Some(source_id))
@@ -443,12 +444,13 @@ async fn daemon_store_has_source(
 /// produces, reproducing the embedded path's hard-filter rule for free (see
 /// `index_source_owner_not_in_explicit_store_scope_exits_3`).
 async fn resolve_daemon_source_owner(
+    ctx: &CliContext,
     base_url: &str,
     scoped_names: &[String],
     source_id: &str,
 ) -> Result<String, Error> {
     for name in scoped_names {
-        if daemon_store_has_source(base_url, name, source_id).await? {
+        if daemon_store_has_source(ctx, base_url, name, source_id).await? {
             return Ok(name.clone());
         }
     }

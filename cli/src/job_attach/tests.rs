@@ -46,16 +46,7 @@ fn pre_attach_job_id_line_shapes() {
     );
 }
 
-fn test_ctx() -> CliContext {
-    CliContext {
-        config: None,
-        json: false,
-        stores: vec![],
-        yes: false,
-        daemon_url: None,
-        config_env: None,
-    }
-}
+use crate::tests::context as test_ctx;
 
 fn sample_job(id: &str, state: IndexJobState) -> IndexJob {
     IndexJob {
@@ -82,13 +73,13 @@ async fn test_config_and_db() -> (TempDir, ConfigLoader, crate::app_db::AppDb, C
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.yaml");
     std::fs::write(
-            &config_path,
-            format!(
-                "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n",
-                dir.path().display()
-            ),
-        )
-        .unwrap();
+        &config_path,
+        format!(
+            "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
     let ctx = CliContext {
         config: Some(config_path),
         json: false,
@@ -96,6 +87,7 @@ async fn test_config_and_db() -> (TempDir, ConfigLoader, crate::app_db::AppDb, C
         yes: false,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     };
     let config_loader = load_config_scaffolded(&ctx).await;
     let db = open_app_db_or_exit(&ctx, &config_loader).await;
@@ -268,8 +260,8 @@ async fn run_embedded_store_job_warns_and_continues_on_an_invalid_chunker_preset
 /// A task that floods far more than one broadcast channel's worth of
 /// progress events with no `.await` in between must not deadlock or
 /// panic `drive_embedded_job` — the receiver's first `recv()` observes
-/// `RecvError::Lagged` and skips ahead (issue #83's lossy-tolerant
-/// progress contract), rather than every individual event.
+/// `RecvError::Lagged` and skips ahead under the progress channel's
+/// lossy-tolerant contract, rather than every individual event.
 #[tokio::test]
 async fn drive_embedded_job_skips_ahead_past_a_lagging_progress_receiver() {
     let queue = JobQueue::new();
@@ -317,11 +309,19 @@ async fn spawn_real_daemon() -> (TempDir, server::AppState, String) {
         dir.path().join("models"),
         queue.clone(),
         server::UrlRefreshScheduler::new(queue),
+        server::auth::AuthMode::Open,
     )
     .await
     .unwrap();
     let embedder: Arc<dyn Embedder> = Arc::new(localdb_core::FakeEmbedder::new(128));
-    let router = server::build_router(state.clone(), vec![], embedder, vec![]);
+    let router = server::build_router(
+        state.clone(),
+        std::sync::Arc::new(server::mcp_bridge::AppStateStoreProvider::new(
+            state.clone(),
+        )),
+        embedder,
+        vec![],
+    );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -391,7 +391,7 @@ async fn attach_daemon_job_follows_a_real_job_via_sse_to_completion() {
         .await
         .unwrap();
 
-    let final_job = attach_daemon_job(&base_url, &job.id, false, None)
+    let final_job = attach_daemon_job(&test_ctx(), &base_url, &job.id, false, None)
         .await
         .unwrap();
     assert_eq!(final_job.state, IndexJobState::Done);
@@ -430,8 +430,9 @@ async fn try_attach_via_sse_forwards_live_progress_events_to_the_sink() {
     });
 
     let job_id = job.id.clone();
-    let attach_task =
-        tokio::spawn(async move { try_attach_via_sse(&base_url, &job_id, Some(&sink)).await });
+    let attach_task = tokio::spawn(async move {
+        try_attach_via_sse(&test_ctx(), &base_url, &job_id, Some(&sink)).await
+    });
 
     // Give the SSE stream a moment to connect and receive the progress
     // event before releasing the task to complete.
@@ -709,18 +710,17 @@ async fn attach_daemon_job_falls_back_to_polling_when_the_sse_route_404s() {
         .push_back((200, serde_json::to_string(&done_job).unwrap()));
     let base_url = spawn_mock_daemon(responses).await;
 
-    let job = attach_daemon_job(&base_url, "job-1", false, None)
+    let job = attach_daemon_job(&test_ctx(), &base_url, "job-1", false, None)
         .await
         .unwrap();
     assert_eq!(job.state, IndexJobState::Done);
 }
 
 // -----------------------------------------------------------------
-// split_next_line: pure helper, unit-tested directly (Codex review
-// finding F3 — the SSE byte stream must be buffered as `Vec<u8>` and
-// decoded only on completed lines, so a multi-byte UTF-8 character
-// split across two network chunks doesn't get corrupted into
-// replacement characters).
+// split_next_line: pure helper, unit-tested directly — the SSE byte
+// stream must be buffered as `Vec<u8>` and decoded only on completed
+// lines, so a multi-byte UTF-8 character split across two network
+// chunks doesn't get corrupted into replacement characters.
 // -----------------------------------------------------------------
 
 /// `é` (U+00E9) encodes as the two UTF-8 bytes `0xC3 0xA9`. Pushing them
@@ -794,7 +794,7 @@ async fn attach_daemon_job_falls_back_to_polling_when_the_sse_stream_ends_mid_li
         .push_back((200, serde_json::to_string(&done_job).unwrap()));
     let base_url = spawn_mock_daemon(responses).await;
 
-    let job = attach_daemon_job(&base_url, "job-7", false, None)
+    let job = attach_daemon_job(&test_ctx(), &base_url, "job-7", false, None)
         .await
         .unwrap();
     assert_eq!(job.state, IndexJobState::Done);
@@ -820,7 +820,7 @@ async fn attach_daemon_job_falls_back_to_polling_when_the_sse_stream_ends_withou
         .push_back((200, serde_json::to_string(&done_job).unwrap()));
     let base_url = spawn_mock_daemon(responses).await;
 
-    let job = attach_daemon_job(&base_url, "job-2", false, None)
+    let job = attach_daemon_job(&test_ctx(), &base_url, "job-2", false, None)
         .await
         .unwrap();
     assert_eq!(job.state, IndexJobState::Done);
@@ -833,7 +833,7 @@ async fn attach_daemon_job_poll_fallback_surfaces_a_malformed_job_status_as_an_e
     responses.poll.push_back((200, "not json".to_string()));
     let base_url = spawn_mock_daemon(responses).await;
 
-    let err = attach_daemon_job(&base_url, "job-3", false, None)
+    let err = attach_daemon_job(&test_ctx(), &base_url, "job-3", false, None)
         .await
         .unwrap_err();
     assert!(
@@ -905,9 +905,9 @@ async fn run_daemon_store_job_reports_an_attach_failure_strict_and_warn() {
 async fn try_attach_via_sse_folds_multiline_data_and_ignores_unknown_event_types() {
     let done_job = sample_job("job-6", IndexJobState::Done);
     let body = format!(
-            "event: heartbeat\ndata: {{\"ping\":true}}\n\nevent: progress\ndata: {{\"type\":\"discovered\",\ndata: \"total\":9}}\n\nevent: job\ndata: {}\n\n",
-            serde_json::to_string(&done_job).unwrap()
-        );
+        "event: heartbeat\ndata: {{\"ping\":true}}\n\nevent: progress\ndata: {{\"type\":\"discovered\",\ndata: \"total\":9}}\n\nevent: job\ndata: {}\n\n",
+        serde_json::to_string(&done_job).unwrap()
+    );
     let mut responses = MockResponses::default();
     responses.events.push_back((200, body));
     let base_url = spawn_mock_daemon(responses).await;
@@ -918,7 +918,7 @@ async fn try_attach_via_sse_folds_multiline_data_and_ignores_unknown_event_types
         recorded_for_sink.lock().unwrap().push(e);
     });
 
-    let job = match try_attach_via_sse(&base_url, "job-6", Some(&sink)).await {
+    let job = match try_attach_via_sse(&test_ctx(), &base_url, "job-6", Some(&sink)).await {
         Ok(job) => job,
         Err(_) => panic!("expected the terminal job frame, not a fallback"),
     };
@@ -929,7 +929,7 @@ async fn try_attach_via_sse_folds_multiline_data_and_ignores_unknown_event_types
         recorded.len(),
         1,
         "the unrecognized 'heartbeat' event must be ignored; only the \
-             folded multi-line progress event should be recorded"
+         folded multi-line progress event should be recorded"
     );
     match &recorded[0] {
         ProgressEvent::Discovered { total } => assert_eq!(*total, 9),
@@ -975,7 +975,7 @@ fn finish_job_failed_under_strict_mode_errors_with_context_and_message() {
     .unwrap_err();
     assert!(
         matches!(err, Error::Internal { ref message, .. }
-                if message.contains("auto-index job for store 'docs'") && message.contains("boom")),
+            if message.contains("auto-index job for store 'docs'") && message.contains("boom")),
         "expected a contextualized failure message, got: {err:?}"
     );
 }
@@ -997,7 +997,7 @@ fn finish_job_failed_with_no_error_text_falls_back_to_a_generic_message() {
     );
 }
 
-/// Issue #187 review, finding 3: a failed job carrying a recognized
+/// A failed job carrying a recognized
 /// `error_code` (e.g. `invalid_config`, the code an embedder-construction
 /// failure classifies as) must reconstruct the *original* typed error
 /// under `StrictExit` — not collapse to `Error::Internal` — so a
@@ -1031,12 +1031,12 @@ fn finish_job_failed_with_a_recognized_error_code_reconstructs_the_typed_error()
 /// message: `localdb_core::fail_index_job_with_error` populates
 /// `job.error`/`job.error_code` exactly as the daemon worker does
 /// (`server::job_queue::run_worker`), and this feeds that output
-/// straight into `finish_job`'s reconstruction. Guards against the
-/// producer/consumer prefix-doubling regression (issue #187 review,
-/// finding F4): before the fix, the producer stored `error.to_string()`
-/// ("invalid config: unconfigured embedder provider"), and
-/// `Error::from_code` re-added the same prefix on reconstruction,
-/// doubling it in the final `Display`ed error.
+/// straight into `finish_job`'s reconstruction. Guards against
+/// producer/consumer prefix-doubling: the producer must store the bare
+/// message, not `error.to_string()` (which already carries the
+/// "invalid config: " prefix), since `Error::from_code` adds its own
+/// prefix on reconstruction and would otherwise double it in the final
+/// `Display`ed error.
 #[test]
 fn finish_job_round_trips_fail_index_job_with_error_output_without_doubling_the_prefix() {
     use localdb_core::fail_index_job_with_error;
@@ -1093,7 +1093,7 @@ fn finish_job_failed_with_an_unrecognized_error_code_falls_back_to_internal() {
     .unwrap_err();
     assert!(
         matches!(err, Error::Internal { ref message, .. }
-                if message.contains("auto-index job for store 'docs'") && message.contains("boom")),
+            if message.contains("auto-index job for store 'docs'") && message.contains("boom")),
         "expected the Internal fallback, got: {err:?}"
     );
 }
@@ -1121,3 +1121,5 @@ fn finish_job_non_terminal_state_is_always_an_error_even_under_warn_mode() {
         "expected the defensive non-terminal-state error, got: {err:?}"
     );
 }
+
+mod auth;

@@ -318,6 +318,7 @@ fn confirm_destructive_yes_flag_skips_prompt() {
         yes: true,
         daemon_url: None,
         config_env: None,
+        api_key: None,
     };
     assert!(confirm_destructive(&ctx, "Are you sure?"));
 }

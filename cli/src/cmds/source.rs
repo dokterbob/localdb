@@ -257,7 +257,9 @@ impl DaemonAwareCommand for SourceAddCmd<'_> {
                 "preset": "prose",
                 "refresh": self.refresh,
             });
-            match daemon_request_async(reqwest::Method::POST, &url_str, Some(body)).await {
+            match daemon_request_async(ctx, base_url, reqwest::Method::POST, &url_str, Some(body))
+                .await
+            {
                 Ok(v) => {
                     // Only `id` is pulled from the daemon's response — the
                     // rest of its raw persisted `SourceRecord` echo (spec,
@@ -718,7 +720,7 @@ impl DaemonAwareCommand for SourceListCmd {
         let mut all = Vec::new();
         for store_name in &store_names {
             let path = format!("/v1/stores/{}/sources", encode_path_segment(store_name));
-            walk_daemon_pages(base_url, &path, |items| {
+            walk_daemon_pages(ctx, base_url, &path, |items| {
                 for item in items {
                     all.push(daemon_item_to_list_item(item, store_name));
                 }
@@ -879,7 +881,7 @@ impl DaemonAwareCommand for SourceRemoveCmd<'_> {
         // segment — see the `encode_path_segment` doc comment (finding 1);
         // same class of bug as the store-name case above.
         let url = format!("{base_url}/v1/sources/{}", encode_path_segment(self.id));
-        daemon_request_async(reqwest::Method::DELETE, &url, None).await?;
+        daemon_request_async(ctx, base_url, reqwest::Method::DELETE, &url, None).await?;
         Ok(vec![DeletedSource {
             id: self.id.to_string(),
             store_name: None,

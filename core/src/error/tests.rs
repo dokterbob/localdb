@@ -78,6 +78,20 @@ fn error_codes_are_stable() {
             1,
         ),
         (
+            Error::Unauthorized {
+                message: "m".into(),
+            },
+            "unauthorized",
+            6,
+        ),
+        (
+            Error::Forbidden {
+                message: "m".into(),
+            },
+            "forbidden",
+            6,
+        ),
+        (
             Error::RateLimited {
                 message: "m".into(),
             },
@@ -299,7 +313,7 @@ fn conflict_errors_exit_4() {
 /// mechanism `cli::job_attach::finish_job` relies on to give a
 /// daemon-attached CLI (e.g. `localdb index` watching a job someone else
 /// cancelled) the same exit code (4) a direct `job cancel` caller gets,
-/// with zero special-casing in `finish_job` itself (issue #218).
+/// with zero special-casing in `finish_job` itself.
 #[test]
 fn job_cancelled_round_trips_through_from_code() {
     assert_eq!(
@@ -342,5 +356,37 @@ fn unavailable_errors_exit_5() {
         }
         .exit_code(),
         5
+    );
+}
+
+#[test]
+fn auth_errors_exit_6() {
+    assert_eq!(
+        Error::Unauthorized {
+            message: "m".into()
+        }
+        .exit_code(),
+        6
+    );
+    assert_eq!(
+        Error::Forbidden {
+            message: "m".into()
+        }
+        .exit_code(),
+        6
+    );
+    assert_eq!(
+        Error::Unauthorized {
+            message: "m".into()
+        }
+        .code(),
+        "unauthorized"
+    );
+    assert_eq!(
+        Error::Forbidden {
+            message: "m".into()
+        }
+        .code(),
+        "forbidden"
     );
 }

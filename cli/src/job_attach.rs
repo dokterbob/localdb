@@ -290,9 +290,9 @@ fn emit_source_error(mode: IndexErrorMode, source_id: &str, err: SourceError<'_>
 /// (unavailable) — the daemon is running and healthy, it just cannot do what
 /// was asked — and names the fix, since restarting it resolves this
 /// permanently.
-async fn require_daemon_refetch_support(base_url: &str) -> Result<(), Error> {
+async fn require_daemon_refetch_support(ctx: &CliContext, base_url: &str) -> Result<(), Error> {
     let url = format!("{base_url}/v1/status");
-    let status = daemon_request_async(reqwest::Method::GET, &url, None).await?;
+    let status = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
     let supported = status
         .get("features")
         .and_then(|f| f.as_array())
@@ -367,7 +367,7 @@ pub(crate) async fn run_daemon_store_job(
     // refusing outright: the caller believes the recheck floor was bypassed
     // when it never was.
     if refetch {
-        if let Err(e) = require_daemon_refetch_support(base_url).await {
+        if let Err(e) = require_daemon_refetch_support(ctx, base_url).await {
             return if mode.warn() {
                 eprintln!(
                     "warning: cannot submit auto-index job for store '{}': {}",
@@ -401,7 +401,14 @@ pub(crate) async fn run_daemon_store_job(
     body["refetch"] = serde_json::Value::Bool(refetch);
 
     let submit_url = format!("{}/v1/jobs", base_url);
-    let job_json = match daemon_request_async(reqwest::Method::POST, &submit_url, Some(body)).await
+    let job_json = match daemon_request_async(
+        ctx,
+        base_url,
+        reqwest::Method::POST,
+        &submit_url,
+        Some(body),
+    )
+    .await
     {
         Ok(v) => v,
         Err(e) => {
@@ -437,7 +444,8 @@ pub(crate) async fn run_daemon_store_job(
         pre_attach_job_id_line(ctx.json, &job_id, progress_label)
     );
 
-    let final_job = match attach_daemon_job(base_url, &job_id, ctx.json, progress_label).await {
+    let final_job = match attach_daemon_job(ctx, base_url, &job_id, ctx.json, progress_label).await
+    {
         Ok(j) => j,
         Err(e) => {
             return if mode.warn() {
@@ -505,15 +513,16 @@ fn pre_attach_job_id_line(json_mode: bool, job_id: &str, progress_label: Option<
 /// `POST /v1/jobs`, so a failure to *watch* it live is never itself fatal to
 /// the command; only a failure of the poll fallback itself propagates.
 pub(crate) async fn attach_daemon_job(
+    ctx: &CliContext,
     base_url: &str,
     job_id: &str,
     json_mode: bool,
     progress_label: Option<&str>,
 ) -> Result<IndexJob, Error> {
     let sink = crate::progress::build_progress_sink(json_mode, progress_label);
-    match try_attach_via_sse(base_url, job_id, sink.as_ref()).await {
+    match try_attach_via_sse(ctx, base_url, job_id, sink.as_ref()).await {
         Ok(job) => Ok(job),
-        Err(SseAttachError::Fallback) => poll_job_until_terminal(base_url, job_id).await,
+        Err(SseAttachError::Fallback) => poll_job_until_terminal(ctx, base_url, job_id).await,
         Err(SseAttachError::Fatal(e)) => Err(e),
     }
 }
@@ -540,11 +549,16 @@ enum SseAttachError {
 /// `data:` folding in practice, so a ~40-line buffer-and-split parser covers
 /// it without a new dependency.
 async fn try_attach_via_sse(
+    ctx: &CliContext,
     base_url: &str,
     job_id: &str,
     sink: Option<&ProgressSink>,
 ) -> Result<IndexJob, SseAttachError> {
+    // Redirects are never followed, as for every daemon-bound client
+    // (`daemon_client::build_http_client`): a redirect to another path on the
+    // same origin would otherwise carry the bearer to whatever serves it.
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| SseAttachError::Fallback)?;
     let url = format!(
@@ -552,12 +566,12 @@ async fn try_attach_via_sse(
         base_url,
         encode_path_segment(job_id)
     );
-    let resp = client
-        .get(&url)
-        .header("Accept", "text/event-stream")
-        .send()
-        .await
-        .map_err(|_| SseAttachError::Fallback)?;
+    let bearer = crate::daemon_client::fresh_bearer_for_url(ctx, base_url).await;
+    let mut request = client.get(&url).header("Accept", "text/event-stream");
+    if let Some(secret) = bearer {
+        request = request.bearer_auth(secret);
+    }
+    let resp = request.send().await.map_err(|_| SseAttachError::Fallback)?;
 
     if !resp.status().is_success() {
         return Err(SseAttachError::Fallback);
@@ -640,10 +654,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// state. No incremental progress is available this way — only the eventual
 /// terminal `IndexJob` — which is an accepted degradation for what is
 /// already the degraded path (an older daemon, or a stream that dropped).
-async fn poll_job_until_terminal(base_url: &str, job_id: &str) -> Result<IndexJob, Error> {
+async fn poll_job_until_terminal(
+    ctx: &CliContext,
+    base_url: &str,
+    job_id: &str,
+) -> Result<IndexJob, Error> {
     let url = format!("{}/v1/jobs/{}", base_url, encode_path_segment(job_id));
     loop {
-        let v = daemon_request_async(reqwest::Method::GET, &url, None).await?;
+        let v = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
         let job: IndexJob = serde_json::from_value(v).map_err(|e| Error::Internal {
             message: format!("cannot parse job status from daemon: {}", e),
             correlation_id: "daemon_job_poll_parse".to_string(),

@@ -27,11 +27,11 @@ fn provenance_serializes_roundtrip() {
 #[test]
 fn provenance_share_path_defaults_empty() {
     let json = r#"{
-            "origin_store": "01HN1Y28MYWN6X5DSKZMNE1T5W",
-            "source_ref": {"id": "01HN1Y28MYWN6X5DSKZMNE1T5X", "kind": "path"},
-            "fetched_at": "2026-06-10T12:00:00Z",
-            "content_hash": "abc123"
-        }"#;
+        "origin_store": "01HN1Y28MYWN6X5DSKZMNE1T5W",
+        "source_ref": {"id": "01HN1Y28MYWN6X5DSKZMNE1T5X", "kind": "path"},
+        "fetched_at": "2026-06-10T12:00:00Z",
+        "content_hash": "abc123"
+    }"#;
     let p: Provenance = serde_json::from_str(json).unwrap();
     assert!(p.share_path.is_empty());
 }
@@ -59,11 +59,24 @@ fn store_serializes_roundtrip() {
                 model: "default".to_string(),
             },
         },
-        acl: vec![],
     };
     let json = serde_json::to_string(&store).unwrap();
     let store2: Store = serde_json::from_str(&json).unwrap();
     assert_eq!(store, store2);
+}
+
+#[test]
+fn store_visibility_parse_roundtrips_wire_strings() {
+    assert_eq!(
+        StoreVisibility::parse("private"),
+        Some(StoreVisibility::Private)
+    );
+    assert_eq!(
+        StoreVisibility::parse("shared"),
+        Some(StoreVisibility::Shared)
+    );
+    assert_eq!(StoreVisibility::parse("public"), None);
+    assert_eq!(StoreVisibility::parse(""), None);
 }
 
 #[test]
@@ -326,19 +339,19 @@ fn chunk_window_block_seqs_defaults_empty_on_missing_field() {
     let text = "This is a chunk of text.";
     let json = format!(
         r#"{{
-                "id": "{id}",
-                "resource_id": "{doc_id}",
-                "store_id": "store-1",
-                "text": "{text}",
-                "span": {{"start": 0, "end": {len}}},
-                "policy_version": "v1",
-                "provenance": {{
-                    "origin_store": "store-1",
-                    "source_ref": {{"id": "src-1", "kind": "path"}},
-                    "fetched_at": "2026-06-10T12:00:00Z",
-                    "content_hash": "abc123"
-                }}
-            }}"#,
+            "id": "{id}",
+            "resource_id": "{doc_id}",
+            "store_id": "store-1",
+            "text": "{text}",
+            "span": {{"start": 0, "end": {len}}},
+            "policy_version": "v1",
+            "provenance": {{
+                "origin_store": "store-1",
+                "source_ref": {{"id": "src-1", "kind": "path"}},
+                "fetched_at": "2026-06-10T12:00:00Z",
+                "content_hash": "abc123"
+            }}
+        }}"#,
         id = chunk_id(&doc_id, 0, text, 0),
         len = text.len(),
     );
@@ -369,18 +382,18 @@ fn index_job_serializes_roundtrip() {
 
 #[test]
 fn index_job_error_code_defaults_to_none_when_absent_from_json() {
-    // A daemon predating this field (issue #187 review) emits `IndexJob`
+    // A daemon predating this field emits `IndexJob`
     // JSON with no `error_code` key at all — `#[serde(default)]` must
     // still deserialize it, not fail the whole response.
     let json = r#"{
-            "id": "job-1",
-            "store_id": "store-1",
-            "scope": {"type": "store"},
-            "state": "failed",
-            "stats": {},
-            "error": "boom",
-            "created_at": "2026-06-10T12:00:00Z"
-        }"#;
+        "id": "job-1",
+        "store_id": "store-1",
+        "scope": {"type": "store"},
+        "state": "failed",
+        "stats": {},
+        "error": "boom",
+        "created_at": "2026-06-10T12:00:00Z"
+    }"#;
     let job: IndexJob = serde_json::from_str(json).unwrap();
     assert_eq!(job.error_code, None);
     assert_eq!(job.error, Some("boom".to_string()));
