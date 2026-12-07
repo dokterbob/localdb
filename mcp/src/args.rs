@@ -33,7 +33,7 @@ pub struct SearchArgs {
     #[schemars(description = "Natural language search query")]
     pub query: String,
 
-    /// Group exact stored text and optionally identical stored vectors (default: text_and_vector).
+    /// Group stored text equal after whitespace/Unicode normalization and optionally identical stored vectors (default: text_and_vector).
     #[serde(default)]
     pub dedup: localdb_core::SearchDedup,
 

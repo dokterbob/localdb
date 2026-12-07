@@ -168,7 +168,7 @@ appropriate crate. No logic of its own. Subcommands: `init`, `serve`, `mcp`, `st
  │  single RRF fusion (k=60; key = store_id+chunk_id)      │
  │       │                                                 │
  │       ▼                                                 │
- │  rerank seam → exact passage grouping                  │
+ │  rerank seam → passage grouping                         │
  │       │                                                 │
  │       ▼                                                 │
  │  top-N compact Citations (scores + occurrences)         │

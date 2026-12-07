@@ -1412,8 +1412,12 @@ Each citation in `citations` follows the canonical Citation shape defined in
 §6. For a fully-populated example see the `localdb search --json` output in the CLI reference.
 
 Grouping runs across the selected stores the caller can access, after metadata filtering. It
-compares exact stored text or eligible stored-vector bytes under the same nonempty indexing policy;
-it never collapses whole documents or performs extra reads to enumerate copies.
+compares stored text, exactly or after whitespace/Unicode normalization, or eligible stored-vector
+bytes under the same nonempty indexing policy; it never collapses whole documents or performs extra
+reads to enumerate copies. Each duplicate's `reasons` lists `exact_text`, `normalized_text` (the
+text is equal only after Unicode NFC, soft-hyphen removal and whitespace collapsing), and
+`exact_vector`, in that order when combined. This `normalized_text` reason is unrelated to the
+`normalized_text` field of the document response.
 
 `total_candidates` counts distinct retrieved `(store_id, chunk_id)` occurrences before grouping.
 `total_results` counts representative groups before the page limit. These are candidate-pool counts,
@@ -1423,7 +1427,8 @@ pages are not refilled. With `dedup: "off"`, the two counts coincide.
 Citations use compact text ownership: exact copies omit `snippet` and `snippet_ref`, meaning the
 representative's snippet. A differing text appears once in an alternate's `snippet`; later copies
 carry `snippet_ref` pointing to that earlier owner's `(store_id, chunk_id)` within the same group.
-All occurrence identifiers, metadata, and locations survive. See the
+All occurrence identifiers and locations survive; a duplicate's `metadata` is omitted when equal to
+the representative's, and differing metadata is kept. See the
 [complete grouped examples](search-groups.json); wrap either example's `citations` with the counts
 and `next_cursor`. For the four-occurrence `differing_text` example, the counts are 4 and 1, and
 `next_cursor` is null when requesting at least one group.

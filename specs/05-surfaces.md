@@ -337,8 +337,12 @@ alternate before grouping.
 CLI JSON keeps its `{"citations": [...]}` wrapper. Human output shows the representative snippet,
 the number of additional matching occurrences **among retrieved candidates**, and each alternate's
 store, URI, title when present, location, and reasons. It does not append alternate passage text.
-Vector-only matches are described as “identical stored vector.” Human snippet limits apply only to
-representative rendering; structured text owners retain full snippets.
+Reasons are `exact_text`, `normalized_text` (equal only after Unicode NFC, soft-hyphen removal, and
+whitespace collapsing), and `exact_vector`, rendered as “exact text,” “normalized text,” and
+“identical stored vector.” A duplicate's `metadata` is omitted from JSON when equal to the
+representative's. This `normalized_text` reason is distinct from the document response's
+`normalized_text` field. Human snippet limits apply only to representative rendering; structured
+text owners retain full snippets.
 
 HTTP returns `citations`, `total_candidates`, `total_results`, and `next_cursor`. It checks
 `offset + limit` for overflow, requests that many grouped results, then skips offset. Cursor
@@ -1469,9 +1473,9 @@ _accidentally_ reading another project's docs; it does not contain a hostile one
 is the daemon's authorization (§3.1, D7). When the daemon enforces auth, the proxy authenticates
 upstream with the CLI's saved credential and refreshes it mid-session (once per rejected call).
 Daemon-side authentication and current grants apply to every upstream request, including search
-capability discovery. Grouping cannot widen either scope: every alternate comes from the
-accessible, selected candidate pool. Embedded mode opens only the scoped stores. Compact citations
-retain their fields during proxy relay.
+capability discovery. Grouping cannot widen either scope: every alternate comes from the accessible,
+selected candidate pool. Embedded mode opens only the scoped stores. Compact citations retain their
+fields during proxy relay.
 
 ### 4.3 Error model
 

@@ -1323,20 +1323,24 @@ Omit `--store` and every store is searched; pass `--store` (repeatable) to narro
 
 ### Passage grouping
 
-Search groups exact stored-text or exact eligible stored-vector matches by default. The highest
-ranked occurrence represents each group; all copies keep their own source, metadata, location, and
-retrieval identifiers. Distinct passages in a document remain separate results.
+Search groups stored-text matches (exact, or equal after whitespace/Unicode normalization) and exact
+eligible stored-vector matches by default. The highest ranked occurrence represents each group; all
+copies keep their own source, location, and retrieval identifiers, and metadata that differs from
+the representative's. Distinct passages in a document remain separate results.
 
 ```sh
 localdb search --dedup text_and_vector hybrid search  # default
-localdb search --dedup text hybrid search             # exact stored text only
+localdb search --dedup text hybrid search             # exact or normalized stored text only
 localdb search --dedup off hybrid search              # independently ranked occurrences
 ```
 
 Grouping considers only retrieved candidates (default 50 per leg per selected store). It does not
 search again to find every copy, refill collapsed results, or increase a representative's score.
-Vector equality means identical stored bytes under the same nonempty indexing policy; it is not an
-approximate similarity threshold or a claim that two documents are identical.
+Normalization applies Unicode NFC, removes soft hyphens (U+00AD), collapses whitespace runs to one
+space, and trims. Copies that differ in more than that (near-duplicates, or the same report
+extracted from different file formats) are not grouped. Vector equality means identical stored bytes
+under the same nonempty indexing policy; it is not an approximate similarity threshold or a claim
+that two documents are identical.
 
 Human output prints the representative passage and lists additional matching occurrences among
 retrieved candidates, including each store, URI, title if present, location, and match reasons.
@@ -1515,11 +1519,14 @@ $ localdb search -s notes --json hybrid search
 real indexing run. `score`, `store` and `provenance.fetched_at` are illustrative.)
 
 Grouped JSON keeps the same `{"citations": [...]}` wrapper. Each citation's optional `duplicates`
-array carries `reasons` and a nonrecursive `citation`. An exact text copy omits both `snippet` and
-`snippet_ref`: use the representative's snippet. A vector-only alternate with different text owns
-its full snippet; later copies use `snippet_ref: {"store_id": "...", "chunk_id": "..."}` to refer to
-the first earlier alternate with that text in this group. Missing fields are omitted, not null. An
-explicit empty snippet is a value. Every reference resolves within the returned group.
+array carries `reasons` and a nonrecursive `citation`. Reasons are `exact_text`, `normalized_text`
+(equal only after normalization), and `exact_vector`. An exact text copy omits both `snippet` and
+`snippet_ref`: use the representative's snippet; a `normalized_text` copy owns its own snippet. A
+duplicate's `metadata` is omitted when equal to the representative's; absence means “same as the
+representative.” A vector-only alternate with different text owns its full snippet; later copies use
+`snippet_ref: {"store_id": "...", "chunk_id": "..."}` to refer to the first earlier alternate with
+that text in this group. Missing fields are omitted, not null. An explicit empty snippet is a value.
+Every reference resolves within the returned group.
 
 [Complete compact JSON examples](search-groups.json) show exact copies and texts `X, Y, Y, X`. For
 example, the exact-text group serializes as follows (synthetic identifiers and scores):
@@ -1614,26 +1621,6 @@ example, the exact-text group serializes as follows (synthetic identifiers and s
             "provenance": {
               "fetched_at": "2026-09-17T00:00:00Z",
               "content_hash": "document-hash-1"
-            },
-            "metadata": {
-              "title": null,
-              "description": null,
-              "publisher": null,
-              "date": null,
-              "type": null,
-              "format": null,
-              "identifier": null,
-              "source": null,
-              "language": null,
-              "coverage": null,
-              "rights": null,
-              "page_count": null,
-              "word_count": null,
-              "creator": [],
-              "subject": [],
-              "contributor": [],
-              "relation": [],
-              "kind": "document"
             }
           }
         }

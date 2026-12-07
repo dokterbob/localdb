@@ -851,24 +851,30 @@ agents can parse citations mechanically. A separate structured-content field rem
 
 Search returns representative citations, not document groups. `duplicates` is an optional array
 (omitted when empty; defaults to empty when reading legacy citations). Each entry contains `reasons`
-(`exact_text`, then `exact_vector` when applicable) and a nonrecursive `citation` occurrence. Every
-occurrence preserves its own `chunk_id`, `resource_id`, `store`, `uri`, `title`, `heading_path`,
-`block`, `chunk_position`, `location`, `score`, `provenance`, and `metadata`. Representative scores
-are unchanged; larger groups receive no boost.
+(`exact_text` for byte-equal text, `normalized_text` for text equal only after the normalization of
+[04-search-pipeline.md](04-search-pipeline.md) §"Passage grouping", then `exact_vector` when
+applicable) and a nonrecursive `citation` occurrence. Every occurrence preserves its own `chunk_id`,
+`resource_id`, `store`, `uri`, `title`, `heading_path`, `block`, `chunk_position`, `location`,
+`score`, and `provenance`, and carries `metadata` when it differs from the representative's.
+`metadata` is optional on a duplicate: absence means "same as the representative's metadata". Absent
+`title` still means the occurrence has no title. Representative scores are unchanged; larger groups
+receive no boost.
 
 The representative always owns its full `snippet`. An alternate with exactly the representative's
-text omits both `snippet` and `snippet_ref`. The first alternate with different text owns its full
-`snippet`; subsequent copies omit `snippet` and carry
+text (reason `exact_text`) omits both `snippet` and `snippet_ref`. The first alternate with
+different text owns its full `snippet`; subsequent copies omit `snippet` and carry
 `snippet_ref: {"store_id": "owner-store", "chunk_id": "owner-chunk"}`. References point only to an
 earlier alternate in the same group with an explicit snippet: no chains, forward references,
 cross-group references, or references to unseen pages. Optional text fields are omitted, never
-`null`; an explicit empty snippet `""` is an owned value. Text ownership uses exact text equality,
-not vector equality. Thus texts `X, Y, Y, X` emit X and Y once each; exact copies `X, X` emit only
-one snippet and no reference. Complete serialized examples live in `docs/search-groups.json` and are
-checked against the citation model.
+`null`; an explicit empty snippet `""` is an owned value. Text ownership uses exact (byte) text
+equality, not normalized-text or vector equality: a `normalized_text` duplicate is a group member
+but owns its own snippet, since its bytes differ from the representative's. Thus texts `X, Y, Y, X`
+emit X and Y once each; exact copies `X, X` emit only one snippet and no reference. Complete
+serialized examples live in `docs/search-groups.json` and are checked against the citation model.
 
 The following are text-ownership projections of the complete examples (all other occurrence fields
-are present in the [serialized fixture](../docs/search-groups.json)). Exact stored-text copies:
+are present in the [serialized fixture](../docs/search-groups.json)). Exact stored-text copies (a
+`normalized_text` variant looks the same but carries its own `snippet`):
 
 ```json
 {

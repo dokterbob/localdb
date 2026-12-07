@@ -13,7 +13,7 @@
 //! score regardless of how weak it actually is relative to other stores'
 //! candidates.
 //!
-//! A no-op rerank seam is left between fusion and exact passage grouping.
+//! A no-op rerank seam is left between fusion and passage grouping.
 //!
 //! See specs/04-search-pipeline.md §5 and specs/02-domain-model.md §6.
 
@@ -88,7 +88,7 @@ pub struct StoreHandle {
     pub store: Arc<dyn RetrievalStore>,
 }
 
-/// Exact passage grouping mode shared by search surfaces.
+/// Passage grouping mode shared by search surfaces.
 #[derive(
     Debug,
     Clone,
@@ -137,7 +137,7 @@ impl std::fmt::Display for SearchDedup {
 /// Query request for the search orchestrator.
 #[derive(Debug, Clone)]
 pub struct QueryRequest {
-    /// Exact passage grouping mode.
+    /// Passage grouping mode.
     pub dedup: SearchDedup,
     /// The query text (used for BM25 and to embed for dense search).
     pub query: String,

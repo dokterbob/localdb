@@ -300,16 +300,19 @@ Resolve its text as follows:
 3. Otherwise use the representative's snippet.
 
 References never form chains or point outside the group. Exact copies omit both text fields;
-vector-only matches retain each differing text once. See [complete examples](search-groups.json) for
-exact copies and `X, Y, Y, X`. Retrieve any occurrence with `get_document` using its own
-`resource_id` as `id` and `store.id` (or `store.name`) as `store`; for surrounding chunks use
-`get_chunks` with `resource_id`, `store`, and its `chunk_id` as `anchor_chunk_id`.
+normalized-text and vector-only matches retain each differing text once. See
+[complete examples](search-groups.json) for exact copies and `X, Y, Y, X`. Retrieve any occurrence
+with `get_document` using its own `resource_id` as `id` and `store.id` (or `store.name`) as `store`;
+for surrounding chunks use `get_chunks` with `resource_id`, `store`, and its `chunk_id` as
+`anchor_chunk_id`.
 
 The human rendering shows only representative passage text plus alternate store, URI, title,
-location, and reasons; a vector-only match is labeled “identical stored vector.” Each distinct
-snippet occurs once **within the serialized citation group**. The existing JSON-plus-human framing
-can repeat representative text across those two renderings; structured MCP output is separate work
-under #267.
+location, and reasons; a vector-only match is labeled “identical stored vector” and a
+whitespace/Unicode variant “normalized text.” Reasons are `exact_text`, `normalized_text` (equal
+only after normalization), and `exact_vector`. A duplicate's `metadata` is omitted when equal to the
+representative's; absence means “same as the representative.” Each distinct snippet occurs once
+**within the serialized citation group**. The existing JSON-plus-human framing can repeat
+representative text across those two renderings; structured MCP output is separate work under #267.
 
 A complete compact vector-match response (synthetic identifiers and scores) retains this framing:
 
@@ -346,7 +349,7 @@ A complete compact vector-match response (synthetic identifiers and scores) reta
       "type": "string"
     },
     "dedup": {
-      "description": "Group exact stored text and optionally identical stored vectors (default: text_and_vector).",
+      "description": "Group stored text equal after whitespace/Unicode normalization and optionally identical stored vectors (default: text_and_vector).",
       "$ref": "#/$defs/SearchDedup",
       "default": "text_and_vector"
     },
@@ -427,7 +430,7 @@ A complete compact vector-match response (synthetic identifiers and scores) reta
   "required": ["query"],
   "$defs": {
     "SearchDedup": {
-      "description": "Exact passage grouping mode shared by search surfaces.",
+      "description": "Passage grouping mode shared by search surfaces.",
       "oneOf": [
         {
           "description": "Return independently ranked occurrences.",

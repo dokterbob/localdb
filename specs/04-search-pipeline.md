@@ -1015,21 +1015,38 @@ interpolation (needs per-model calibration); backend-native fusion (backend-depe
 - Query rewriting and answer generation are **not** backend-core concerns — they belong to
   downstream consumers (agents, future UI). URL/image as _query_ modes: out of scope v1.
 
-### Exact passage grouping
+### Passage grouping
 
 `SearchDedup` is shared by core and all surfaces: `off` returns independently ranked occurrences,
-`text` groups exact stored text, and `text_and_vector` (default) groups exact text or eligible exact
-stored vectors. Missing mode selects the default; explicit null, wrong types, and unknown values are
-invalid. `text` emits only `exact_text`; the default emits applicable reasons in the order
-`exact_text`, `exact_vector`. Off emits no duplicate details.
+`text` groups stored text that is equal after normalization, and `text_and_vector` (default) groups
+that text or eligible exact stored vectors. Missing mode selects the default; explicit null, wrong
+types, and unknown values are invalid. Off emits no duplicate details.
+
+**Text normalization.** Both `text` and `text_and_vector` key the text index on a normalized form of
+the stored chunk text: Unicode NFC, then removal of U+00AD (soft hyphen), then collapsing every run
+of whitespace to one space and trimming. No other change is made (case, punctuation, and digits are
+significant). A duplicate whose raw text is byte-equal to the representative's has reason
+`exact_text`; one equal only after normalization has reason `normalized_text`. The vector reason is
+`exact_vector`. Reasons are emitted in the order `exact_text`, `normalized_text`, `exact_vector`;
+`exact_text` and `normalized_text` are mutually exclusive for one duplicate, while
+`[normalized_text, exact_vector]` can combine. `text` emits only the text reasons.
+
+**Known limitations.** Grouping is deliberately conservative:
+
+- Contained passages are not grouped: a passage that appears inside a larger chunk elsewhere does
+  not match that chunk.
+- Near-duplicates and format variants are not grouped. The same report as `.docx` and `.pdf`, whose
+  extraction differs beyond whitespace and Unicode form, yields distinct passages (#346).
+- Grouping sees only retrieved candidates; copies outside the candidate pool are not found.
 
 Process the full ranked candidate pool using complete text and vector lookup maps. Register keys
-only for representatives; match directly to representatives, choosing the earliest when criteria
-match different representatives. Preserve representative and member order and unchanged scores.
-Never assume adjacency: dense ties, contextual embeddings, cross-store ranks, and RRF can separate
-copies. Group across accessible selected stores after filters, without extra searches, document
-reads, block reads, or group enumeration. Members below the original top-N are retained when their
-group is returned. Distinct passages in the same document remain independent.
+(normalized text and vector identity) only for representatives, so a member never bridges two
+groups; match directly to representatives, choosing the earliest when criteria match different
+representatives. Preserve representative and member order and unchanged scores. Never assume
+adjacency: dense ties, contextual embeddings, cross-store ranks, and RRF can separate copies. Group
+across accessible selected stores after filters, without extra searches, document reads, block
+reads, or group enumeration. Members below the original top-N are retained when their group is
+returned. Distinct passages in the same document remain independent.
 
 Internal `StoredEmbeddingIdentity` compares `format`, `encoding`, `dimensions`, and complete raw
 `bytes` exactly. Namespaces are `libsql-blob-v1` and `fake-f32-le-v1`. Empty bytes, zero dimensions,
