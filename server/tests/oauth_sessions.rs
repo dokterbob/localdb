@@ -438,3 +438,35 @@ async fn unknown_client_with_an_unredeemed_code_is_invalid_client_and_spends_not
         StatusCode::OK
     );
 }
+
+/// A replay whose sweep fails inside the store is still the fixed
+/// `invalid_client`: only a consumed code reaches the sweep's write, so a
+/// distinct answer for its failure would tell an unknown client that the
+/// code was redeemed.
+#[tokio::test]
+async fn unknown_client_replay_whose_sweep_fails_is_still_invalid_client() {
+    let (dir, state, app) = make_enforced_app().await;
+    let (code, verifier) = authorize(app.clone(), &state, "unknown-client-sweep-fails").await;
+    assert_eq!(
+        exchange(app.clone(), &code, &verifier).await.status(),
+        StatusCode::OK
+    );
+    let conn = libsql::Builder::new_local(dir.path().join("localdb.db"))
+        .build()
+        .await
+        .unwrap()
+        .connect()
+        .unwrap();
+    conn.execute(
+        "CREATE TRIGGER fail_compromise BEFORE INSERT ON auth_compromised_families \
+         BEGIN SELECT RAISE(FAIL, 'simulated store failure'); END",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let (status, error) =
+        error_of(exchange_as(app, &code, &verifier, "never-registered").await).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error, "invalid_client");
+}

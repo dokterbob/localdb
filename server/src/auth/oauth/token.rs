@@ -93,9 +93,11 @@ struct TokenResponse {
 
 /// `POST /token` — `authorization_code` (+ `code_verifier`) and
 /// `refresh_token` grants (specs/05-surfaces.md §3.1). RFC 6749 §5.2 JSON
-/// error shape on failure, `400` (`401` for an unrecognized `client_id`,
-/// unless the code it presents was already consumed). An empty parameter
-/// counts as a missing one.
+/// error shape on failure: `400` (`invalid_grant` for an expired, consumed,
+/// or otherwise invalid code presented by a known client), except that an
+/// authorization-code exchange naming an unrecognized `client_id` is always
+/// `401 invalid_client` (a consumed, unexpired code still sweeps its
+/// session first). An empty parameter counts as a missing one.
 pub async fn post_token(
     State(state): State<AppState>,
     form: Result<Form<TokenForm>, FormRejection>,
@@ -166,17 +168,22 @@ async fn handle_auth_code_grant(state: &AppState, form: TokenForm) -> Response {
 /// consumed code is still a replay — `client_id` is public, so naming an
 /// unknown one must not be a way around the sweep — and is swept here; any
 /// other code is left untouched. The answer is `401 invalid_client`
-/// whatever the code's state, so an unknown client cannot use the refusal
-/// to learn whether a code was redeemed.
+/// whatever the code's state and whatever the sweep's outcome: only a
+/// consumed code reaches the sweep's write, so a distinct answer for a
+/// failed sweep would tell an unknown client that its code was redeemed.
+/// A failed sweep is logged by error code alone, never with the code.
 async fn unknown_client_response(state: &AppState, code: &str) -> Response {
-    match state.auth().sweep_replayed_code(code).await {
-        Err(e) if crate::auth::is_internal_class_error(&e) => internal_token_error(),
-        Ok(()) | Err(_) => token_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_client",
-            "unknown client_id",
-        ),
+    if let Err(e) = state.auth().sweep_replayed_code(code).await {
+        tracing::error!(
+            error_code = e.code(),
+            "replay sweep for an unknown client's authorization code failed"
+        );
     }
+    token_error(
+        StatusCode::UNAUTHORIZED,
+        "invalid_client",
+        "unknown client_id",
+    )
 }
 
 /// The refresh grant requires `client_id` even though every client here is

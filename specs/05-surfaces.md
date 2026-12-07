@@ -724,15 +724,17 @@ is not redeemed. **Code replay revokes:** the consume also records the session f
 redeemed into, allocated before any of that session's tokens exist. A code presented again while
 still unexpired has leaked — whoever redeemed it first may be the attacker — so `/token` revokes the
 compromise closure of that session (its access and refresh tokens, keys minted under it, and its
-descendants, exactly as refresh-token reuse does) and answers `400 invalid_grant`. This holds
-whatever `client_id`, `redirect_uri` or `code_verifier` the replay carries (the consumed check runs
-before any of them) — even a `client_id` that names no registered client: an exchange naming an
-unknown client still sweeps a consumed, unexpired code, but is always answered `401 invalid_client`,
-whatever the code's state, so the refusal never reveals whether the code was redeemed — and for a
-replay that loses the consume race to a concurrent exchange. The sweep marks the family compromised,
-and a token insert into a compromised family is refused like one naming it as `minted_by_family`, so
-a replay that lands before the first exchange inserts its tokens leaves no live session either. A
-consumed code presented after it expired is a stale credential: `invalid_grant`, no sweep.
+descendants, exactly as refresh-token reuse does). This holds whatever `client_id`, `redirect_uri`
+or `code_verifier` the replay carries (the consumed check runs before any of them), and for a replay
+that loses the consume race to a concurrent exchange. The sweep marks the family compromised, and a
+token insert into a compromised family is refused like one naming it as `minted_by_family`, so a
+replay that lands before the first exchange inserts its tokens leaves no live session either. A
+consumed code presented after it expired is a stale credential: no sweep. The answer depends only on
+whether `client_id` names a known client. With a known client, an expired, consumed or otherwise
+invalid code is `400 invalid_grant` (a consumed, unexpired one also sweeps). With an unknown client,
+an authorization-code exchange is always `401 invalid_client`, whatever the code's state and
+whatever the sweep's outcome — a consumed, unexpired code is still swept internally, and a sweep
+that fails is logged without the code — so the refusal never reveals whether the code was redeemed.
 `POST /revoke` with an expired token (access, refresh or API key) answers `200` like any other
 invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh token cannot end the family's
 live session. A `/token` request body that cannot be read as form parameters (wrong content type, a
