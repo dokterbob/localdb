@@ -108,6 +108,25 @@ async fn error_of(resp: axum::response::Response) -> (StatusCode, String) {
     )
 }
 
+/// Status, headers (the volatile `date` excepted, sorted) and body bytes
+/// of `resp`, for comparing two responses whole.
+async fn response_parts(
+    resp: axum::response::Response,
+) -> (StatusCode, Vec<(String, Vec<u8>)>, axum::body::Bytes) {
+    let status = resp.status();
+    let mut headers: Vec<_> = resp
+        .headers()
+        .iter()
+        .filter(|(name, _)| *name != "date")
+        .map(|(name, value)| (name.as_str().to_string(), value.as_bytes().to_vec()))
+        .collect();
+    headers.sort();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("response body should be readable");
+    (status, headers, body)
+}
+
 /// Log in through the full code flow and return `(access, refresh)`.
 async fn login(app: Router, state: &server::AppState, name: &str) -> (String, String) {
     let (code, verifier) = authorize(app.clone(), state, name).await;
@@ -465,8 +484,28 @@ async fn unknown_client_replay_whose_sweep_fails_is_still_invalid_client() {
     .await
     .unwrap();
 
-    let (status, error) =
-        error_of(exchange_as(app, &code, &verifier, "never-registered").await).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(error, "invalid_client");
+    let ordinary = response_parts(
+        exchange_as(
+            app.clone(),
+            &localdb_core::auth::mint_secret().secret,
+            &verifier,
+            "never-registered",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ordinary.0, StatusCode::UNAUTHORIZED);
+    let replay = response_parts(exchange_as(app, &code, &verifier, "never-registered").await).await;
+    assert!(
+        replay.0 == ordinary.0,
+        "the failed sweep's status must match an ordinary unknown-client refusal"
+    );
+    assert!(
+        replay.1 == ordinary.1,
+        "the failed sweep's headers must match an ordinary unknown-client refusal"
+    );
+    assert!(
+        replay.2 == ordinary.2,
+        "the failed sweep's body must match an ordinary unknown-client refusal"
+    );
 }
