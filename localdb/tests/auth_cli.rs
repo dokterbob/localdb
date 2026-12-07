@@ -9,8 +9,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
+/// The `localdb` binary, with nothing inherited from the caller's
+/// environment that would point it at a real daemon or its credentials —
+/// a test that wants a daemon sets these itself.
 fn cmd() -> Command {
-    Command::cargo_bin("localdb").expect("localdb binary must exist")
+    let mut c = Command::cargo_bin("localdb").expect("localdb binary must exist");
+    c.env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
+    c
 }
 
 fn cmd_with_dir(dir: &TempDir) -> Command {

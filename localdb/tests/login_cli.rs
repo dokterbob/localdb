@@ -23,12 +23,13 @@ fn cmd() -> Command {
     Command::cargo_bin("localdb").expect("localdb binary must exist")
 }
 
-/// A command confined to `dir`: its own config file, and no daemon URL
-/// inherited from the caller's environment.
+/// A command confined to `dir`: its own config file, and no daemon URL or
+/// API key inherited from the caller's environment.
 fn cmd_with_dir(dir: &TempDir) -> Command {
     let mut c = cmd();
     c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"));
     c.env_remove("LOCALDB_DAEMON_URL");
+    c.env_remove("LOCALDB_API_KEY");
     c
 }
 
@@ -67,6 +68,7 @@ fn login_output_until_url_is_printed(dir: &TempDir) -> (String, String) {
     std_cmd
         .env("LOCALDB_CONFIG", dir.path().join("config.yaml"))
         .env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY")
         .args([
             "login",
             "--url",

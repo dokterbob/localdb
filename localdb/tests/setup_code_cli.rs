@@ -9,8 +9,14 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+/// The `localdb` binary, with nothing inherited from the caller's
+/// environment that would point it at a real daemon or its credentials —
+/// a test that wants a daemon sets these itself.
 fn cmd() -> Command {
-    Command::cargo_bin("localdb").expect("localdb binary must exist")
+    let mut c = Command::cargo_bin("localdb").expect("localdb binary must exist");
+    c.env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
+    c
 }
 
 fn cmd_with_dir(dir: &TempDir) -> Command {
@@ -25,7 +31,9 @@ fn cmd_with_dir(dir: &TempDir) -> Command {
 fn spawnable_cmd_with_dir(dir: &TempDir) -> std::process::Command {
     let bin = assert_cmd::cargo::cargo_bin("localdb");
     let mut c = std::process::Command::new(bin);
-    c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"));
+    c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"))
+        .env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
     c
 }
 

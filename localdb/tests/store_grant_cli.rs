@@ -8,9 +8,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::TempDir;
 
+/// A command confined to `dir`: its own config file, and no daemon URL or
+/// API key inherited from the caller's environment — the daemon-routed
+/// tests set both themselves.
 fn cmd_with_dir(dir: &TempDir) -> Command {
     let mut c = Command::cargo_bin("localdb").expect("localdb binary must exist");
-    c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"));
+    c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"))
+        .env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
     c
 }
 
