@@ -121,11 +121,12 @@ pub(crate) async fn run_login_async(
 /// `/proc/<pid>/cmdline`).
 const INVITE_FROM_STDIN: &str = "-";
 
-/// Read the `--invite -` token. Whether it is echoed is decided by stdin
-/// alone: when stdin is a terminal, the token is typed or pasted at a hidden
-/// prompt on that terminal, so it never lands on screen or in the
-/// scrollback, wherever stderr goes. From a pipe it is the first line, with
-/// no prompt.
+/// Read the `--invite -` token. Whether to prompt is decided by stdin alone:
+/// when stdin is a terminal, the token is typed or pasted at a hidden prompt
+/// on the process's controlling terminal (which need not be the one stdin is
+/// attached to), so it never lands on screen or in the scrollback, wherever
+/// stderr goes; with no controlling terminal that is a usage error naming the
+/// pipe form. From a pipe it is the first line, with no prompt.
 fn read_invite_token_from_stdin() -> Result<String, Error> {
     use std::io::IsTerminal as _;
     if std::io::stdin().is_terminal() {
@@ -136,11 +137,12 @@ fn read_invite_token_from_stdin() -> Result<String, Error> {
 
 /// Prompt for the invite token and read it with echo off. `config` names
 /// the terminal; the default is the process's controlling terminal
-/// (`/dev/tty`, or the console on Windows). Ending the input with no token
-/// (Enter or end-of-file) is a usage error, as from a pipe. A terminal that
-/// cannot be put into no-echo mode — a pseudo-terminal that is not a real
-/// console, such as mintty's — is a usage error naming the pipe form, never
-/// a fallback to a read that would show the token.
+/// (`/dev/tty`, or the console's `CONIN$`/`CONOUT$` on Windows). Ending the
+/// input with no token (Enter or end-of-file) is a usage error, as from a
+/// pipe. No controlling terminal, or one that cannot be put into no-echo
+/// mode — a pseudo-terminal that is not a real console, such as mintty's —
+/// is a usage error naming the pipe form, never a fallback to a read that
+/// would show the token.
 fn read_invite_token_from_terminal(config: rpassword::Config) -> Result<String, Error> {
     match rpassword::prompt_password_with_config("Invite token: ", config) {
         Ok(line) => invite_token_from_line(&line),

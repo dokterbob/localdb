@@ -168,20 +168,73 @@ fn login_rejects_a_setup_code_flag_with_a_usage_error() {
 }
 
 /// `--invite -` from a pipe takes the first line as the token, with no
-/// prompt, and goes on to redeem it: nothing listens on the `--url` port,
-/// so it ends as daemon-unreachable (exit 5), not as a usage error.
+/// prompt, and redeems exactly that line: a test-owned listener stands in
+/// for the daemon, records the redeem request, and refuses it with
+/// `forbidden`, so the login ends with exit 6.
 #[test]
 fn login_invite_from_a_pipe_reads_the_first_line_without_a_prompt() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept the redeem request");
+        stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut content_length = 0usize;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = header.split_once(':') {
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_length = v.trim().parse().unwrap();
+                }
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        let response_body = r#"{"code":"forbidden","message":"invite refused"}"#;
+        reader
+            .get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let _ = tx.send((request_line, String::from_utf8_lossy(&body).into_owned()));
+    });
+
     let dir = TempDir::new().unwrap();
     let output = cmd_with_dir(&dir)
-        .args(["login", "--url", "http://127.0.0.1:1", "--invite", "-"])
+        .args([
+            "login", "--url", &base_url, "--invite", "-", "--name", "alice",
+        ])
         .write_stdin("ldb_invite-piped-token\nignored\n")
         .timeout(Duration::from_secs(10))
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(output.status.code(), Some(6), "{stderr}");
     assert!(!stderr.contains("Invite token:"), "a pipe gets no prompt");
+
+    let (request_line, body) = rx
+        .recv_timeout(IO_TIMEOUT)
+        .expect("the login must send a redeem request");
+    assert!(
+        request_line.starts_with("POST /v1/invites/redeem "),
+        "{request_line}"
+    );
+    let body: serde_json::Value = serde_json::from_str(&body).expect("a JSON redeem body");
+    assert_eq!(body["token"], "ldb_invite-piped-token");
+    assert_eq!(body["requested_name"], "alice");
 }
 
 /// `--invite -` with nothing on stdin is a usage error (exit 2).

@@ -522,14 +522,16 @@ URL it was stored for — not to another daemon served under a path of the same 
 With `--invite <token>` (T6): redeems the invite directly against `POST /v1/invites/redeem` — no
 browser round trip. A command line is visible to other users of the same machine (`ps`), so on a
 shared machine pass `--invite -` and give the token on stdin instead. When stdin is a terminal,
-`login` shows an `Invite token:` prompt on that terminal and reads the token with echo off, so it
-never appears on screen or in the scrollback, wherever stderr is redirected. When stdin is a pipe or
-a file it takes the first line, with no prompt (`localdb login --invite - < token.txt`). An empty
-token is a usage error (exit 2), and so is a terminal that cannot be switched to hidden input (some
-Windows pseudo-terminals, such as mintty's): pipe the token in instead
-(`... | localdb login --invite -`); the token is never read with echo on. `open`-mode invites
-persist the redeemed API key immediately; `closed`-mode invites print a "waiting for admin approval"
-message and poll until an admin approves (credential persisted) or denies (non-zero exit).
+`login` shows an `Invite token:` prompt and reads the token with echo off on the process's
+controlling terminal (`/dev/tty` on Unix, the console's `CONIN$`/`CONOUT$` on Windows), which need
+not be the terminal stdin is attached to, so it never appears on screen or in the scrollback,
+wherever stderr is redirected. When stdin is a pipe or a file it takes the first line, with no
+prompt (`localdb login --invite - < token.txt`). An empty token is a usage error (exit 2), and so is
+having no controlling terminal or one that cannot be switched to hidden input (some Windows
+pseudo-terminals, such as mintty's): pipe the token in instead (`... | localdb login --invite -`);
+the token is never read with echo on. `open`-mode invites persist the redeemed API key immediately;
+`closed`-mode invites print a "waiting for admin approval" message and poll until an admin approves
+(credential persisted) or denies (non-zero exit).
 
 On success (either path), `login` looks up the caller's resolved identity via `GET /v1/auth/me`,
 using the bearer the login flow just obtained, and reports it. This lookup is best-effort: the

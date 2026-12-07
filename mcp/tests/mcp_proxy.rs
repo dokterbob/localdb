@@ -873,9 +873,43 @@ async fn proxy_scoped_connect_reports_a_rejected_bearer_during_scope_resolution(
     );
 }
 
-/// Fails every `tools/call` with a 500, and rejects every event-stream GET
-/// with a 401 so the background stream's own refresh is rate-limited.
+/// A `BearerSource` whose token endpoint rate-limits every refresh, and
+/// signals `refreshed` each time one is attempted.
+struct SignallingRateLimitedBearerSource {
+    refreshed: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl mcp::proxy::BearerSource for SignallingRateLimitedBearerSource {
+    async fn current(&self) -> Option<String> {
+        Some("ldb_test".to_string())
+    }
+
+    async fn refresh(
+        &self,
+        _rejected: &str,
+    ) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
+        self.refreshed.notify_one();
+        Err(mcp::proxy::RefreshRateLimited)
+    }
+}
+
+/// What [`fail_tool_calls_and_reject_event_streams`] holds a `tools/call`
+/// back on: `refreshed` is signalled by the bearer source once the
+/// background event stream's refresh has been attempted, and `raced` records
+/// that the signal arrived before the 500 was sent.
+#[derive(Clone)]
+struct RefreshGate {
+    refreshed: Arc<tokio::sync::Notify>,
+    raced: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Rejects every event-stream GET with a 401, so the background stream's own
+/// refresh is rate-limited, and fails every `tools/call` with a 500 — but
+/// only once that refresh has been attempted (bounded at 10s), so the 500
+/// is classified while a rate-limited refresh has already happened.
 async fn fail_tool_calls_and_reject_event_streams(
+    axum::extract::State(gate): axum::extract::State<RefreshGate>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -899,6 +933,14 @@ async fn fail_tool_calls_and_reject_event_streams(
         .windows(b"tools/call".len())
         .any(|w| w == b"tools/call")
     {
+        let signalled = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            gate.refreshed.notified(),
+        )
+        .await
+        .is_ok();
+        gate.raced
+            .store(signalled, std::sync::atomic::Ordering::SeqCst);
         return reply(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     }
     let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
@@ -908,22 +950,34 @@ async fn fail_tool_calls_and_reject_event_streams(
 /// A scoped startup's `list_stores` is classified by its own outcome: a
 /// failure unrelated to the bearer is an unreachable daemon, even when some
 /// other request's refresh (the background event stream's) was
-/// rate-limited.
+/// rate-limited first.
 #[tokio::test]
 async fn proxy_scoped_connect_classifies_scope_resolution_by_its_own_failure() {
+    let gate = RefreshGate {
+        refreshed: Arc::new(tokio::sync::Notify::new()),
+        raced: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
     let backend: Arc<dyn localdb_core::StoreBackend> =
         Arc::new(mcp::tools::StoresBackend::new(&[]));
-    let app = upstream_mounted_at("/mcp", vec![], backend).layer(axum::middleware::from_fn(
-        fail_tool_calls_and_reject_event_streams,
-    ));
+    let app =
+        upstream_mounted_at("/mcp", vec![], backend).layer(axum::middleware::from_fn_with_state(
+            gate.clone(),
+            fail_tool_calls_and_reject_event_streams,
+        ));
     let base_url = serve_router(app).await;
 
     let result = ProxyHandler::connect_with_auth(
         &base_url,
         &["books".to_string()],
-        Some(Arc::new(RateLimitedBearerSource)),
+        Some(Arc::new(SignallingRateLimitedBearerSource {
+            refreshed: gate.refreshed.clone(),
+        })),
     )
     .await;
+    assert!(
+        gate.raced.load(std::sync::atomic::Ordering::SeqCst),
+        "the background stream's refresh must be attempted before list_stores fails"
+    );
     assert!(
         matches!(result, Err(mcp::ProxyConnectError::Unreachable(_))),
         "a list_stores that failed for its own unrelated reason must read as unreachable"
