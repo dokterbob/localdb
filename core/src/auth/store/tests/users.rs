@@ -91,7 +91,7 @@ async fn try_delete_user_unless_last_admin_cascades_tokens_and_grants() {
         .unwrap();
     store
         .grant_store(&StoreGrantRow {
-            store_name: "docs".to_string(),
+            store_id: "store-docs".to_string(),
             user_id: "a1".to_string(),
             granted_by: "a2".to_string(),
             created_at: "2026-06-10T12:00:00Z".to_string(),

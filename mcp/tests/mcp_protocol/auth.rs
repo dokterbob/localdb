@@ -8,13 +8,16 @@ use localdb_core::{
 use mcp::{handler::McpHandler, AvailableStore, StaticStoreProvider, StoreDescriptor};
 use serde_json::{json, Value};
 
+/// Grants hold store ids, so each store's id here differs from its name:
+/// a visibility check that consulted the name instead of the id would hide
+/// the granted store from its member too.
 #[tokio::test]
 async fn test_member_principal_sees_only_granted_store_via_list_stores_and_search() {
     let granted_store = std::sync::Arc::new(FakeStore::new());
     let ungranted_store = std::sync::Arc::new(FakeStore::new());
     let granted = AvailableStore::from_arc(
         StoreDescriptor {
-            id: "store-granted".to_string(),
+            id: "id-store-granted".to_string(),
             name: "store-granted".to_string(),
             visibility: "shared".to_string(),
         },
@@ -22,7 +25,7 @@ async fn test_member_principal_sees_only_granted_store_via_list_stores_and_searc
     );
     let ungranted = AvailableStore::from_arc(
         StoreDescriptor {
-            id: "store-ungranted".to_string(),
+            id: "id-store-ungranted".to_string(),
             name: "store-ungranted".to_string(),
             visibility: "shared".to_string(),
         },
@@ -34,7 +37,7 @@ async fn test_member_principal_sees_only_granted_store_via_list_stores_and_searc
         name: "member-with-grant".to_string(),
         role: localdb_core::auth::Role::Member,
         access: localdb_core::auth::StoreAccess::Granted(
-            ["store-granted".to_string()].into_iter().collect(),
+            ["id-store-granted".to_string()].into_iter().collect(),
         ),
     };
 

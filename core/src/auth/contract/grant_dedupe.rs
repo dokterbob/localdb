@@ -1,14 +1,17 @@
 //! Every path that writes a store grant leaves at most one row per
-//! (store, user) pair, and a repeated pair keeps the later write's
-//! `granted_by`: `LibsqlAuthStore`'s primary key on the pair upserts, and
-//! `FakeAuthStore` must not fall back to appending a duplicate.
+//! (store, user) pair: `LibsqlAuthStore`'s primary keys on
+//! `store_grants(store_id, user_id)` and `invite_store_grants(invite_id,
+//! store_id)` guarantee it, and `FakeAuthStore` must not fall back to
+//! appending a duplicate. A repeated direct grant keeps the later write's
+//! `granted_by`; a redemption or approval grants on behalf of the invite's
+//! creator, dated at the new user's creation.
 
 use std::sync::Arc;
 
 use super::invite_fixtures::{credential_for, seed_invite};
 use crate::auth::{
     mint_secret, rfc3339_from_now, AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore,
-    InviteMode, RedeemAndIssueCodeOutcome, Role, StoreGrantRow, UserRow,
+    InviteMode, InviteRow, RedeemAndIssueCodeOutcome, Role, StoreGrantRow, UserRow,
 };
 use crate::ids::new_ulid;
 
@@ -21,48 +24,77 @@ fn member(name: &str) -> UserRow {
     }
 }
 
-/// Two grants for the same (store, user) pair, from different grantors.
-fn repeated_grants(user_id: &str) -> [StoreGrantRow; 2] {
+/// An invite naming the shared store twice; the store keeps one entry.
+async fn seed_invite_repeating_the_shared_store<S: AuthStore>(
+    store: &S,
+    mode: InviteMode,
+) -> InviteRow {
+    let invite = seed_invite(mode, 1, 0, |i| {
+        i.store_ids = vec![
+            super::SHARED_STORE_ID.to_string(),
+            super::SHARED_STORE_ID.to_string(),
+        ];
+    });
+    store.create_invite(&invite).await.unwrap();
+    let reloaded = store.find_invite(&invite.id).await.unwrap().unwrap();
+    assert_eq!(reloaded.store_ids, vec![super::SHARED_STORE_ID.to_string()]);
+    invite
+}
+
+async fn assert_one_invite_grant<S: AuthStore>(store: &S, invite: &InviteRow, user: &UserRow) {
+    let grants = store.list_grants_for_user(&user.id).await.unwrap();
+    assert_eq!(
+        grants,
+        vec![StoreGrantRow {
+            store_id: super::SHARED_STORE_ID.to_string(),
+            user_id: user.id.clone(),
+            granted_by: invite.created_by.clone(),
+            created_at: user.created_at.clone(),
+        }],
+        "a repeated store must leave one grant, from the invite's creator"
+    );
+}
+
+pub async fn grant_store_twice_keeps_one_row_from_the_later_grantor<S: AuthStore>(store: Arc<S>) {
+    let user = member("grant-dedupe-direct");
+    store.create_user(&user).await.unwrap();
     let grant = |granted_by: &str, age: i64| StoreGrantRow {
-        store_name: super::SHARED_STORE_NAME.to_string(),
-        user_id: user_id.to_string(),
+        store_id: super::SHARED_STORE_ID.to_string(),
+        user_id: user.id.clone(),
         granted_by: granted_by.to_string(),
         created_at: rfc3339_from_now(age),
     };
-    [grant("first-grantor", -5), grant("second-grantor", 0)]
-}
+    store
+        .grant_store(&grant("first-grantor", -5))
+        .await
+        .unwrap();
+    let second = grant("second-grantor", 0);
+    store.grant_store(&second).await.unwrap();
 
-async fn assert_one_grant_from_second_grantor<S: AuthStore>(store: &S, user_id: &str) {
-    let grants = store.list_grants_for_user(user_id).await.unwrap();
     assert_eq!(
-        grants.len(),
-        1,
-        "a repeated (store, user) pair must leave one row"
+        store.list_grants_for_user(&user.id).await.unwrap(),
+        vec![second]
     );
-    assert_eq!(grants[0].store_name, super::SHARED_STORE_NAME);
-    assert_eq!(grants[0].granted_by, "second-grantor");
 }
 
-pub async fn redeem_open_invite_with_a_repeated_grant_leaves_one_row<S: AuthStore>(store: Arc<S>) {
-    let invite = seed_invite(InviteMode::Open, 1, 0, |_| {});
-    store.create_invite(&invite).await.unwrap();
+pub async fn redeem_open_invite_with_a_repeated_store_leaves_one_row<S: AuthStore>(store: Arc<S>) {
+    let invite = seed_invite_repeating_the_shared_store(&*store, InviteMode::Open).await;
     let user = member("grant-dedupe-redeem");
     let credential = credential_for(&user.id);
 
     assert!(store
-        .redeem_open_invite(&invite.id, &user, &repeated_grants(&user.id), &credential)
+        .redeem_open_invite(&invite.id, &user, &credential)
         .await
         .unwrap());
-    assert_one_grant_from_second_grantor(&*store, &user.id).await;
+    assert_one_invite_grant(&*store, &invite, &user).await;
 }
 
-pub async fn redeem_open_invite_and_issue_code_with_a_repeated_grant_leaves_one_row<
+pub async fn redeem_open_invite_and_issue_code_with_a_repeated_store_leaves_one_row<
     S: AuthStore,
 >(
     store: Arc<S>,
 ) {
-    let invite = seed_invite(InviteMode::Open, 1, 0, |_| {});
-    store.create_invite(&invite).await.unwrap();
+    let invite = seed_invite_repeating_the_shared_store(&*store, InviteMode::Open).await;
     let user = member("grant-dedupe-redeem-code");
     let credential = credential_for(&user.id);
     let code = AuthCodeRow {
@@ -83,7 +115,6 @@ pub async fn redeem_open_invite_and_issue_code_with_a_repeated_grant_leaves_one_
         .redeem_open_invite_and_issue_code(
             &invite.id,
             &user,
-            &repeated_grants(&user.id),
             &credential,
             crate::auth::LOCALDB_CLI_CLIENT_ID,
             &code,
@@ -91,14 +122,13 @@ pub async fn redeem_open_invite_and_issue_code_with_a_repeated_grant_leaves_one_
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::Issued);
-    assert_one_grant_from_second_grantor(&*store, &user.id).await;
+    assert_one_invite_grant(&*store, &invite, &user).await;
 }
 
-pub async fn approve_access_request_with_a_repeated_grant_leaves_one_row<S: AuthStore>(
+pub async fn approve_access_request_with_a_repeated_store_leaves_one_row<S: AuthStore>(
     store: Arc<S>,
 ) {
-    let invite = seed_invite(InviteMode::Closed, 1, 0, |_| {});
-    store.create_invite(&invite).await.unwrap();
+    let invite = seed_invite_repeating_the_shared_store(&*store, InviteMode::Closed).await;
     let request = AccessRequestRow {
         id: new_ulid(),
         invite_id: invite.id.clone(),
@@ -114,8 +144,8 @@ pub async fn approve_access_request_with_a_repeated_grant_leaves_one_row<S: Auth
     let user = member("grant-dedupe-approve");
 
     assert!(store
-        .approve_access_request(&request.id, &user, &repeated_grants(&user.id))
+        .approve_access_request(&request.id, &user)
         .await
         .unwrap());
-    assert_one_grant_from_second_grantor(&*store, &user.id).await;
+    assert_one_invite_grant(&*store, &invite, &user).await;
 }

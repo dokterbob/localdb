@@ -40,10 +40,10 @@ pub use service::{
 #[cfg(any(test, feature = "test-support"))]
 pub use store::FakeAuthStore;
 pub use store::{
-    first_unused_name, AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow,
-    CollectOutcome, DemoteOutcome, InviteMode, InviteRow, OAuthClientRow,
-    RedeemAndIssueCodeOutcome, RegisterClientOutcome, RotateOutcome, StoreGrantRow, TokenKind,
-    UserRow,
+    first_unused_name, resolve_store_refs, AccessRequestRow, AccessRequestState, AuthCodeRow,
+    AuthStore, AuthTokenRow, CollectOutcome, DemoteOutcome, InviteMode, InviteRow, OAuthClientRow,
+    RedeemAndIssueCodeOutcome, RegisterClientOutcome, RotateOutcome, StoreGrantRow, StoreRef,
+    TokenKind, UserRow,
 };
 pub use token::{
     expires_within, generate_pkce_pair, has_minted_secret_syntax, hash_secret, is_expired,

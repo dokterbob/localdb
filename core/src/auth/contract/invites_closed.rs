@@ -6,7 +6,6 @@ use std::sync::Arc;
 use crate::auth::{
     AccessRequestState, AuthService, AuthStore, InviteMode, PollOutcome, RedeemOutcome, Role,
 };
-use crate::types::StoreVisibility;
 use crate::Error;
 
 pub async fn redeem_files_pending_request_and_consumes_a_use<S: AuthStore>(store: Arc<S>) {
@@ -39,10 +38,7 @@ pub async fn approve_creates_user_and_grants<S: AuthStore>(store: Arc<S>) {
     let issued = svc
         .create_invite(
             InviteMode::Closed,
-            &[(
-                super::SHARED_STORE_NAME.to_string(),
-                StoreVisibility::Shared,
-            )],
+            &[super::shared_store()],
             1,
             None,
             "admin-1",
@@ -64,7 +60,7 @@ pub async fn approve_creates_user_and_grants<S: AuthStore>(store: Arc<S>) {
         .await
         .unwrap()
         .iter()
-        .any(|g| g.store_name == super::SHARED_STORE_NAME));
+        .any(|g| g.store_id == super::SHARED_STORE_ID));
 }
 
 pub async fn approve_with_taken_name_fails_and_leaves_request_pending<S: AuthStore>(store: Arc<S>) {

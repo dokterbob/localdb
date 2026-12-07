@@ -322,7 +322,8 @@ async fn create_credentials(conn: &Connection) -> Result<(), libsql::Error> {
 
 /// DDL for the auth subsystem: `users`, `auth_tokens`, `oauth_clients`,
 /// `auth_codes`, `auth_compromised_families`, `store_grants`, `invites`,
-/// `access_requests` and `pending_bootstrap`, plus their indexes.
+/// `invite_store_grants`, `access_requests` and `pending_bootstrap`, plus
+/// their indexes.
 ///
 /// Every statement is byte-for-byte identical to the chain migration
 /// framework's `v9` entry (`create_auth_tables`,
@@ -449,17 +450,17 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
-    // Store-name/user-id grants (D7). The composite primary key doubles as
-    // the required UNIQUE (store, user) index. FK to `stores(name)` (which
-    // is UNIQUE — see `create_stores`) cascades grant cleanup on store
-    // deletion.
+    // Store-id/user-id grants (D7). The composite primary key doubles as
+    // the required UNIQUE (store, user) index. Keyed on `stores(id)`, never
+    // the name: deleting a store cascades its grants away, and a store
+    // recreated under the same name gets a new id no old grant names.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS store_grants (
-            store_name TEXT NOT NULL REFERENCES stores(name) ON DELETE CASCADE,
+            store_id   TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
             user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             granted_by TEXT NOT NULL,
             created_at TEXT NOT NULL,
-            PRIMARY KEY (store_name, user_id)
+            PRIMARY KEY (store_id, user_id)
         )",
         (),
     )
@@ -476,13 +477,26 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
             id           TEXT PRIMARY KEY NOT NULL,
             token_hash   TEXT NOT NULL UNIQUE,
             mode         TEXT NOT NULL,
-            store_grants TEXT NOT NULL DEFAULT '[]',
             max_uses     INTEGER NOT NULL DEFAULT 1,
             uses         INTEGER NOT NULL DEFAULT 0,
             expires_at   TEXT,
             revoked_at   TEXT,
             created_by   TEXT NOT NULL,
             created_at   TEXT NOT NULL
+        )",
+        (),
+    )
+    .await?;
+
+    // The stores an invite grants on redemption, one row per store. Both
+    // foreign keys cascade: deleting a store silently drops it from every
+    // pending invite, and a store later recreated under the same name has a
+    // new id that no existing invite names.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS invite_store_grants (
+            invite_id TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            store_id  TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+            PRIMARY KEY (invite_id, store_id)
         )",
         (),
     )

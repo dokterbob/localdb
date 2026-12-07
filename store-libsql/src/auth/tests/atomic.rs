@@ -111,17 +111,11 @@ async fn rotation_rolls_back_failure_at_either_insert_and_can_retry() {
 async fn approval_rolls_back_every_write_failure_and_can_retry() {
     for table in ["users", "store_grants", "access_requests"] {
         let (_dir, backend, store) = make_store().await;
-        insert_store_row(&backend, "docs").await;
+        let docs = insert_store_row(&backend, "docs").await;
         let store = Arc::new(store);
         let svc = AuthService::new(store.clone());
         let invite = svc
-            .create_invite(
-                InviteMode::Closed,
-                &[("docs".into(), StoreVisibility::Shared)],
-                1,
-                None,
-                "admin",
-            )
+            .create_invite(InviteMode::Closed, &[docs], 1, None, "admin")
             .await
             .unwrap();
         let RedeemOutcome::Closed { request_id, .. } =
@@ -138,7 +132,7 @@ async fn approval_rolls_back_every_write_failure_and_can_retry() {
         assert!(svc.approve_request(&request_id).await.is_err());
         assert!(store.get_user_by_name("reader").await.unwrap().is_none());
         assert!(store
-            .list_grants_for_store("docs")
+            .list_grants_for_store("store-docs")
             .await
             .unwrap()
             .is_empty());
@@ -168,13 +162,22 @@ fn make_invite(id: &str, token_hash: &str, mode: InviteMode) -> InviteRow {
         id: id.to_string(),
         token_hash: token_hash.to_string(),
         mode,
-        store_grants: vec![],
+        store_ids: vec![],
         max_uses: 1,
         uses: 0,
         expires_at: None,
         revoked_at: None,
         created_by: "admin".to_string(),
         created_at: "2026-06-10T12:00:00Z".to_string(),
+    }
+}
+
+/// An `open` invite granting the `docs` store (`insert_store_row`'s
+/// `store-docs`), which the case must have inserted first.
+fn invite_granting_docs(id: &str, token_hash: &str) -> InviteRow {
+    InviteRow {
+        store_ids: vec!["store-docs".to_string()],
+        ..make_invite(id, token_hash, InviteMode::Open)
     }
 }
 
@@ -200,7 +203,7 @@ async fn redeem_open_invite_revoked_or_expired_leaves_no_partial_state() {
     revoked.revoked_at = Some("2026-06-10T12:00:00Z".to_string());
     store.create_invite(&revoked).await.unwrap();
     assert!(!store
-        .redeem_open_invite("i1", &user, &[], &credential)
+        .redeem_open_invite("i1", &user, &credential)
         .await
         .unwrap());
     assert_eq!(store.find_invite("i1").await.unwrap().unwrap().uses, 0);
@@ -215,7 +218,7 @@ async fn redeem_open_invite_revoked_or_expired_leaves_no_partial_state() {
     expired.expires_at = Some("2000-01-01T00:00:00Z".to_string());
     store.create_invite(&expired).await.unwrap();
     assert!(!store
-        .redeem_open_invite("i2", &user, &[], &credential)
+        .redeem_open_invite("i2", &user, &credential)
         .await
         .unwrap());
     assert_eq!(store.find_invite("i2").await.unwrap().unwrap().uses, 0);
@@ -286,7 +289,7 @@ async fn redeem_open_invite_refuses_a_credential_minted_by_a_compromised_family(
     credential.minted_by_family = Some("fam-x".to_string());
 
     let err = store
-        .redeem_open_invite("i1", &user, &[], &credential)
+        .redeem_open_invite("i1", &user, &credential)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -315,7 +318,7 @@ async fn redeem_open_invite_and_issue_code_succeeds_with_a_registered_client() {
     let (_dir, backend, store) = make_store().await;
     insert_store_row(&backend, "docs").await;
     store
-        .create_invite(&make_invite("i1", "h1", InviteMode::Open))
+        .create_invite(&invite_granting_docs("i1", "h1"))
         .await
         .unwrap();
     store
@@ -323,31 +326,25 @@ async fn redeem_open_invite_and_issue_code_succeeds_with_a_registered_client() {
         .await
         .unwrap();
     let user = make_user("u1", "newbie", Role::Member);
-    let grant = StoreGrantRow {
-        store_name: "docs".to_string(),
-        user_id: "u1".to_string(),
-        granted_by: "admin".to_string(),
-        created_at: "2026-06-10T12:00:00Z".to_string(),
-    };
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
     let code = make_auth_code("client-1", "u1", "code-hash");
 
     let outcome = store
-        .redeem_open_invite_and_issue_code(
-            "i1",
-            &user,
-            &[grant],
-            &credential,
-            LOCALDB_CLI_CLIENT_ID,
-            &code,
-        )
+        .redeem_open_invite_and_issue_code("i1", &user, &credential, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::Issued);
 
     assert_eq!(store.find_invite("i1").await.unwrap().unwrap().uses, 1);
     assert!(store.get_user("u1").await.unwrap().is_some());
-    assert_eq!(store.list_grants_for_store("docs").await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .list_grants_for_store("store-docs")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(store
         .find_token_by_hash("hash-cred")
         .await
@@ -374,14 +371,7 @@ async fn redeem_open_invite_and_issue_code_succeeds_with_the_builtin_client() {
     let code = make_auth_code(LOCALDB_CLI_CLIENT_ID, "u1", "code-hash");
 
     let outcome = store
-        .redeem_open_invite_and_issue_code(
-            "i1",
-            &user,
-            &[],
-            &credential,
-            LOCALDB_CLI_CLIENT_ID,
-            &code,
-        )
+        .redeem_open_invite_and_issue_code("i1", &user, &credential, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::Issued);
@@ -397,7 +387,7 @@ async fn redeem_open_invite_and_issue_code_refuses_an_evicted_client_and_commits
     let (_dir, backend, store) = make_store().await;
     insert_store_row(&backend, "docs").await;
     store
-        .create_invite(&make_invite("i1", "h1", InviteMode::Open))
+        .create_invite(&invite_granting_docs("i1", "h1"))
         .await
         .unwrap();
     // Register "client-a" alone, under a cap of 1, so it is the only
@@ -427,24 +417,11 @@ async fn redeem_open_invite_and_issue_code_refuses_an_evicted_client_and_commits
     );
 
     let user = make_user("u1", "newbie", Role::Member);
-    let grant = StoreGrantRow {
-        store_name: "docs".to_string(),
-        user_id: "u1".to_string(),
-        granted_by: "admin".to_string(),
-        created_at: "2026-06-10T12:00:00Z".to_string(),
-    };
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
     let code = make_auth_code("client-a", "u1", "code-hash");
 
     let outcome = store
-        .redeem_open_invite_and_issue_code(
-            "i1",
-            &user,
-            &[grant],
-            &credential,
-            LOCALDB_CLI_CLIENT_ID,
-            &code,
-        )
+        .redeem_open_invite_and_issue_code("i1", &user, &credential, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::UnknownClient);
@@ -456,7 +433,7 @@ async fn redeem_open_invite_and_issue_code_refuses_an_evicted_client_and_commits
     );
     assert!(store.get_user("u1").await.unwrap().is_none());
     assert!(store
-        .list_grants_for_store("docs")
+        .list_grants_for_store("store-docs")
         .await
         .unwrap()
         .is_empty());
@@ -483,14 +460,7 @@ async fn redeem_open_invite_and_issue_code_revoked_or_expired_is_not_eligible() 
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
     let code = make_auth_code(LOCALDB_CLI_CLIENT_ID, "u1", "code-hash");
     let outcome = store
-        .redeem_open_invite_and_issue_code(
-            "i1",
-            &user,
-            &[],
-            &credential,
-            LOCALDB_CLI_CLIENT_ID,
-            &code,
-        )
+        .redeem_open_invite_and_issue_code("i1", &user, &credential, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::NotEligible);
@@ -502,14 +472,7 @@ async fn redeem_open_invite_and_issue_code_revoked_or_expired_is_not_eligible() 
     let credential2 = make_token("t2", "u1", TokenKind::ApiKey, "hash-cred-2");
     let code2 = make_auth_code(LOCALDB_CLI_CLIENT_ID, "u1", "code-hash-2");
     let outcome = store
-        .redeem_open_invite_and_issue_code(
-            "i2",
-            &user,
-            &[],
-            &credential2,
-            LOCALDB_CLI_CLIENT_ID,
-            &code2,
-        )
+        .redeem_open_invite_and_issue_code("i2", &user, &credential2, LOCALDB_CLI_CLIENT_ID, &code2)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::NotEligible);
@@ -585,17 +548,11 @@ async fn collect_access_request_refuses_a_credential_minted_by_a_compromised_fam
 async fn redeem_open_invite_rolls_back_every_write_failure_and_can_retry() {
     for table in ["users", "store_grants", "auth_tokens"] {
         let (_dir, backend, store) = make_store().await;
-        insert_store_row(&backend, "docs").await;
+        let docs = insert_store_row(&backend, "docs").await;
         let store = Arc::new(store);
         let svc = AuthService::new(store.clone());
         let invite = svc
-            .create_invite(
-                InviteMode::Open,
-                &[("docs".into(), StoreVisibility::Shared)],
-                1,
-                None,
-                "admin",
-            )
+            .create_invite(InviteMode::Open, &[docs], 1, None, "admin")
             .await
             .unwrap();
         store.conn.writer().await.execute(&format!("CREATE TRIGGER fail_redeem BEFORE INSERT ON {table} BEGIN SELECT RAISE(FAIL, 'injected'); END"), ()).await.unwrap();
@@ -603,7 +560,7 @@ async fn redeem_open_invite_rolls_back_every_write_failure_and_can_retry() {
         assert!(svc.redeem_invite(&invite.secret, "reader").await.is_err());
         assert!(store.get_user_by_name("reader").await.unwrap().is_none());
         assert!(store
-            .list_grants_for_store("docs")
+            .list_grants_for_store("store-docs")
             .await
             .unwrap()
             .is_empty());

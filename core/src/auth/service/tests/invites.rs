@@ -6,7 +6,7 @@ async fn create_invite_mints_a_show_once_secret() {
     let issued = svc
         .create_invite(
             InviteMode::Open,
-            &[("docs".to_string(), StoreVisibility::Shared)],
+            &[store_row("docs", StoreVisibility::Shared)],
             1,
             None,
             "admin-1",
@@ -16,7 +16,7 @@ async fn create_invite_mints_a_show_once_secret() {
     assert!(issued.secret.starts_with(TOKEN_PREFIX));
     assert_eq!(issued.row.uses, 0);
     assert_eq!(issued.row.max_uses, 1);
-    assert_eq!(issued.row.store_grants, vec!["docs".to_string()]);
+    assert_eq!(issued.row.store_ids, vec!["store-docs".to_string()]);
 }
 
 #[tokio::test]
@@ -25,7 +25,7 @@ async fn create_invite_rejects_private_store_grant() {
     let err = svc
         .create_invite(
             InviteMode::Open,
-            &[("secret-store".to_string(), StoreVisibility::Private)],
+            &[store_row("secret-store", StoreVisibility::Private)],
             1,
             None,
             "admin-1",
@@ -61,13 +61,13 @@ async fn redeem_open_invite_happy_path_creates_user_grants_and_credential() {
     };
     assert_eq!(user.name, "newbie");
     assert_eq!(user.role, Role::Member);
-    assert_eq!(grants, vec!["docs".to_string()]);
+    assert_eq!(grants, vec!["store-docs".to_string()]);
     assert!(credential.secret.starts_with(TOKEN_PREFIX));
 
     // The credential actually authenticates as the new user with the grant.
     let principal = svc.authenticate(&credential.secret).await.unwrap();
     assert_eq!(principal.user_id, user.id);
-    assert!(principal.can_read_store("docs", StoreVisibility::Shared));
+    assert!(principal.can_read_store("store-docs", StoreVisibility::Shared));
 
     let invite = svc
         .store
@@ -278,7 +278,7 @@ async fn redeem_invite_expired_fails() {
         id: new_ulid(),
         token_hash: minted.hash,
         mode: InviteMode::Open,
-        store_grants: vec![],
+        store_ids: vec![],
         max_uses: 1,
         uses: 0,
         expires_at: Some(rfc3339_from_now(-10)),
@@ -357,7 +357,7 @@ async fn closed_invite_approve_then_poll_once_then_already_collected() {
     // created user, with the invite's store grants applied.
     let principal = svc.authenticate(&credential).await.unwrap();
     assert_eq!(principal.user_id, user.id);
-    assert!(principal.can_read_store("docs", StoreVisibility::Shared));
+    assert!(principal.can_read_store("store-docs", StoreVisibility::Shared));
 
     // Second poll: terminal "already collected" state, not a credential again.
     let second = svc
@@ -733,7 +733,7 @@ async fn create_invite_with_grants_on_shared_store_then_redeem_grants_access() {
     let issued = svc
         .create_invite(
             InviteMode::Open,
-            &[("docs".to_string(), StoreVisibility::Shared)],
+            &[store_row("docs", StoreVisibility::Shared)],
             1,
             None,
             "admin-1",
@@ -747,7 +747,7 @@ async fn create_invite_with_grants_on_shared_store_then_redeem_grants_access() {
     };
     let grants = svc.store.list_grants_for_user(&user.id).await.unwrap();
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].store_name, "docs");
+    assert_eq!(grants[0].store_id, "store-docs");
 }
 
 #[tokio::test]
@@ -808,7 +808,7 @@ async fn redeem_invite_for_authorize_open_mode_issues_a_code_for_the_builtin_cli
         panic!("expected Issued outcome");
     };
     assert_eq!(user.name, "newbie");
-    assert_eq!(grants, vec!["docs".to_string()]);
+    assert_eq!(grants, vec!["store-docs".to_string()]);
     assert!(code.secret.starts_with(TOKEN_PREFIX));
     assert_eq!(code.row.client_id, LOCALDB_CLI_CLIENT_ID);
     assert_eq!(code.row.user_id, user.id);

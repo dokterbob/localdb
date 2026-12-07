@@ -100,11 +100,17 @@ pub(crate) fn parse_expiry_duration(s: &str) -> Result<u64, Error> {
     }
 }
 
-fn invite_row_json(row: &localdb_core::auth::InviteRow) -> serde_json::Value {
+/// The embedded-mode JSON for an invite: the same shape as the daemon's
+/// `InviteView`, its store ids resolved against `stores` to `{id, name}`
+/// refs.
+fn invite_row_json(
+    row: &localdb_core::auth::InviteRow,
+    stores: &[localdb_core::StoreRow],
+) -> serde_json::Value {
     json!({
         "id": row.id,
         "mode": invite_mode_to_str(row.mode),
-        "store_grants": row.store_grants,
+        "store_grants": localdb_core::auth::resolve_store_refs(&row.store_ids, stores),
         "max_uses": row.max_uses,
         "uses": row.uses,
         "expires_at": row.expires_at,
@@ -190,10 +196,10 @@ pub(crate) async fn run_invite_create_async(
     }
     let db = crate::app_db::open_app_db_or_exit(ctx, &config_loader).await;
 
-    let mut store_grants = Vec::with_capacity(stores.len());
+    let mut store_rows = Vec::with_capacity(stores.len());
     for name in stores {
-        let visibility = match db.backend().get_store_by_name(name).await {
-            Ok(Some(row)) => row.visibility,
+        match db.backend().get_store_by_name(name).await {
+            Ok(Some(row)) => store_rows.push(row),
             Ok(None) => exit_err(
                 &Error::StoreNotFound {
                     id: name.to_string(),
@@ -201,20 +207,19 @@ pub(crate) async fn run_invite_create_async(
                 ctx.json,
             ),
             Err(e) => exit_err(&e, ctx.json),
-        };
-        store_grants.push((name.clone(), visibility));
+        }
     }
 
     let issued = match db
         .auth_service()
-        .create_invite(mode_enum, &store_grants, max_uses, expires_at, "local")
+        .create_invite(mode_enum, &store_rows, max_uses, expires_at, "local")
         .await
     {
         Ok(issued) => issued,
         Err(e) => exit_err(&e, ctx.json),
     };
 
-    let mut rendered = invite_row_json(&issued.row);
+    let mut rendered = invite_row_json(&issued.row, &store_rows);
     if let Some(obj) = rendered.as_object_mut() {
         obj.insert("token".to_string(), json!(issued.secret));
     }
@@ -268,7 +273,17 @@ pub(crate) async fn run_invite_list_async(ctx: &CliContext) {
         Ok(i) => i,
         Err(e) => exit_err(&e, ctx.json),
     };
-    print_invite_list(ctx, invites.iter().map(invite_row_json).collect());
+    let stores = match db.backend().list_stores().await {
+        Ok(s) => s,
+        Err(e) => exit_err(&e, ctx.json),
+    };
+    print_invite_list(
+        ctx,
+        invites
+            .iter()
+            .map(|row| invite_row_json(row, &stores))
+            .collect(),
+    );
 }
 
 fn print_invite_list(ctx: &CliContext, invites: Vec<serde_json::Value>) {

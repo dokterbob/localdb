@@ -6,6 +6,7 @@ use tokio::sync::RwLock;
 
 use crate::auth::rate_limit::AbuseLimiter;
 use crate::auth::{AuthMode, ServerAuthService};
+use localdb_core::auth::{resolve_store_refs, StoreRef};
 use localdb_core::{
     config::{
         policy::compute_policy_version,
@@ -729,6 +730,17 @@ impl AppState {
             .ok_or_else(|| Error::StoreNotFound {
                 id: name.to_string(),
             })
+    }
+
+    /// Resolve persisted store ids to `{id, name}` refs for output: one
+    /// `list_stores` read, then `resolve_store_refs` (sorted by name; an id
+    /// whose store no longer exists is dropped).
+    pub async fn store_refs(&self, ids: &[String]) -> Result<Vec<StoreRef>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stores = self.inner.backend.list_stores().await?;
+        Ok(resolve_store_refs(ids, &stores))
     }
 
     /// List the sources of an already-resolved store, by its id.

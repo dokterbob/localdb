@@ -16,10 +16,7 @@ async fn redeem_open_invite_revoked_or_expired_leaves_no_partial_state() {
     let mut revoked = invite("i1", "h1", InviteMode::Open);
     revoked.revoked_at = Some("2026-06-10T12:00:00Z".to_string());
     store.create_invite(&revoked).await.unwrap();
-    assert!(!store
-        .redeem_open_invite("i1", &u, &[], &cred)
-        .await
-        .unwrap());
+    assert!(!store.redeem_open_invite("i1", &u, &cred).await.unwrap());
     assert_eq!(store.find_invite("i1").await.unwrap().unwrap().uses, 0);
     assert!(store.get_user("u1").await.unwrap().is_none());
     assert!(store.find_token("t1").await.unwrap().is_none());
@@ -27,10 +24,7 @@ async fn redeem_open_invite_revoked_or_expired_leaves_no_partial_state() {
     let mut expired = invite("i2", "h2", InviteMode::Open);
     expired.expires_at = Some("2000-01-01T00:00:00Z".to_string());
     store.create_invite(&expired).await.unwrap();
-    assert!(!store
-        .redeem_open_invite("i2", &u, &[], &cred)
-        .await
-        .unwrap());
+    assert!(!store.redeem_open_invite("i2", &u, &cred).await.unwrap());
     assert_eq!(store.find_invite("i2").await.unwrap().unwrap().uses, 0);
     assert!(store.get_user("u1").await.unwrap().is_none());
     assert!(store.find_token("t1").await.unwrap().is_none());
@@ -69,10 +63,7 @@ async fn redeem_open_invite_refuses_a_credential_minted_by_a_compromised_family(
     let mut cred = credential("t1", "u1", "hash-cred");
     cred.minted_by_family = Some("fam-x".to_string());
 
-    let err = store
-        .redeem_open_invite("i1", &u, &[], &cred)
-        .await
-        .unwrap_err();
+    let err = store.redeem_open_invite("i1", &u, &cred).await.unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
     assert_eq!(
         store.find_invite("i1").await.unwrap().unwrap().uses,
@@ -106,7 +97,7 @@ async fn redeem_open_invite_and_issue_code_succeeds_with_a_registered_client() {
     let code = auth_code_for_client_and_user("client-1", "u1", "code-hash");
 
     let outcome = store
-        .redeem_open_invite_and_issue_code("i1", &u, &[], &cred, LOCALDB_CLI_CLIENT_ID, &code)
+        .redeem_open_invite_and_issue_code("i1", &u, &cred, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::Issued);
@@ -134,7 +125,7 @@ async fn redeem_open_invite_and_issue_code_succeeds_with_the_builtin_client() {
     let code = auth_code_for_client_and_user(LOCALDB_CLI_CLIENT_ID, "u1", "code-hash");
 
     let outcome = store
-        .redeem_open_invite_and_issue_code("i1", &u, &[], &cred, LOCALDB_CLI_CLIENT_ID, &code)
+        .redeem_open_invite_and_issue_code("i1", &u, &cred, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::Issued);
@@ -156,7 +147,7 @@ async fn redeem_open_invite_and_issue_code_refuses_an_unknown_client_and_commits
     let code = auth_code_for_client_and_user("evicted-client", "u1", "code-hash");
 
     let outcome = store
-        .redeem_open_invite_and_issue_code("i1", &u, &[], &cred, LOCALDB_CLI_CLIENT_ID, &code)
+        .redeem_open_invite_and_issue_code("i1", &u, &cred, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::UnknownClient);
@@ -186,7 +177,7 @@ async fn redeem_open_invite_and_issue_code_revoked_or_expired_is_not_eligible() 
     let cred = credential("t1", "u1", "hash-cred");
     let code = auth_code_for_client_and_user(LOCALDB_CLI_CLIENT_ID, "u1", "code-hash");
     let outcome = store
-        .redeem_open_invite_and_issue_code("i1", &u, &[], &cred, LOCALDB_CLI_CLIENT_ID, &code)
+        .redeem_open_invite_and_issue_code("i1", &u, &cred, LOCALDB_CLI_CLIENT_ID, &code)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::NotEligible);
@@ -198,7 +189,7 @@ async fn redeem_open_invite_and_issue_code_revoked_or_expired_is_not_eligible() 
     let cred2 = credential("t2", "u1", "hash-cred-2");
     let code2 = auth_code_for_client_and_user(LOCALDB_CLI_CLIENT_ID, "u1", "code-hash-2");
     let outcome = store
-        .redeem_open_invite_and_issue_code("i2", &u, &[], &cred2, LOCALDB_CLI_CLIENT_ID, &code2)
+        .redeem_open_invite_and_issue_code("i2", &u, &cred2, LOCALDB_CLI_CLIENT_ID, &code2)
         .await
         .unwrap();
     assert_eq!(outcome, RedeemAndIssueCodeOutcome::NotEligible);

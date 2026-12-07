@@ -28,25 +28,15 @@ pub async fn list_grants_for_store_returns_every_grantee<S: AuthStore>(store: Ar
         .await
         .unwrap();
 
-    svc.grant_store(
-        super::SHARED_STORE_NAME,
-        StoreVisibility::Shared,
-        &member_a.id,
-        &admin.id,
-    )
-    .await
-    .unwrap();
-    svc.grant_store(
-        super::SHARED_STORE_NAME,
-        StoreVisibility::Shared,
-        &member_b.id,
-        &admin.id,
-    )
-    .await
-    .unwrap();
+    svc.grant_store(&super::shared_store(), &member_a.id, &admin.id)
+        .await
+        .unwrap();
+    svc.grant_store(&super::shared_store(), &member_b.id, &admin.id)
+        .await
+        .unwrap();
 
     let listed = store
-        .list_grants_for_store(super::SHARED_STORE_NAME)
+        .list_grants_for_store(super::SHARED_STORE_ID)
         .await
         .unwrap();
     assert!(listed.iter().any(|g| g.user_id == member_a.id));
@@ -68,27 +58,22 @@ pub async fn revoke_store_grant_then_reauthorized_principal_loses_access<S: Auth
         .create_user("grants-store-revoke-reread-member", Role::Member)
         .await
         .unwrap();
-    svc.grant_store(
-        super::SHARED_STORE_NAME,
-        StoreVisibility::Shared,
-        &member.id,
-        &admin.id,
-    )
-    .await
-    .unwrap();
+    svc.grant_store(&super::shared_store(), &member.id, &admin.id)
+        .await
+        .unwrap();
     let key = svc.issue_api_key(&member.id).await.unwrap();
 
     let before = svc.authenticate(&key.secret).await.unwrap();
-    assert!(before.can_read_store(super::SHARED_STORE_NAME, StoreVisibility::Shared));
+    assert!(before.can_read_store(super::SHARED_STORE_ID, StoreVisibility::Shared));
 
     assert!(svc
-        .revoke_store(super::SHARED_STORE_NAME, &member.id)
+        .revoke_store(super::SHARED_STORE_ID, &member.id)
         .await
         .unwrap());
 
     let after = svc.authenticate(&key.secret).await.unwrap();
     assert!(
-        !after.can_read_store(super::SHARED_STORE_NAME, StoreVisibility::Shared),
+        !after.can_read_store(super::SHARED_STORE_ID, StoreVisibility::Shared),
         "a freshly re-authenticated principal must not retain revoked access"
     );
 }

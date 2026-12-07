@@ -397,9 +397,22 @@ Arguments:
 ```
 
 Grants `<USER>` read access to `<STORE>`, which must be `shared`-visibility — `private` stores are
-admin-only and rejected with `forbidden` (exit `6`). Routed to a running daemon (admin bearer
-required) when one is reachable; falls back to a direct database write otherwise, same pattern as
-`store add`/`remove`.
+admin-only and rejected with `forbidden` (exit `6`); an unknown store is `store_not_found` (exit
+`3`). Routed to a running daemon (admin bearer required) when one is reachable; falls back to a
+direct database write otherwise, same pattern as `store add`/`remove`. The grant is recorded against
+the store's id, not its name: a store removed and re-added under the same name starts with no
+grants. With `--json`, the store is reported as an `{id, name}` object:
+
+```json
+{
+  "status": "ok",
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "shared-docs" },
+  "user": "alice"
+}
+```
+
+(Through a daemon, `--json` prints the daemon's grant object, whose `store` field has the same
+shape.)
 
 ```
 $ localdb store grant shared-docs alice
@@ -419,7 +432,8 @@ Arguments:
 ```
 
 Destructive, so it prompts for confirmation (`-y`/`--yes` skips the prompt; non-interactive without
-`--yes` is `invalid_request`, exit 2) — the same rule `store remove` applies.
+`--yes` is `invalid_request`, exit 2) — the same rule `store remove` applies. An unknown store is
+`store_not_found` (exit `3`).
 
 ```
 $ localdb store revoke shared-docs alice
@@ -753,7 +767,9 @@ Options:
 ```
 
 The global `--store`/`-s` (repeatable) names the stores the invite grants the resulting user read
-access to; they must be `shared` stores.
+access to; they must be `shared` stores. The invite records the stores' ids: a store removed before
+the invite is redeemed is silently dropped from it, and a store re-added under the same name is not
+part of it.
 
 Prints a show-once plaintext token plus a ready-made join URL (`{base}/join?invite=<token>`) a human
 can open directly in a browser — the standalone join page, not the OAuth consent page, since the
@@ -782,6 +798,27 @@ Approved; user carol created
 
 $ localdb invite deny 01K...
 Denied request 01K...
+```
+
+With `--json`, `invite list` (and `invite create`) report each invite's stores as `{id, name}`
+objects under `store_grants`, the same shape as the daemon's `GET /v1/invites`:
+
+```json
+{
+  "invites": [
+    {
+      "id": "01K...",
+      "mode": "open",
+      "store_grants": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "shared-docs" }],
+      "max_uses": 1,
+      "uses": 0,
+      "expires_at": "2026-07-15T12:00:00Z",
+      "revoked_at": null,
+      "created_by": "01ARZ3NDEKTSV4RRFFQ69G5ADM",
+      "created_at": "2026-07-08T12:00:00Z"
+    }
+  ]
+}
 ```
 
 `closed`-mode invites file a pending `AccessRequest` on redemption instead of creating a user

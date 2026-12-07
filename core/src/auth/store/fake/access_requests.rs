@@ -4,7 +4,6 @@ pub(super) fn approve_access_request(
     inner: &mut FakeAuthStoreInner,
     id: &str,
     user: &UserRow,
-    grants: &[StoreGrantRow],
 ) -> Result<bool, Error> {
     if inner.poisoned_decides.remove(id) {
         return Ok(false);
@@ -22,9 +21,8 @@ pub(super) fn approve_access_request(
         });
     }
     inner.users.push(user.clone());
-    for grant in grants {
-        super::grants::insert_grant(inner, grant);
-    }
+    let invite_id = inner.access_requests[index].invite_id.clone();
+    super::grants::insert_invite_grants(inner, &invite_id, user);
     let request = &mut inner.access_requests[index];
     request.state = AccessRequestState::Approved;
     request.resulting_user_id = Some(user.id.clone());

@@ -372,14 +372,18 @@ pub(crate) async fn run_store_grant_async(ctx: &CliContext, store: &str, user: &
     let target_user = resolve_user_direct_db(&db, ctx, user).await;
     if let Err(e) = db
         .auth_service()
-        .grant_store(store, store_row.visibility, &target_user.id, "local")
+        .grant_store(&store_row, &target_user.id, "local")
         .await
     {
         exit_err(&e, ctx.json);
     }
 
     if ctx.json {
-        print_json(&json!({ "status": "ok", "store": store, "user": target_user.name }));
+        print_json(&json!({
+            "status": "ok",
+            "store": { "id": store_row.id, "name": store_row.name },
+            "user": target_user.name,
+        }));
     } else {
         println!("Granted '{}' access to store '{}'", target_user.name, store);
     }
@@ -420,8 +424,22 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
     }
     let db = crate::app_db::open_app_db_or_exit(ctx, &config_loader).await;
 
+    let store_row = match db.backend().get_store_by_name(store).await {
+        Ok(Some(s)) => s,
+        Ok(None) => exit_err(
+            &Error::StoreNotFound {
+                id: store.to_string(),
+            },
+            ctx.json,
+        ),
+        Err(e) => exit_err(&e, ctx.json),
+    };
     let target_user = resolve_user_direct_db(&db, ctx, user).await;
-    match db.auth_service().revoke_store(store, &target_user.id).await {
+    match db
+        .auth_service()
+        .revoke_store(&store_row.id, &target_user.id)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => exit_err(
             &Error::InvalidRequest {

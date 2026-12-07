@@ -51,7 +51,7 @@ fn invite(id: &str, token_hash: &str, mode: InviteMode) -> InviteRow {
         id: id.to_string(),
         token_hash: token_hash.to_string(),
         mode,
-        store_grants: vec![],
+        store_ids: vec![],
         max_uses: 1,
         uses: 0,
         expires_at: None,

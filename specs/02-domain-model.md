@@ -658,9 +658,10 @@ an `AuthToken` insert naming one of these as its `minted_by_family` is refused �
 ### Invite
 
 A minted, shareable credential that lets a new user join without an existing admin creating their
-account directly. `store_grants` named against a `private` store are rejected at CREATE time
+account directly. Stores named against a `private` store are rejected at CREATE time
 (`Error::Forbidden`, reusing D7's grant rule) — a bad invite fails loudly for the admin who typo'd a
-store name, not silently for whoever redeems it later. The redeem/approve state machine (T6,
+store name, not silently for whoever redeems it later. Callers name stores; the invite persists
+their ids. The redeem/approve state machine (T6,
 `core::auth::AuthService::redeem_invite`/`approve_request`/`deny_request`/`poll_request`) is
 described in full in [05-surfaces.md](05-surfaces.md) §2/§3.1.
 
@@ -669,7 +670,7 @@ described in full in [05-surfaces.md](05-surfaces.md) §2/§3.1.
 | `id`                       | ULID.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `token_hash`               | blake3 hash of the invite's opaque secret; the secret is shown once, at creation.                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `mode`                     | `open` (redeeming creates the user immediately) \| `closed` (redeeming creates an `AccessRequest` pending admin approval).                                                                                                                                                                                                                                                                                                                                                                      |
-| `store_grants`             | JSON array of store names the resulting user is granted on redemption/approval.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `store_ids`                | The stores the resulting user is granted on redemption/approval, one `invite_store_grants` row each (see below) — not a column of `invites`.                                                                                                                                                                                                                                                                                                                                                    |
 | `max_uses`, `uses`         | `max_uses` defaults to 1. A use is atomically reserved (`UPDATE ... WHERE uses < max_uses`) together with the redemption's user-create/access-request-file step, as one transaction (`AuthStore::redeem_open_invite`/`redeem_closed_invite`) — see `redeem_invite`'s doc comment. This caps `uses` at `max_uses` even under concurrent redemptions with distinct names, and ensures a failed redemption never permanently burns a use: the whole transaction, reservation included, rolls back. |
 | `expires_at`, `revoked_at` | Nullable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `created_by`               | Issuing user's ID.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -704,11 +705,28 @@ well as browser login.
 A normalized row granting one user read access to one `shared`-visibility store (D7). Grants on
 `private` stores are rejected — `private` stores are admin-only and ungrantable.
 
-| Field                   | Notes                                            |
-| ----------------------- | ------------------------------------------------ |
-| `store_name`, `user_id` | Composite key; one grant per (store, user) pair. |
-| `granted_by`            | The admin user who created the grant.            |
-| `created_at`            | RFC 3339.                                        |
+Grants reference the store by its id (`stores(id)`, `ON DELETE CASCADE`), never its name. A store's
+id is minted once and never reused, so deleting a store deletes its grants, and a store later
+created under the same name is a different store that no old grant reaches. Surfaces accept store
+names as input, resolve each to its row once, and report stores in outputs as `{id, name}`.
+
+| Field                 | Notes                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `store_id`, `user_id` | Composite key; one grant per (store, user) pair. Granting an existing pair again replaces its `granted_by`/`created_at`. |
+| `granted_by`          | The admin user who created the grant; for a grant made by redeeming or approving an invite, the invite's creator.        |
+| `created_at`          | RFC 3339; for an invite grant, the new user's own `created_at`.                                                          |
+
+### InviteStoreGrant (schema v9)
+
+One row per store an `Invite` grants, in `invite_store_grants`. Both foreign keys cascade: deleting
+the invite deletes its rows, and deleting a store silently removes it from every pending invite. An
+invite whose stores are all gone still redeems, granting nothing. Redemption and approval copy the
+invite's rows into `store_grants` inside the same transaction that creates the user, so a store
+deleted between reading the invite and committing the redemption simply drops out.
+
+| Field                   | Notes                                                     |
+| ----------------------- | --------------------------------------------------------- |
+| `invite_id`, `store_id` | Composite key; references `invites(id)` and `stores(id)`. |
 
 ## 3. ID scheme
 

@@ -15,9 +15,9 @@ const REDACTED: &str = "<redacted>";
 /// Outcome of `AuthService::redeem_invite`.
 #[derive(Clone)]
 pub enum RedeemOutcome {
-    /// `open`-mode invite: the user, its store grants (echoed back for
-    /// display), and a show-once API-key credential, all created
-    /// immediately.
+    /// `open`-mode invite: the user, the ids of the stores it was granted
+    /// (sorted; the caller resolves them to names for display), and a
+    /// show-once API-key credential, all created immediately.
     Open {
         user: UserRow,
         grants: Vec<String>,
@@ -39,9 +39,9 @@ pub enum RedeemOutcome {
 /// `POST /v1/invites/redeem` and `/join`.
 #[derive(Clone)]
 pub enum AuthorizeInviteOutcome {
-    /// `open`-mode invite: the new user, its store grants (echoed back for
-    /// display), and the first authorization code issued to it, minted
-    /// together with the redemption as one transaction.
+    /// `open`-mode invite: the new user, the ids of the stores it was
+    /// granted (sorted), and the first authorization code issued to it,
+    /// minted together with the redemption as one transaction.
     Issued {
         user: UserRow,
         grants: Vec<String>,

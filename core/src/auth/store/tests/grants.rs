@@ -3,14 +3,14 @@ use super::*;
 #[tokio::test]
 async fn revoke_store_grant_returns_false_when_absent() {
     let store = FakeAuthStore::new();
-    assert!(!store.revoke_store_grant("docs", "u1").await.unwrap());
+    assert!(!store.revoke_store_grant("store-docs", "u1").await.unwrap());
 }
 
 #[tokio::test]
 async fn grant_store_is_idempotent_per_store_user_pair() {
     let store = FakeAuthStore::new();
     let grant = StoreGrantRow {
-        store_name: "docs".to_string(),
+        store_id: "store-docs".to_string(),
         user_id: "u1".to_string(),
         granted_by: "admin".to_string(),
         created_at: "2026-06-10T12:00:00Z".to_string(),

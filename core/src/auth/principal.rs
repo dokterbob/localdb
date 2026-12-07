@@ -20,7 +20,7 @@ pub enum Role {
 /// Which stores a principal may read, independent of role.
 ///
 /// `All` covers admins (who see every store) and the local-trust principal
-/// used when auth is not enforced. `Granted` is the set of store names a
+/// used when auth is not enforced. `Granted` is the set of store ids a
 /// `member` holds an explicit grant for (D7) — checked only against
 /// `shared`-visibility stores; `private` stores are never grantable and
 /// never appear here (see `Principal::can_read_store`).
@@ -81,8 +81,25 @@ impl Principal {
         }
     }
 
-    /// D7 grant evaluation: can this principal read a store with the given
-    /// `visibility`?
+    /// `can_read_store` as a `Result`. `store_name` only names the store in
+    /// the `Forbidden` message; the decision is made on `store_id` alone.
+    pub fn require_read_store(
+        &self,
+        store_id: &str,
+        store_name: &str,
+        visibility: StoreVisibility,
+    ) -> Result<(), Error> {
+        if self.can_read_store(store_id, visibility) {
+            Ok(())
+        } else {
+            Err(Error::Forbidden {
+                message: format!("you do not have access to store '{store_name}'"),
+            })
+        }
+    }
+
+    /// D7 grant evaluation: can this principal read the store with id
+    /// `store_id` and the given `visibility`?
     ///
     /// - Admins read every store, `private` or `shared`.
     /// - Members read `shared` stores they hold a grant for; `private`
@@ -90,24 +107,14 @@ impl Principal {
     ///   `private` store are rejected at grant time
     ///   (`AuthService::grant_store`), so a well-formed `Granted` set never
     ///   actually contains one, but this check is the backstop.
-    pub fn require_read_store(&self, name: &str, visibility: StoreVisibility) -> Result<(), Error> {
-        if self.can_read_store(name, visibility) {
-            Ok(())
-        } else {
-            Err(Error::Forbidden {
-                message: format!("you do not have access to store '{name}'"),
-            })
-        }
-    }
-
-    pub fn can_read_store(&self, store_name: &str, visibility: StoreVisibility) -> bool {
+    pub fn can_read_store(&self, store_id: &str, visibility: StoreVisibility) -> bool {
         match self.role {
             Role::Admin => true,
             Role::Member => match visibility {
                 StoreVisibility::Private => false,
                 StoreVisibility::Shared => match &self.access {
                     StoreAccess::All => true,
-                    StoreAccess::Granted(set) => set.contains(store_name),
+                    StoreAccess::Granted(set) => set.contains(store_id),
                 },
             },
         }

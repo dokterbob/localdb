@@ -9,7 +9,7 @@ fn make_invite(id: &str, token_hash: &str, mode: InviteMode) -> InviteRow {
         id: id.to_string(),
         token_hash: token_hash.to_string(),
         mode,
-        store_grants: vec!["docs".to_string()],
+        store_ids: Vec::new(),
         max_uses: 1,
         uses: 0,
         expires_at: None,
@@ -21,8 +21,11 @@ fn make_invite(id: &str, token_hash: &str, mode: InviteMode) -> InviteRow {
 
 #[tokio::test]
 async fn create_and_find_invite_round_trips() {
-    let (_dir, _backend, store) = make_store().await;
-    let invite = make_invite("i1", "inv-hash-1", InviteMode::Open);
+    let (_dir, backend, store) = make_store().await;
+    insert_store_row(&backend, "docs").await;
+    insert_store_row(&backend, "notes").await;
+    let mut invite = make_invite("i1", "inv-hash-1", InviteMode::Open);
+    invite.store_ids = vec!["store-docs".to_string(), "store-notes".to_string()];
     store.create_invite(&invite).await.unwrap();
 
     let found = store.find_invite("i1").await.unwrap().unwrap();
@@ -34,6 +37,40 @@ async fn create_and_find_invite_round_trips() {
         .unwrap()
         .unwrap();
     assert_eq!(found_by_hash, invite);
+}
+
+/// Store ids are read back once each and sorted, however the row named
+/// them.
+#[tokio::test]
+async fn create_invite_dedupes_and_sorts_store_ids() {
+    let (_dir, backend, store) = make_store().await;
+    insert_store_row(&backend, "docs").await;
+    insert_store_row(&backend, "notes").await;
+    let mut invite = make_invite("i1", "h1", InviteMode::Open);
+    invite.store_ids = vec![
+        "store-notes".to_string(),
+        "store-docs".to_string(),
+        "store-notes".to_string(),
+    ];
+    store.create_invite(&invite).await.unwrap();
+
+    let found = store.find_invite("i1").await.unwrap().unwrap();
+    assert_eq!(
+        found.store_ids,
+        vec!["store-docs".to_string(), "store-notes".to_string()]
+    );
+}
+
+/// An invite naming a store id that does not exist fails its foreign key,
+/// and the invite row written before it in the same transaction is rolled
+/// back with it.
+#[tokio::test]
+async fn create_invite_with_an_unknown_store_writes_nothing() {
+    let (_dir, _backend, store) = make_store().await;
+    let mut invite = make_invite("i1", "h1", InviteMode::Open);
+    invite.store_ids = vec!["no-such-store".to_string()];
+    assert!(store.create_invite(&invite).await.is_err());
+    assert!(store.find_invite("i1").await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -69,24 +106,27 @@ async fn redeem_open_invite_commits_reservation_user_grants_and_credential_toget
     insert_store_row(&backend, "docs").await;
     let mut invite = make_invite("i1", "h1", InviteMode::Open);
     invite.max_uses = 2;
+    invite.store_ids = vec!["store-docs".to_string()];
     store.create_invite(&invite).await.unwrap();
 
     let user = make_user("u1", "alice", Role::Member);
-    let grant = StoreGrantRow {
-        store_name: "docs".to_string(),
-        user_id: "u1".to_string(),
-        granted_by: "admin-1".to_string(),
-        created_at: "2026-06-10T12:00:00Z".to_string(),
-    };
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
 
     assert!(store
-        .redeem_open_invite("i1", &user, &[grant], &credential)
+        .redeem_open_invite("i1", &user, &credential)
         .await
         .unwrap());
 
     assert!(store.get_user("u1").await.unwrap().is_some());
-    assert_eq!(store.list_grants_for_user("u1").await.unwrap().len(), 1);
+    assert_eq!(
+        store.list_grants_for_user("u1").await.unwrap(),
+        vec![StoreGrantRow {
+            store_id: "store-docs".to_string(),
+            user_id: "u1".to_string(),
+            granted_by: "admin-1".to_string(),
+            created_at: user.created_at.clone(),
+        }]
+    );
     assert!(store
         .find_token_by_hash("hash-cred")
         .await
@@ -105,7 +145,7 @@ async fn redeem_open_invite_refuses_once_exhausted_and_never_overshoots() {
     let user = make_user("u1", "alice", Role::Member);
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
     assert!(store
-        .redeem_open_invite("i1", &user, &[], &credential)
+        .redeem_open_invite("i1", &user, &credential)
         .await
         .unwrap());
 
@@ -120,7 +160,7 @@ async fn redeem_open_invite_refuses_once_exhausted_and_never_overshoots() {
             &format!("extra-hash{n}"),
         );
         assert!(!store
-            .redeem_open_invite("i1", &other, &[], &other_credential)
+            .redeem_open_invite("i1", &other, &other_credential)
             .await
             .unwrap());
         assert!(store.get_user(&extra_id).await.unwrap().is_none());
@@ -146,7 +186,7 @@ async fn redeem_open_invite_duplicate_name_rolls_back_the_whole_transaction() {
     let user = make_user("u1", "taken", Role::Member);
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
     let err = store
-        .redeem_open_invite("i1", &user, &[], &credential)
+        .redeem_open_invite("i1", &user, &credential)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest { .. }));
@@ -166,7 +206,7 @@ async fn redeem_open_invite_duplicate_name_rolls_back_the_whole_transaction() {
     let retry_user = make_user("u2", "fresh-name", Role::Member);
     let retry_credential = make_token("t2", "u2", TokenKind::ApiKey, "hash-cred-2");
     assert!(store
-        .redeem_open_invite("i1", &retry_user, &[], &retry_credential)
+        .redeem_open_invite("i1", &retry_user, &retry_credential)
         .await
         .unwrap());
 }
@@ -182,7 +222,7 @@ async fn redeem_open_invite_revoked_or_expired_is_refused() {
     let user = make_user("u1", "alice", Role::Member);
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
     assert!(!store
-        .redeem_open_invite("i1", &user, &[], &credential)
+        .redeem_open_invite("i1", &user, &credential)
         .await
         .unwrap());
 
@@ -190,7 +230,7 @@ async fn redeem_open_invite_revoked_or_expired_is_refused() {
     expired.expires_at = Some("2000-01-01T00:00:00Z".to_string());
     store.create_invite(&expired).await.unwrap();
     assert!(!store
-        .redeem_open_invite("i2", &user, &[], &credential)
+        .redeem_open_invite("i2", &user, &credential)
         .await
         .unwrap());
 }

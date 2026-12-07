@@ -712,12 +712,15 @@ curl -s http://127.0.0.1:7700/v1/auth/me \
   "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
   "name": "alice",
   "role": "member",
-  "store_access": { "granted": { "stores": ["docs"] } }
+  "store_access": {
+    "granted": { "stores": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }] }
+  }
 }
 ```
 
-An admin, or the implicit local-trust principal in open mode, gets `"store_access": "all"` instead
-of a `granted` object. `role` is `"admin"` or `"member"`.
+A member's granted stores are `{id, name}` objects sorted by name; a grant whose store no longer
+exists is not listed. An admin, or the implicit local-trust principal in open mode, gets
+`"store_access": "all"` instead of a `granted` object. `role` is `"admin"` or `"member"`.
 
 Returns `401 unauthorized` for a missing or invalid bearer token once auth is enforced (the
 `require_auth` middleware rejects the request before this handler runs).
@@ -932,7 +935,8 @@ Returns `204 No Content` (empty body) on success. `invalid_request`, 400, for an
 ### `GET /v1/stores/{name}/grants`
 
 Admin-only. Lists every D7 store grant on the named store, with each grantee's user name resolved
-alongside its id.
+alongside its id. Grants are keyed on the store's id, not its name: a store deleted and recreated
+under the same name starts with no grants.
 
 ```
 curl -s http://127.0.0.1:7700/v1/stores/docs/grants \
@@ -942,7 +946,7 @@ curl -s http://127.0.0.1:7700/v1/stores/docs/grants \
 ```json
 [
   {
-    "store_name": "docs",
+    "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" },
     "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
     "user_name": "alice",
     "granted_by": "01ARZ3NDEKTSV4RRFFQ69G5ADM",
@@ -976,7 +980,7 @@ Returns `201`:
 
 ```json
 {
-  "store_name": "docs",
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" },
   "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
   "user_name": "alice",
   "granted_by": "01ARZ3NDEKTSV4RRFFQ69G5ADM",
@@ -1000,20 +1004,19 @@ neither an existing user name nor id. Same malformed-body caveat as
 
 ### `DELETE /v1/stores/{name}/grants/{user}`
 
-Admin-only. Revokes `user`'s (name or id) grant on `store_name` — `user` is resolved the same way as
-[`POST .../grants`](#post-v1storesnamegrants)'s `user` field: by name first, falling back to id.
+Admin-only. Revokes `user`'s (name or id) grant on the store currently named `{name}` — `user` is
+resolved the same way as [`POST .../grants`](#post-v1storesnamegrants)'s `user` field: by name
+first, falling back to id.
 
 ```
 curl -s -X DELETE http://127.0.0.1:7700/v1/stores/docs/grants/alice \
   -H 'Authorization: Bearer ldb_...'
 ```
 
-Returns `204 No Content` (empty body) on success. `invalid_request`, 400, if `user` names neither an
-existing user name nor id, **or** if that user holds no grant on `store_name` — unlike
-[`GET`](#get-v1storesnamegrants) and [`POST .../grants`](#post-v1storesnamegrants) above, this route
-does not check that the named store exists first: an unknown store name and "no such grant" both
-collapse to the same `invalid_request`/400, never `store_not_found`/404. `403 forbidden` for a
-non-admin bearer.
+Returns `204 No Content` (empty body) on success. `store_not_found`, 404, for an unknown store name,
+like [`GET`](#get-v1storesnamegrants) and [`POST .../grants`](#post-v1storesnamegrants) above.
+`invalid_request`, 400, if `user` names neither an existing user name nor id, **or** if that user
+holds no grant on the store. `403 forbidden` for a non-admin bearer.
 
 ---
 
@@ -1032,7 +1035,7 @@ curl -s http://127.0.0.1:7700/v1/invites \
   {
     "id": "01ARZ3NDEKTSV4RRFFQ69G5NVT",
     "mode": "open",
-    "store_grants": ["docs"],
+    "store_grants": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }],
     "max_uses": 1,
     "uses": 0,
     "expires_at": null,
@@ -1042,6 +1045,10 @@ curl -s http://127.0.0.1:7700/v1/invites \
   }
 ]
 ```
+
+Each invite's `store_grants` are `{id, name}` objects sorted by name. An invite records its stores
+by id: a store deleted after the invite was created drops out of the list (and out of what the
+invite grants), and a store later created under the same name is not part of it.
 
 `403 forbidden` for a non-admin bearer.
 
@@ -1074,7 +1081,7 @@ Returns `201`:
 {
   "id": "01ARZ3NDEKTSV4RRFFQ69G5NVT",
   "mode": "open",
-  "store_grants": ["docs"],
+  "store_grants": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }],
   "max_uses": 1,
   "expires_at": null,
   "created_at": "2026-06-10T12:00:00Z",
@@ -1141,13 +1148,14 @@ curl -s -X POST http://127.0.0.1:7700/v1/invites/redeem \
   -d '{"token":"ldb_EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE","requested_name":"alice"}'
 ```
 
-`open`-mode invite → `201`, the user, its granted stores, and a show-once API key, all created
-immediately:
+`open`-mode invite → `201`, the user, the stores it was granted (`{id, name}` objects), and a
+show-once API key, all created immediately. A store deleted since the invite was created is neither
+granted nor listed; an invite whose stores are all gone still redeems, with `"granted_stores": []`:
 
 ```json
 {
   "user": { "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "name": "alice", "role": "member" },
-  "granted_stores": ["docs"],
+  "granted_stores": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }],
   "api_key": "ldb_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 }
 ```

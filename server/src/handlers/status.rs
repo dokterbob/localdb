@@ -116,10 +116,10 @@ pub async fn get_status(
     let mut scoped_stores = resolve_status_scope(&state, &query.store).await?;
     if !query.store.is_empty() {
         for store in &scoped_stores {
-            principal.require_read_store(&store.name, store.visibility.clone())?;
+            principal.require_read_store(&store.id, &store.name, store.visibility.clone())?;
         }
     }
-    scoped_stores.retain(|s| principal.can_read_store(&s.name, s.visibility.clone()));
+    scoped_stores.retain(|s| principal.can_read_store(&s.id, s.visibility.clone()));
     let store_count = scoped_stores.len();
 
     let mut source_count = 0;

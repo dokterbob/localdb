@@ -102,14 +102,14 @@ async fn create_invite_with_store_grant_resolves_visibility_direct_db() {
         .auth_service()
         .create_invite(
             InviteMode::Open,
-            &[("docs".to_string(), StoreVisibility::Shared)],
+            std::slice::from_ref(&store),
             1,
             None,
             "admin",
         )
         .await
         .unwrap();
-    assert_eq!(issued.row.store_grants, vec!["docs".to_string()]);
+    assert_eq!(issued.row.store_ids, vec!["store-docs".to_string()]);
 }
 
 #[tokio::test]

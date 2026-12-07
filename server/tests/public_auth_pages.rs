@@ -14,12 +14,10 @@ use axum::{
 use serde_json::json;
 use tower::ServiceExt;
 
-use localdb_core::auth::{InviteMode, Role, LOCALDB_CLI_CLIENT_ID};
-use localdb_core::types::StoreVisibility;
+use localdb_core::auth::{InviteMode, LOCALDB_CLI_CLIENT_ID};
 
 use common::{
-    create_store_as, json_body, make_app_with_mode_and_public_url, make_enforced_app,
-    request_with_bearer, seed_user_with_key,
+    json_body, make_app_with_mode_and_public_url, make_enforced_app, request_with_bearer,
 };
 use server::{AppState, AuthMode};
 
@@ -45,26 +43,29 @@ async fn post_form(app: Router, uri: &str, pairs: &[(&str, &str)]) -> (StatusCod
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-/// An open invite granting a store that has since been deleted: redeeming
-/// it fails inside the store (a foreign-key violation) — an internal fault.
-async fn invite_for_a_deleted_store(state: &AppState, app: Router) -> String {
-    let admin = seed_user_with_key(state, "pages-admin", Role::Admin).await;
-    create_store_as(app.clone(), "doomed", "shared", Some(&admin)).await;
+/// An open invite whose redemption fails inside the store: a trigger makes
+/// every user insert raise an error worded like a raw constraint failure —
+/// an internal fault whose text must not reach the page.
+async fn invite_whose_redemption_fails(dir: &tempfile::TempDir, state: &AppState) -> String {
     let invite = state
         .auth()
-        .create_invite(
-            InviteMode::Open,
-            &[("doomed".to_string(), StoreVisibility::Shared)],
-            1,
-            None,
-            "pages-admin",
-        )
+        .create_invite(InviteMode::Open, &[], 1, None, "pages-admin")
         .await
         .unwrap()
         .secret;
-    let resp =
-        request_with_bearer(app, Method::DELETE, "/v1/stores/doomed", None, Some(&admin)).await;
-    assert!(resp.status().is_success(), "store deletion should succeed");
+    let conn = libsql::Builder::new_local(dir.path().join("localdb.db"))
+        .build()
+        .await
+        .unwrap()
+        .connect()
+        .unwrap();
+    conn.execute(
+        "CREATE TRIGGER fail_user BEFORE INSERT ON users \
+         BEGIN SELECT RAISE(FAIL, 'FOREIGN KEY constraint failed'); END",
+        (),
+    )
+    .await
+    .unwrap();
     invite
 }
 
@@ -78,8 +79,8 @@ fn assert_generic_server_error(status: StatusCode, html: &str) {
 
 #[tokio::test]
 async fn join_page_renders_a_generic_500_for_a_storage_failure() {
-    let (_dir, state, app) = make_enforced_app().await;
-    let invite = invite_for_a_deleted_store(&state, app.clone()).await;
+    let (dir, state, app) = make_enforced_app().await;
+    let invite = invite_whose_redemption_fails(&dir, &state).await;
 
     let (status, html) = post_form(
         app,
@@ -93,8 +94,8 @@ async fn join_page_renders_a_generic_500_for_a_storage_failure() {
 
 #[tokio::test]
 async fn consent_page_invite_branch_renders_a_generic_500_for_a_storage_failure() {
-    let (_dir, state, app) = make_enforced_app().await;
-    let invite = invite_for_a_deleted_store(&state, app.clone()).await;
+    let (dir, state, app) = make_enforced_app().await;
+    let invite = invite_whose_redemption_fails(&dir, &state).await;
     let (_, challenge) = localdb_core::auth::generate_pkce_pair();
 
     let (status, html) = post_form(

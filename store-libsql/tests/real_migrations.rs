@@ -1155,7 +1155,7 @@ async fn downgrade_real_chain_from_head_to_v7_drops_conditional_get_validator_co
 }
 
 /// Every table the real chain's auth step (`create_auth_tables`) creates.
-const AUTH_TABLES: [&str; 9] = [
+const AUTH_TABLES: [&str; 10] = [
     "users",
     "auth_tokens",
     "oauth_clients",
@@ -1163,6 +1163,7 @@ const AUTH_TABLES: [&str; 9] = [
     "auth_compromised_families",
     "store_grants",
     "invites",
+    "invite_store_grants",
     "access_requests",
     "pending_bootstrap",
 ];
@@ -1199,13 +1200,15 @@ async fn seed_auth_rows(conn: &Connection) {
              VALUES ('fam-0', '{ts}')"
         ),
         format!(
-            "INSERT INTO store_grants (store_name, user_id, granted_by, created_at) \
-             VALUES ('Store One', 'bob', 'admin', '{ts}')"
+            "INSERT INTO store_grants (store_id, user_id, granted_by, created_at) \
+             VALUES ('store-1', 'bob', 'admin', '{ts}')"
         ),
         format!(
             "INSERT INTO invites (id, token_hash, mode, created_by, created_at) \
              VALUES ('invite-1', 'hash-invite', 'closed', 'admin', '{ts}')"
         ),
+        "INSERT INTO invite_store_grants (invite_id, store_id) VALUES ('invite-1', 'store-2')"
+            .to_string(),
         format!(
             "INSERT INTO access_requests (id, invite_id, requested_name, secret_hash, state, \
              resulting_user_id, created_at, decided_at, collected_at) \

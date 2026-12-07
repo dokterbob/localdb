@@ -4,7 +4,12 @@ pub(super) fn create_invite(
     inner: &mut FakeAuthStoreInner,
     invite: &InviteRow,
 ) -> Result<(), Error> {
-    inner.invites.push(invite.clone());
+    // The real store keeps one `invite_store_grants` row per distinct id
+    // and reads them back sorted.
+    let mut invite = invite.clone();
+    invite.store_ids.sort();
+    invite.store_ids.dedup();
+    inner.invites.push(invite);
     Ok(())
 }
 
@@ -45,7 +50,6 @@ pub(super) fn redeem_open_invite(
     inner: &mut FakeAuthStoreInner,
     invite_id: &str,
     user: &UserRow,
-    grants: &[StoreGrantRow],
     credential: &AuthTokenRow,
 ) -> Result<bool, Error> {
     let Some(index) = invite_use_index_if_eligible(&inner.invites, invite_id) else {
@@ -79,9 +83,7 @@ pub(super) fn redeem_open_invite(
     // all-or-nothing contract a real transaction gives for free.
     inner.invites[index].uses += 1;
     inner.users.push(user.clone());
-    for grant in grants {
-        super::grants::insert_grant(inner, grant);
-    }
+    super::grants::insert_invite_grants(inner, invite_id, user);
     inner.tokens.push(credential.clone());
     Ok(true)
 }
@@ -90,7 +92,6 @@ pub(super) fn redeem_open_invite_and_issue_code(
     inner: &mut FakeAuthStoreInner,
     invite_id: &str,
     user: &UserRow,
-    grants: &[StoreGrantRow],
     credential: &AuthTokenRow,
     builtin_client_id: &str,
     auth_code: &AuthCodeRow,
@@ -132,9 +133,7 @@ pub(super) fn redeem_open_invite_and_issue_code(
     // partial mutation behind.
     inner.invites[index].uses += 1;
     inner.users.push(user.clone());
-    for grant in grants {
-        super::grants::insert_grant(inner, grant);
-    }
+    super::grants::insert_invite_grants(inner, invite_id, user);
     inner.tokens.push(credential.clone());
     inner.auth_codes.push(auth_code.clone());
     Ok(RedeemAndIssueCodeOutcome::Issued)

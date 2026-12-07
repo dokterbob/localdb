@@ -6,34 +6,49 @@ use super::sql::{
 };
 use crate::connection::{map_libsql_err, LibsqlDb};
 
-const INVITE_COLUMNS: &str = "id, token_hash, mode, store_grants, max_uses, uses, \
-    expires_at, revoked_at, created_by, created_at";
+/// The `invites` columns `row_to_invite` reads, in order. The fourth is the
+/// invite's store ids from `invite_store_grants`, aggregated into a JSON
+/// array.
+const INVITE_COLUMNS: &str = "id, token_hash, mode, \
+    (SELECT json_group_array(store_id) FROM invite_store_grants WHERE invite_id = invites.id), \
+    max_uses, uses, expires_at, revoked_at, created_by, created_at";
 
+/// Insert the invite and one `invite_store_grants` row per distinct store
+/// id, as one transaction: an unknown store id fails the foreign key and
+/// leaves no invite behind.
 pub(crate) async fn create_invite(db: &LibsqlDb, invite: &InviteRow) -> Result<(), Error> {
-    let conn = db.writer().await;
-    let store_grants_json =
-        serde_json::to_string(&invite.store_grants).map_err(|e| Error::Internal {
-            message: format!("failed to serialize invite.store_grants: {e}"),
-            correlation_id: "auth_invite_store_grants_serialize".to_string(),
-        })?;
-    conn.execute(
-        &format!("INSERT INTO invites ({INVITE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-        libsql::params![
-            invite.id.clone(),
-            invite.token_hash.clone(),
-            invite_mode_to_sql(invite.mode).to_string(),
-            store_grants_json,
-            invite.max_uses as i64,
-            invite.uses as i64,
-            invite.expires_at.clone(),
-            invite.revoked_at.clone(),
-            invite.created_by.clone(),
-            invite.created_at.clone(),
-        ],
-    )
-    .await
-    .map_err(map_libsql_err)?;
-    Ok(())
+    let tx = db.write_tx().await?;
+    let result = async {
+        tx.execute(
+            "INSERT INTO invites (id, token_hash, mode, max_uses, uses, expires_at, \
+             revoked_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            libsql::params![
+                invite.id.clone(),
+                invite.token_hash.clone(),
+                invite_mode_to_sql(invite.mode).to_string(),
+                invite.max_uses as i64,
+                invite.uses as i64,
+                invite.expires_at.clone(),
+                invite.revoked_at.clone(),
+                invite.created_by.clone(),
+                invite.created_at.clone(),
+            ],
+        )
+        .await
+        .map_err(map_libsql_err)?;
+        for store_id in &invite.store_ids {
+            tx.execute(
+                "INSERT INTO invite_store_grants (invite_id, store_id) VALUES (?, ?) \
+                 ON CONFLICT(invite_id, store_id) DO NOTHING",
+                libsql::params![invite.id.clone(), store_id.clone()],
+            )
+            .await
+            .map_err(map_libsql_err)?;
+        }
+        Ok(())
+    }
+    .await;
+    super::atomic::finish(tx, result).await
 }
 
 pub(crate) async fn find_invite_by_hash(

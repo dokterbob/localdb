@@ -218,10 +218,15 @@ pub enum RedeemAndIssueCodeOutcome {
     UnknownClient,
 }
 
-/// A store-name/user-id grant (D7). Normalized: one row per grant.
+/// A store-id/user-id grant (D7). Normalized: one row per (store, user)
+/// pair.
+///
+/// Keyed on the store's id, never its name: a store's id is minted once and
+/// never reused, so deleting a store takes its grants with it and a store
+/// later created under the same name is unreachable through them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreGrantRow {
-    pub store_name: String,
+    pub store_id: String,
     pub user_id: String,
     pub granted_by: String,
     pub created_at: String,
@@ -246,14 +251,44 @@ pub struct InviteRow {
     pub id: String,
     pub token_hash: String,
     pub mode: InviteMode,
-    /// Store names granted to the resulting user on redemption.
-    pub store_grants: Vec<String>,
+    /// Ids of the stores granted to the resulting user on redemption,
+    /// deduplicated and sorted. A store deleted after the invite was
+    /// created drops out of this list; an invite whose stores are all gone
+    /// still redeems, granting nothing.
+    pub store_ids: Vec<String>,
     pub max_uses: u32,
     pub uses: u32,
     pub expires_at: Option<String>,
     pub revoked_at: Option<String>,
     pub created_by: String,
     pub created_at: String,
+}
+
+/// A store as reported in an output that lists stores — a grant, an
+/// invite, a redemption, `/v1/auth/me`: its persisted id plus its current
+/// name for display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// Pair each of `ids` with its store's current name from `stores`, sorted
+/// by name (then id). An id with no matching store — deleted between the
+/// read that produced `ids` and the one that produced `stores` — is
+/// dropped rather than reported under a name it no longer has. Pure, so
+/// `AuthService` stays free of store I/O: callers fetch `stores` themselves.
+pub fn resolve_store_refs(ids: &[String], stores: &[crate::backend::StoreRow]) -> Vec<StoreRef> {
+    let mut refs: Vec<StoreRef> = stores
+        .iter()
+        .filter(|s| ids.contains(&s.id))
+        .map(|s| StoreRef {
+            id: s.id.clone(),
+            name: s.name.clone(),
+        })
+        .collect();
+    refs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    refs
 }
 
 /// State of a pending access request against a `closed`-mode invite.
@@ -468,23 +503,30 @@ pub trait AuthStore: Send + Sync + 'static {
     // Grants
     // ------------------------------------------------------------------
     async fn grant_store(&self, grant: &StoreGrantRow) -> Result<(), Error>;
-    async fn revoke_store_grant(&self, store_name: &str, user_id: &str) -> Result<bool, Error>;
+    async fn revoke_store_grant(&self, store_id: &str, user_id: &str) -> Result<bool, Error>;
     async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<StoreGrantRow>, Error>;
-    async fn list_grants_for_store(&self, store_name: &str) -> Result<Vec<StoreGrantRow>, Error>;
+    async fn list_grants_for_store(&self, store_id: &str) -> Result<Vec<StoreGrantRow>, Error>;
 
     // ------------------------------------------------------------------
     // Invites + access requests
     // ------------------------------------------------------------------
+    /// Persist `invite` together with one store entry per distinct id in
+    /// `invite.store_ids`, as one write. Reads return those ids
+    /// deduplicated and sorted.
     async fn create_invite(&self, invite: &InviteRow) -> Result<(), Error>;
     async fn find_invite_by_hash(&self, token_hash: &str) -> Result<Option<InviteRow>, Error>;
     async fn find_invite(&self, id: &str) -> Result<Option<InviteRow>, Error>;
     async fn list_invites(&self) -> Result<Vec<InviteRow>, Error>;
     async fn revoke_invite(&self, id: &str) -> Result<bool, Error>;
     /// Atomically reserve one use against `max_uses` (D9) and commit an
-    /// `open`-mode redemption's entire mint — creating `user`, applying its
-    /// `grants`, and inserting the freshly minted API-key `credential` — as
-    /// one transaction, modelled on `approve_access_request`. Returns
-    /// `false` if the invite is no longer eligible (exhausted, revoked, or
+    /// `open`-mode redemption's entire mint — creating `user`, granting it
+    /// every store the invite still names (`granted_by` the invite's
+    /// creator, `created_at` the user's own), and inserting the freshly
+    /// minted API-key `credential` — as one transaction. The grants are
+    /// copied from the invite's own store entries inside that transaction,
+    /// so a store deleted since the caller read the invite simply drops out
+    /// instead of failing the write. Modelled on `approve_access_request`.
+    /// Returns `false` if the invite is no longer eligible (exhausted, revoked, or
     /// expired as of this call); any other failure (most commonly `user`'s
     /// name colliding with `create_user`'s UNIQUE constraint) rolls the
     /// whole transaction back, so a redemption that doesn't commit never
@@ -493,7 +535,6 @@ pub trait AuthStore: Send + Sync + 'static {
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
     ) -> Result<bool, Error>;
     /// Like `redeem_open_invite`, but for the OAuth consent page's invite
@@ -516,7 +557,6 @@ pub trait AuthStore: Send + Sync + 'static {
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
         builtin_client_id: &str,
         auth_code: &AuthCodeRow,
@@ -530,13 +570,10 @@ pub trait AuthStore: Send + Sync + 'static {
         request: &AccessRequestRow,
     ) -> Result<bool, Error>;
 
-    /// Create the user, apply grants, and approve a still-pending request in one transaction.
-    async fn approve_access_request(
-        &self,
-        id: &str,
-        user: &UserRow,
-        grants: &[StoreGrantRow],
-    ) -> Result<bool, Error>;
+    /// Create the user, grant it every store the request's invite still
+    /// names (the same rows `redeem_open_invite` writes), and approve a
+    /// still-pending request, in one transaction.
+    async fn approve_access_request(&self, id: &str, user: &UserRow) -> Result<bool, Error>;
     async fn create_access_request(&self, req: &AccessRequestRow) -> Result<(), Error>;
     async fn find_access_request(&self, id: &str) -> Result<Option<AccessRequestRow>, Error>;
     async fn list_access_requests_for_invite(

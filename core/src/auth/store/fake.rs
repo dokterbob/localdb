@@ -129,6 +129,19 @@ impl FakeAuthStore {
         self.inner.write().await.evict_oauth_client_after_finds = Some((id.to_string(), finds));
     }
 
+    /// Simulate deleting the store with id `store_id`: remove what the real
+    /// schema's `ON DELETE CASCADE` foreign keys to `stores(id)` remove —
+    /// every grant on it, and its entry in every invite. The fake keeps no
+    /// `stores` table of its own, so this is the only way a case can show
+    /// what a store deletion does to auth state.
+    pub async fn drop_store(&self, store_id: &str) {
+        let mut inner = self.inner.write().await;
+        inner.grants.retain(|g| g.store_id != store_id);
+        for invite in inner.invites.iter_mut() {
+            invite.store_ids.retain(|id| id != store_id);
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             inner: tokio::sync::RwLock::new(FakeAuthStoreInner::default()),
@@ -222,14 +235,9 @@ impl AuthStore for FakeAuthStore {
         tokens::rotate_tokens(&mut inner, old_id, access, refresh)
     }
 
-    async fn approve_access_request(
-        &self,
-        id: &str,
-        user: &UserRow,
-        grants: &[StoreGrantRow],
-    ) -> Result<bool, Error> {
+    async fn approve_access_request(&self, id: &str, user: &UserRow) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        access_requests::approve_access_request(&mut inner, id, user, grants)
+        access_requests::approve_access_request(&mut inner, id, user)
     }
 
     async fn create_user(&self, user: &UserRow) -> Result<(), Error> {
@@ -374,9 +382,9 @@ impl AuthStore for FakeAuthStore {
         grants::grant_store(&mut inner, grant)
     }
 
-    async fn revoke_store_grant(&self, store_name: &str, user_id: &str) -> Result<bool, Error> {
+    async fn revoke_store_grant(&self, store_id: &str, user_id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        grants::revoke_store_grant(&mut inner, store_name, user_id)
+        grants::revoke_store_grant(&mut inner, store_id, user_id)
     }
 
     async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
@@ -384,9 +392,9 @@ impl AuthStore for FakeAuthStore {
         grants::list_grants_for_user(&inner, user_id)
     }
 
-    async fn list_grants_for_store(&self, store_name: &str) -> Result<Vec<StoreGrantRow>, Error> {
+    async fn list_grants_for_store(&self, store_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
         let inner = self.inner.read().await;
-        grants::list_grants_for_store(&inner, store_name)
+        grants::list_grants_for_store(&inner, store_id)
     }
 
     async fn create_invite(&self, invite: &InviteRow) -> Result<(), Error> {
@@ -418,18 +426,16 @@ impl AuthStore for FakeAuthStore {
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
     ) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        invites::redeem_open_invite(&mut inner, invite_id, user, grants, credential)
+        invites::redeem_open_invite(&mut inner, invite_id, user, credential)
     }
 
     async fn redeem_open_invite_and_issue_code(
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
         builtin_client_id: &str,
         auth_code: &AuthCodeRow,
@@ -439,7 +445,6 @@ impl AuthStore for FakeAuthStore {
             &mut inner,
             invite_id,
             user,
-            grants,
             credential,
             builtin_client_id,
             auth_code,

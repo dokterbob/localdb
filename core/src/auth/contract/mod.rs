@@ -60,14 +60,41 @@ pub mod tokens_store;
 pub mod users;
 pub mod users_store;
 
-/// The store name every case that persists a real grant row uses.
-/// `FakeAuthStore` never checks it; `LibsqlAuthStore`'s
-/// `store_grants.store_name` has a `REFERENCES stores(name)` FK, so a
-/// caller instantiating this suite against it must pre-provision a
-/// `stores` row under this exact name before handing the store to
-/// [`auth_store_contract_tests!`] (see
+/// The store every case that persists a real grant row or invite store
+/// entry uses: its id (what grants and invites reference) and its name.
+/// `FakeAuthStore` never checks them; `LibsqlAuthStore`'s
+/// `store_grants.store_id` and `invite_store_grants.store_id` reference
+/// `stores(id)`, so a caller instantiating this suite against it must
+/// pre-provision a `stores` row with exactly this id before handing the
+/// store to [`auth_store_contract_tests!`] (see
 /// `store-libsql/src/auth/contract_tests.rs`).
+pub const SHARED_STORE_ID: &str = "store-docs";
 pub const SHARED_STORE_NAME: &str = "docs";
+
+/// The `stores` row [`SHARED_STORE_ID`] names, `shared`, as the service's
+/// grant and invite methods take it.
+pub fn shared_store() -> crate::StoreRow {
+    crate::StoreRow {
+        id: SHARED_STORE_ID.to_string(),
+        name: SHARED_STORE_NAME.to_string(),
+        visibility: crate::types::StoreVisibility::Shared,
+        backend: "libsql".to_string(),
+        indexing_policy: "{}".to_string(),
+        policy_version: "v1".to_string(),
+        created_at: "2026-06-10T12:00:00Z".to_string(),
+    }
+}
+
+/// A `private` store row that exists in no `stores` table: the service
+/// refuses it before any write, so nothing ever references its id.
+pub fn private_store(name: &str) -> crate::StoreRow {
+    crate::StoreRow {
+        id: format!("store-{name}"),
+        name: name.to_string(),
+        visibility: crate::types::StoreVisibility::Private,
+        ..shared_store()
+    }
+}
 
 /// Expand to one `#[tokio::test(flavor = "multi_thread", worker_threads =
 /// 4)]` per contract case — see this module's doc comment for `$factory`'s
@@ -884,26 +911,34 @@ macro_rules! auth_store_contract_tests {
         // Grant dedupe
         // -------------------------------------------------------------
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn grant_dedupe_redeem_open_invite_with_a_repeated_grant_leaves_one_row() {
+        async fn grant_dedupe_grant_store_twice_keeps_one_row_from_the_later_grantor() {
             let (store, _guard) = ($factory)().await;
-            $crate::auth::contract::grant_dedupe::redeem_open_invite_with_a_repeated_grant_leaves_one_row(
+            $crate::auth::contract::grant_dedupe::grant_store_twice_keeps_one_row_from_the_later_grantor(
                 store,
             )
             .await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn grant_dedupe_redeem_open_invite_and_issue_code_with_a_repeated_grant_leaves_one_row(
+        async fn grant_dedupe_redeem_open_invite_with_a_repeated_store_leaves_one_row() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::redeem_open_invite_with_a_repeated_store_leaves_one_row(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_redeem_open_invite_and_issue_code_with_a_repeated_store_leaves_one_row(
         ) {
             let (store, _guard) = ($factory)().await;
-            $crate::auth::contract::grant_dedupe::redeem_open_invite_and_issue_code_with_a_repeated_grant_leaves_one_row(
+            $crate::auth::contract::grant_dedupe::redeem_open_invite_and_issue_code_with_a_repeated_store_leaves_one_row(
                 store,
             )
             .await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn grant_dedupe_approve_access_request_with_a_repeated_grant_leaves_one_row() {
+        async fn grant_dedupe_approve_access_request_with_a_repeated_store_leaves_one_row() {
             let (store, _guard) = ($factory)().await;
-            $crate::auth::contract::grant_dedupe::approve_access_request_with_a_repeated_grant_leaves_one_row(
+            $crate::auth::contract::grant_dedupe::approve_access_request_with_a_repeated_store_leaves_one_row(
                 store,
             )
             .await;

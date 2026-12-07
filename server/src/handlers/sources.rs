@@ -26,7 +26,7 @@ pub async fn list_sources(
     let limit = parse_limit(pagination.limit)?;
 
     let store = state.store_row(&store_name).await?;
-    if !principal.can_read_store(&store.name, store.visibility.clone()) {
+    if !principal.can_read_store(&store.id, store.visibility.clone()) {
         return Err(ApiError(CoreError::Forbidden {
             message: format!(
                 "user '{}' cannot read sources of store '{store_name}'",

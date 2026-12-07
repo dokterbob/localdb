@@ -197,7 +197,11 @@ async fn admin_invite_create_list_revoke_happy_path() {
 
     let created = create_invite(app.clone(), &admin_secret, "open", &["docs"], 1).await;
     assert_eq!(created["mode"], "open");
-    assert_eq!(created["store_grants"], json!(["docs"]));
+    let docs_id = state.store_row("docs").await.unwrap().id;
+    assert_eq!(
+        created["store_grants"],
+        json!([{ "id": docs_id, "name": "docs" }])
+    );
     assert!(created["token"].as_str().unwrap().starts_with("ldb_"));
     assert!(created["consent_url"]
         .as_str()
@@ -219,6 +223,7 @@ async fn admin_invite_create_list_revoke_happy_path() {
     let arr = body.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["id"], invite_id);
+    assert_eq!(arr[0]["store_grants"], created["store_grants"]);
     assert!(
         arr[0].get("token").is_none(),
         "list must never carry the secret"
@@ -405,7 +410,11 @@ async fn public_redeem_open_invite_201_shape_and_grants_work() {
     let (status, body) = redeem_invite(app.clone(), &token, "newbie").await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["user"]["name"], "newbie");
-    assert_eq!(body["granted_stores"], json!(["docs"]));
+    let docs_id = state.store_row("docs").await.unwrap().id;
+    assert_eq!(
+        body["granted_stores"],
+        json!([{ "id": docs_id, "name": "docs" }])
+    );
     let api_key = body["api_key"].as_str().unwrap().to_string();
     assert!(api_key.starts_with("ldb_"));
 

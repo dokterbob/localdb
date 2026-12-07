@@ -1,10 +1,11 @@
 use super::*;
 
 impl<S: AuthStore> AuthService<S> {
-    /// Create an invite: `mode` (open/closed), `store_grants` (name +
-    /// visibility pairs — the caller resolves visibility via `StoreBackend`,
-    /// the same seam `grant_store` uses), `max_uses` (>= 1), and an optional
-    /// absolute RFC 3339 `expires_at`.
+    /// Create an invite: `mode` (open/closed), the `stores` it grants (rows
+    /// the caller resolved through `StoreBackend`, the same seam
+    /// `grant_store` uses), `max_uses` (>= 1), and an optional absolute
+    /// RFC 3339 `expires_at`. The invite records the stores' ids,
+    /// deduplicated.
     ///
     /// Grants against a `private` store are rejected here at CREATE time
     /// (`Forbidden`, reusing `grant_store`'s rule that private stores are
@@ -14,7 +15,7 @@ impl<S: AuthStore> AuthService<S> {
     pub async fn create_invite(
         &self,
         mode: InviteMode,
-        store_grants: &[(String, StoreVisibility)],
+        stores: &[StoreRow],
         max_uses: u32,
         expires_at: Option<String>,
         created_by: &str,
@@ -24,12 +25,13 @@ impl<S: AuthStore> AuthService<S> {
                 message: "max_uses must be at least 1".to_string(),
             });
         }
-        for (store_name, visibility) in store_grants {
-            if *visibility == StoreVisibility::Private {
+        for store in stores {
+            if store.visibility == StoreVisibility::Private {
                 return Err(Error::Forbidden {
                     message: format!(
-                        "store '{store_name}' is private; only shared stores can be granted \
-                         via invite"
+                        "store '{}' is private; only shared stores can be granted \
+                         via invite",
+                        store.name
                     ),
                 });
             }
@@ -46,12 +48,15 @@ impl<S: AuthStore> AuthService<S> {
                     })
             })
             .transpose()?;
+        let mut store_ids: Vec<String> = stores.iter().map(|s| s.id.clone()).collect();
+        store_ids.sort();
+        store_ids.dedup();
         let minted = mint_secret();
         let row = InviteRow {
             id: new_ulid(),
             token_hash: minted.hash,
             mode,
-            store_grants: store_grants.iter().map(|(name, _)| name.clone()).collect(),
+            store_ids,
             max_uses,
             uses: 0,
             expires_at,
@@ -66,21 +71,20 @@ impl<S: AuthStore> AuthService<S> {
         })
     }
 
-    /// Apply an invite's `store_grants` to a freshly created user, on behalf
-    /// of the invite's own creator (`invite.created_by`) — shared by the
-    /// `open`-mode immediate path (`redeem_invite`) and the `closed`-mode
-    /// approval path (`approve_request`).
-    fn invite_grants(invite: &InviteRow, user_id: &str) -> Vec<StoreGrantRow> {
-        invite
-            .store_grants
-            .iter()
-            .map(|name| StoreGrantRow {
-                store_name: name.clone(),
-                user_id: user_id.to_string(),
-                granted_by: invite.created_by.clone(),
-                created_at: now_rfc3339(),
-            })
-            .collect()
+    /// The ids of the stores `user_id` now holds grants for — what a
+    /// redemption reports back. Read after the redemption committed, so it
+    /// names exactly the stores the store layer granted, which excludes any
+    /// store deleted since the invite was created.
+    async fn granted_store_ids(&self, user_id: &str) -> Result<Vec<String>, Error> {
+        let mut ids: Vec<String> = self
+            .store
+            .list_grants_for_user(user_id)
+            .await?
+            .into_iter()
+            .map(|g| g.store_id)
+            .collect();
+        ids.sort();
+        Ok(ids)
     }
 
     /// Redeem an invite token (D9): resolves the presented secret to an
@@ -183,7 +187,6 @@ impl<S: AuthStore> AuthService<S> {
                     role: Role::Member,
                     created_at: now_rfc3339(),
                 };
-                let grants = Self::invite_grants(&invite, &user.id);
                 let credential =
                     Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None);
                 let minted = mint_secret();
@@ -205,7 +208,6 @@ impl<S: AuthStore> AuthService<S> {
                     .redeem_open_invite_and_issue_code(
                         &invite.id,
                         &user,
-                        &grants,
                         &credential.row,
                         client::LOCALDB_CLI_CLIENT_ID,
                         &auth_code,
@@ -213,8 +215,8 @@ impl<S: AuthStore> AuthService<S> {
                     .await?
                 {
                     RedeemAndIssueCodeOutcome::Issued => Ok(AuthorizeInviteOutcome::Issued {
+                        grants: self.granted_store_ids(&user.id).await?,
                         user,
-                        grants: invite.store_grants.clone(),
                         issued: Box::new(IssuedAuthCode {
                             row: auth_code,
                             secret: minted.secret,
@@ -278,12 +280,11 @@ impl<S: AuthStore> AuthService<S> {
             role: Role::Member,
             created_at: now_rfc3339(),
         };
-        let grants = Self::invite_grants(invite, &user.id);
         let credential = Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None);
 
         if !self
             .store
-            .redeem_open_invite(&invite.id, &user, &grants, &credential.row)
+            .redeem_open_invite(&invite.id, &user, &credential.row)
             .await?
         {
             return Err(Error::Unauthorized {
@@ -292,8 +293,8 @@ impl<S: AuthStore> AuthService<S> {
         }
 
         Ok(RedeemOutcome::Open {
+            grants: self.granted_store_ids(&user.id).await?,
             user,
-            grants: invite.store_grants.clone(),
             credential: Box::new(credential),
         })
     }
@@ -368,18 +369,6 @@ impl<S: AuthStore> AuthService<S> {
     /// A failed grant or a concurrent decision leaves no partial user behind.
     pub async fn approve_request(&self, request_id: &str) -> Result<UserRow, Error> {
         let request = self.find_pending_request(request_id).await?;
-        let invite = self
-            .store
-            .find_invite(&request.invite_id)
-            .await?
-            .ok_or(Error::Internal {
-                message: format!(
-                    "access request '{request_id}' references missing invite \
-                     '{}'",
-                    request.invite_id
-                ),
-                correlation_id: "approve_request_missing_invite".to_string(),
-            })?;
 
         // The stored name is re-validated, not trusted: a row written by an
         // older build, or by hand, must not become a user name the create
@@ -391,12 +380,7 @@ impl<S: AuthStore> AuthService<S> {
             role: Role::Member,
             created_at: now_rfc3339(),
         };
-        let grants = Self::invite_grants(&invite, &user.id);
-        if !self
-            .store
-            .approve_access_request(request_id, &user, &grants)
-            .await?
-        {
+        if !self.store.approve_access_request(request_id, &user).await? {
             return Err(Error::InvalidRequest {
                 message: format!("access request '{request_id}' is no longer pending"),
             });

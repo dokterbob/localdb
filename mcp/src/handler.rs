@@ -164,7 +164,7 @@ impl McpHandler {
             .filter(|s| {
                 let visibility = StoreVisibility::parse(&s.descriptor.visibility)
                     .unwrap_or(StoreVisibility::Private);
-                principal.can_read_store(&s.descriptor.name, visibility)
+                principal.can_read_store(&s.descriptor.id, visibility)
             })
             .cloned()
             .collect()

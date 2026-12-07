@@ -68,13 +68,8 @@ impl AuthStore for LibsqlAuthStore {
     ) -> Result<RotateOutcome, Error> {
         atomic::rotate_tokens(&self.conn, old_id, access, refresh).await
     }
-    async fn approve_access_request(
-        &self,
-        id: &str,
-        user: &UserRow,
-        grants: &[StoreGrantRow],
-    ) -> Result<bool, Error> {
-        atomic::approve_access_request(&self.conn, id, user, grants).await
+    async fn approve_access_request(&self, id: &str, user: &UserRow) -> Result<bool, Error> {
+        atomic::approve_access_request(&self.conn, id, user).await
     }
 
     async fn create_user(&self, user: &UserRow) -> Result<(), Error> {
@@ -197,16 +192,16 @@ impl AuthStore for LibsqlAuthStore {
         grants::grant_store(&self.conn, grant).await
     }
 
-    async fn revoke_store_grant(&self, store_name: &str, user_id: &str) -> Result<bool, Error> {
-        grants::revoke_store_grant(&self.conn, store_name, user_id).await
+    async fn revoke_store_grant(&self, store_id: &str, user_id: &str) -> Result<bool, Error> {
+        grants::revoke_store_grant(&self.conn, store_id, user_id).await
     }
 
     async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
         grants::list_grants_for_user(&self.conn, user_id).await
     }
 
-    async fn list_grants_for_store(&self, store_name: &str) -> Result<Vec<StoreGrantRow>, Error> {
-        grants::list_grants_for_store(&self.conn, store_name).await
+    async fn list_grants_for_store(&self, store_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
+        grants::list_grants_for_store(&self.conn, store_id).await
     }
 
     async fn create_invite(&self, invite: &InviteRow) -> Result<(), Error> {
@@ -234,17 +229,15 @@ impl AuthStore for LibsqlAuthStore {
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
     ) -> Result<bool, Error> {
-        atomic::redeem_open_invite(&self.conn, invite_id, user, grants, credential).await
+        atomic::redeem_open_invite(&self.conn, invite_id, user, credential).await
     }
 
     async fn redeem_open_invite_and_issue_code(
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
         builtin_client_id: &str,
         auth_code: &AuthCodeRow,
@@ -253,7 +246,6 @@ impl AuthStore for LibsqlAuthStore {
             &self.conn,
             invite_id,
             user,
-            grants,
             credential,
             builtin_client_id,
             auth_code,

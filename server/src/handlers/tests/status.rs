@@ -415,7 +415,6 @@ async fn get_status_scoped_by_healthy_ignores_malformed_policy_on_other_store() 
 #[tokio::test]
 async fn get_status_member_job_count_counts_jobs_on_granted_stores() {
     use localdb_core::auth::Role;
-    use localdb_core::types::StoreVisibility;
 
     let (_dir, state) = make_state_with_auth_mode(crate::auth::AuthMode::Enforced).await;
     state.add_store("granted", "shared").await.unwrap();
@@ -434,7 +433,11 @@ async fn get_status_member_job_count_counts_jobs_on_granted_stores() {
     let member_key = state.auth().issue_api_key(&member.id).await.unwrap().secret;
     state
         .auth()
-        .grant_store("granted", StoreVisibility::Shared, &member.id, &admin.id)
+        .grant_store(
+            &state.store_row("granted").await.unwrap(),
+            &member.id,
+            &admin.id,
+        )
         .await
         .unwrap();
 

@@ -227,13 +227,13 @@ pub(super) async fn readable_stores(
             .iter()
             .find(|s| &s.name == name)
             .ok_or_else(|| localdb_core::Error::StoreNotFound { id: name.clone() })?;
-        principal.require_read_store(&store.name, store.visibility.clone())?;
+        principal.require_read_store(&store.id, &store.name, store.visibility.clone())?;
     }
     Ok(stores
         .into_iter()
         .filter(|s| {
             (requested.is_empty() || requested.contains(&s.name))
-                && principal.can_read_store(&s.name, s.visibility.clone())
+                && principal.can_read_store(&s.id, s.visibility.clone())
         })
         .collect())
 }

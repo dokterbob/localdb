@@ -1,13 +1,13 @@
 //! Auth mutations whose invariants span multiple rows. Policy stays in core.
 use localdb_core::auth::{
     AccessRequestRow, AuthCodeRow, AuthTokenRow, CollectOutcome, RedeemAndIssueCodeOutcome,
-    RotateOutcome, StoreGrantRow, UserRow,
+    RotateOutcome, UserRow,
 };
 use localdb_core::Error;
 
 use super::{
     auth_codes::create_auth_code_on,
-    grants::grant_store_on,
+    grants::grant_invite_stores_on,
     invites::{create_access_request_on, mark_access_request_collected_on, reserve_invite_use_on},
     sql::row_to_user,
     tokens::insert_token_on,
@@ -218,24 +218,23 @@ pub(super) async fn approve_access_request(
     db: &LibsqlDb,
     id: &str,
     user: &UserRow,
-    grants: &[StoreGrantRow],
 ) -> Result<bool, Error> {
     let tx = db.write_tx().await?;
     let result = async {
         let mut rows = tx
             .query(
-                "SELECT 1 FROM access_requests WHERE id = ? AND state = 'pending'",
+                "SELECT invite_id FROM access_requests WHERE id = ? AND state = 'pending'",
                 [id],
             )
             .await
             .map_err(map_libsql_err)?;
-        if rows.next().await.map_err(map_libsql_err)?.is_none() {
+        let Some(row) = rows.next().await.map_err(map_libsql_err)? else {
             return Ok(false);
-        }
+        };
+        let invite_id: String = row.get(0).map_err(map_libsql_err)?;
+        drop(rows);
         create_user_on(&tx, user).await?;
-        for grant in grants {
-            grant_store_on(&tx, grant).await?;
-        }
+        grant_invite_stores_on(&tx, &invite_id, user).await?;
         tx.execute(
             "UPDATE access_requests SET state = 'approved', resulting_user_id = ?, \
              decided_at = ? WHERE id = ? AND state = 'pending'",
@@ -250,7 +249,7 @@ pub(super) async fn approve_access_request(
 }
 
 /// Commit an `open`-mode invite redemption's entire mint — reserve a use,
-/// create `user`, apply `grants`, and insert the freshly minted `credential`
+/// create `user`, grant it the invite's stores, and insert the freshly minted `credential`
 /// — as one transaction: any failure (most commonly `user.name` colliding
 /// with `create_user`'s UNIQUE constraint) rolls the reservation back too,
 /// so a redemption that doesn't commit never burns a use.
@@ -258,7 +257,6 @@ pub(super) async fn redeem_open_invite(
     db: &LibsqlDb,
     invite_id: &str,
     user: &UserRow,
-    grants: &[StoreGrantRow],
     credential: &AuthTokenRow,
 ) -> Result<bool, Error> {
     let tx = db.write_tx().await?;
@@ -268,9 +266,7 @@ pub(super) async fn redeem_open_invite(
             return Ok(false);
         }
         create_user_on(&tx, user).await?;
-        for grant in grants {
-            grant_store_on(&tx, grant).await?;
-        }
+        grant_invite_stores_on(&tx, invite_id, user).await?;
         if !insert_token_on(&tx, credential).await? {
             return Err(Error::Unauthorized {
                 message: "session revoked".to_string(),
@@ -295,7 +291,6 @@ pub(super) async fn redeem_open_invite_and_issue_code(
     db: &LibsqlDb,
     invite_id: &str,
     user: &UserRow,
-    grants: &[StoreGrantRow],
     credential: &AuthTokenRow,
     builtin_client_id: &str,
     auth_code: &AuthCodeRow,
@@ -319,9 +314,7 @@ pub(super) async fn redeem_open_invite_and_issue_code(
             }
         }
         create_user_on(&tx, user).await?;
-        for grant in grants {
-            grant_store_on(&tx, grant).await?;
-        }
+        grant_invite_stores_on(&tx, invite_id, user).await?;
         if !insert_token_on(&tx, credential).await? {
             return Err(Error::Unauthorized {
                 message: "session revoked".to_string(),

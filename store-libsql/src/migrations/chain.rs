@@ -294,11 +294,11 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
         )"
         .to_string(),
         "CREATE TABLE IF NOT EXISTS store_grants (
-            store_name TEXT NOT NULL REFERENCES stores(name) ON DELETE CASCADE,
+            store_id   TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
             user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             granted_by TEXT NOT NULL,
             created_at TEXT NOT NULL,
-            PRIMARY KEY (store_name, user_id)
+            PRIMARY KEY (store_id, user_id)
         )"
         .to_string(),
         "CREATE INDEX IF NOT EXISTS idx_store_grants_user ON store_grants(user_id)".to_string(),
@@ -306,13 +306,18 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
             id           TEXT PRIMARY KEY NOT NULL,
             token_hash   TEXT NOT NULL UNIQUE,
             mode         TEXT NOT NULL,
-            store_grants TEXT NOT NULL DEFAULT '[]',
             max_uses     INTEGER NOT NULL DEFAULT 1,
             uses         INTEGER NOT NULL DEFAULT 0,
             expires_at   TEXT,
             revoked_at   TEXT,
             created_by   TEXT NOT NULL,
             created_at   TEXT NOT NULL
+        )"
+        .to_string(),
+        "CREATE TABLE IF NOT EXISTS invite_store_grants (
+            invite_id TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            store_id  TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+            PRIMARY KEY (invite_id, store_id)
         )"
         .to_string(),
         "CREATE TABLE IF NOT EXISTS access_requests (
@@ -342,12 +347,14 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
 /// and pending first-admin setup alike — so a downgraded store holds no auth
 /// state that a re-upgrade could resurrect half-spent. `DROP TABLE` drops a
 /// table's own indexes, so no separate `DROP INDEX` statements are needed.
-/// Tables are dropped children before parents (`access_requests`,
-/// `auth_codes`, `store_grants` and `pending_bootstrap` reference `users`,
-/// `invites` or `oauth_clients`; `auth_tokens` references `users`), so the
-/// implicit row delete `DROP TABLE` performs never trips a foreign key.
+/// Tables are dropped children before parents (`invite_store_grants`,
+/// `access_requests`, `auth_codes`, `store_grants` and `pending_bootstrap`
+/// reference `users`, `invites` or `oauth_clients`; `auth_tokens`
+/// references `users`), so the implicit row delete `DROP TABLE` performs
+/// never trips a foreign key.
 fn create_auth_tables_down(_ctx: &MigrationContext) -> Vec<String> {
     vec![
+        "DROP TABLE invite_store_grants".to_string(),
         "DROP TABLE access_requests".to_string(),
         "DROP TABLE auth_codes".to_string(),
         "DROP TABLE store_grants".to_string(),
@@ -434,9 +441,9 @@ pub fn migrations() -> Vec<Migration> {
         Migration {
             version: BASELINE_VERSION + 5,
             name: "create_auth_tables",
-            summary: "adds the 9 auth tables (users, auth_tokens, oauth_clients, auth_codes, \
-                      auth_compromised_families, store_grants, invites, access_requests, \
-                      pending_bootstrap) and their indexes, plus the built-in localdb-cli \
+            summary: "adds the 10 auth tables (users, auth_tokens, oauth_clients, auth_codes, \
+                      auth_compromised_families, store_grants, invites, invite_store_grants, \
+                      access_requests, pending_bootstrap) and their indexes, plus the built-in localdb-cli \
                       OAuth2 client seed row; downgrading past it drops every auth table and \
                       all auth state with it",
             up: Up::Sql(create_auth_tables_up),

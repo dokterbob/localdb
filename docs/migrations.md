@@ -378,9 +378,13 @@ Main’s v5–v8 migrations retain their version numbers and SQL. Authentication
   `oauth_clients`, `auth_codes` (with the same `minted_by_family` ancestry and
   `idx_auth_codes_client`, so dynamic client registration's unused-client probes use an index rather
   than scanning every code ever issued), `auth_compromised_families` (every family a compromise
-  sweep has revoked), `store_grants`, `invites`, `access_requests` (with `collected_at`, the
-  closed-invite collected-exactly-once guard), and `pending_bootstrap` (an interrupted first-admin
-  setup kept for recovery).
+  sweep has revoked), `store_grants` (keyed on `(store_id, user_id)`, referencing `stores(id)`),
+  `invites`, `invite_store_grants` (one row per store an invite grants, keyed on
+  `(invite_id, store_id)`), `access_requests` (with `collected_at`, the closed-invite
+  collected-exactly-once guard), and `pending_bootstrap` (an interrupted first-admin setup kept for
+  recovery) — ten tables in all. Grants and invite stores reference `stores(id)` with
+  `ON DELETE CASCADE`, never the store's name, so deleting a store removes its grants and its
+  pending invite entries, and a store recreated under the same name starts with none.
 
 A populated v8 database upgrades without reindexing. Downgrading v9 to v8 drops every auth table, so
 all auth state — users, credentials, grants, invites, access requests, compromise markers and

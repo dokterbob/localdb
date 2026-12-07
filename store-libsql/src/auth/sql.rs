@@ -152,12 +152,12 @@ pub(super) fn row_to_auth_code(row: &libsql::Row) -> Result<AuthCodeRow, Error> 
 }
 
 pub(super) fn row_to_store_grant(row: &libsql::Row) -> Result<StoreGrantRow, Error> {
-    let store_name: String = row.get(0).map_err(map_libsql_err)?;
+    let store_id: String = row.get(0).map_err(map_libsql_err)?;
     let user_id: String = row.get(1).map_err(map_libsql_err)?;
     let granted_by: String = row.get(2).map_err(map_libsql_err)?;
     let created_at: String = row.get(3).map_err(map_libsql_err)?;
     Ok(StoreGrantRow {
-        store_name,
+        store_id,
         user_id,
         granted_by,
         created_at,
@@ -168,23 +168,25 @@ pub(super) fn row_to_invite(row: &libsql::Row) -> Result<InviteRow, Error> {
     let id: String = row.get(0).map_err(map_libsql_err)?;
     let token_hash: String = row.get(1).map_err(map_libsql_err)?;
     let mode_str: String = row.get(2).map_err(map_libsql_err)?;
-    let store_grants_json: String = row.get(3).map_err(map_libsql_err)?;
+    let store_ids_json: String = row.get(3).map_err(map_libsql_err)?;
     let max_uses: i64 = row.get(4).map_err(map_libsql_err)?;
     let uses: i64 = row.get(5).map_err(map_libsql_err)?;
     let expires_at: Option<String> = row.get(6).map_err(map_libsql_err)?;
     let revoked_at: Option<String> = row.get(7).map_err(map_libsql_err)?;
     let created_by: String = row.get(8).map_err(map_libsql_err)?;
     let created_at: String = row.get(9).map_err(map_libsql_err)?;
-    let store_grants: Vec<String> =
-        serde_json::from_str(&store_grants_json).map_err(|e| Error::Internal {
-            message: format!("invalid invites.store_grants JSON: {e}"),
-            correlation_id: "auth_invite_store_grants_parse".to_string(),
+    let mut store_ids: Vec<String> =
+        serde_json::from_str(&store_ids_json).map_err(|e| Error::Internal {
+            message: format!("invalid invite store id list: {e}"),
+            correlation_id: "auth_invite_store_ids_parse".to_string(),
         })?;
+    // `json_group_array` makes no ordering promise; reads are sorted.
+    store_ids.sort();
     Ok(InviteRow {
         id,
         token_hash,
         mode: invite_mode_from_sql(&mode_str)?,
-        store_grants,
+        store_ids,
         max_uses: max_uses as u32,
         uses: uses as u32,
         expires_at,

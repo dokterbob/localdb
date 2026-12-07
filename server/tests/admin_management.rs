@@ -739,7 +739,8 @@ async fn grant_create_list_delete_happy_path() {
     assert_eq!(resp.status(), StatusCode::CREATED);
     let body = json_body(resp.into_body()).await;
     assert_eq!(body["user_name"], "wendy");
-    assert_eq!(body["store_name"], "shared-store");
+    assert_eq!(body["store"]["name"], "shared-store");
+    let store_id = body["store"]["id"].as_str().unwrap().to_string();
 
     // List.
     let resp = request_with_bearer(
@@ -755,6 +756,10 @@ async fn grant_create_list_delete_happy_path() {
     let grants = body.as_array().unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0]["user_name"], "wendy");
+    assert_eq!(
+        grants[0]["store"],
+        json!({ "id": store_id, "name": "shared-store" })
+    );
 
     // Delete.
     let resp = request_with_bearer(

@@ -15,6 +15,7 @@ use crate::ids::new_ulid;
 use crate::ingestion::now_rfc3339;
 use crate::types::StoreVisibility;
 use crate::Error;
+use crate::StoreRow;
 
 use super::client;
 use super::principal::{Principal, Role, SessionOrigin, StoreAccess};
@@ -381,7 +382,7 @@ impl<S: AuthStore> AuthService<S> {
             Role::Member => {
                 let grants = self.store.list_grants_for_user(&user.id).await?;
                 Ok(StoreAccess::Granted(
-                    grants.into_iter().map(|g| g.store_name).collect(),
+                    grants.into_iter().map(|g| g.store_id).collect(),
                 ))
             }
         }
@@ -560,26 +561,27 @@ impl<S: AuthStore> AuthService<S> {
 
     /// Grant a member access to a `shared`-visibility store (D7).
     ///
-    /// Grants on `private` stores are rejected — `store_visibility` is
-    /// passed in by the caller (server/cli), which looks it up via
-    /// `StoreBackend`; `core` itself does not do I/O to fetch it.
+    /// The caller (server/cli) resolves the store to its row through
+    /// `StoreBackend` — `core` itself does no I/O to fetch it. The grant is
+    /// keyed on `store.id`; `store.name` only appears in the refusal.
+    /// Grants on `private` stores are rejected.
     pub async fn grant_store(
         &self,
-        store_name: &str,
-        store_visibility: StoreVisibility,
+        store: &StoreRow,
         user_id: &str,
         granted_by: &str,
     ) -> Result<(), Error> {
-        if store_visibility == StoreVisibility::Private {
+        if store.visibility == StoreVisibility::Private {
             return Err(Error::Forbidden {
                 message: format!(
-                    "store '{store_name}' is private; private stores are admin-only \
-                     and cannot be granted"
+                    "store '{}' is private; private stores are admin-only \
+                     and cannot be granted",
+                    store.name
                 ),
             });
         }
         let grant = StoreGrantRow {
-            store_name: store_name.to_string(),
+            store_id: store.id.clone(),
             user_id: user_id.to_string(),
             granted_by: granted_by.to_string(),
             created_at: now_rfc3339(),
@@ -589,8 +591,8 @@ impl<S: AuthStore> AuthService<S> {
 
     /// Revoke a previously granted store access. Returns `true` if a grant
     /// was removed, `false` if none existed.
-    pub async fn revoke_store(&self, store_name: &str, user_id: &str) -> Result<bool, Error> {
-        self.store.revoke_store_grant(store_name, user_id).await
+    pub async fn revoke_store(&self, store_id: &str, user_id: &str) -> Result<bool, Error> {
+        self.store.revoke_store_grant(store_id, user_id).await
     }
 
     /// `true` iff `user_id` names an admin and is the *only* remaining admin
@@ -667,10 +669,10 @@ impl<S: AuthStore> AuthService<S> {
     pub fn can_read_store(
         &self,
         principal: &Principal,
-        store_name: &str,
+        store_id: &str,
         visibility: StoreVisibility,
     ) -> bool {
-        principal.can_read_store(store_name, visibility)
+        principal.can_read_store(store_id, visibility)
     }
 }
 

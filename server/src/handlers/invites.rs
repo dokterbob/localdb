@@ -26,9 +26,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use localdb_core::auth::{
-    AuthStore as _, InviteMode, InviteRow, PollOutcome, Principal, RedeemOutcome, Role, UserRow,
+    AuthStore as _, InviteMode, InviteRow, PollOutcome, Principal, RedeemOutcome, Role, StoreRef,
+    UserRow,
 };
-use localdb_core::types::StoreVisibility;
 use localdb_core::Error as CoreError;
 
 use super::require_principal;
@@ -80,12 +80,14 @@ fn parse_invite_mode(s: &str) -> Result<InviteMode, ApiError> {
 }
 
 /// An invite as returned by admin-facing routes — never the plaintext token
-/// (shown exactly once, at creation, in `CreateInviteResponse`).
+/// (shown exactly once, at creation, in `CreateInviteResponse`). Its stores
+/// are `{id, name}` refs; a store deleted since the invite was created is no
+/// longer listed.
 #[derive(Debug, Serialize)]
 pub struct InviteView {
     pub id: String,
     pub mode: &'static str,
-    pub store_grants: Vec<String>,
+    pub store_grants: Vec<StoreRef>,
     pub max_uses: u32,
     pub uses: u32,
     pub expires_at: Option<String>,
@@ -94,12 +96,12 @@ pub struct InviteView {
     pub created_at: String,
 }
 
-impl From<InviteRow> for InviteView {
-    fn from(row: InviteRow) -> Self {
+impl InviteView {
+    fn new(row: InviteRow, stores: &[localdb_core::StoreRow]) -> Self {
         InviteView {
+            store_grants: localdb_core::auth::resolve_store_refs(&row.store_ids, stores),
             id: row.id,
             mode: invite_mode_to_str(row.mode),
-            store_grants: row.store_grants,
             max_uses: row.max_uses,
             uses: row.uses,
             expires_at: row.expires_at,
@@ -119,7 +121,13 @@ pub async fn list_invites(
         .require_admin()
         .map_err(ApiError)?;
     let invites = state.auth_store().list_invites().await?;
-    Ok(Json(invites.into_iter().map(InviteView::from).collect()))
+    let stores = state.backend().list_stores().await?;
+    Ok(Json(
+        invites
+            .into_iter()
+            .map(|row| InviteView::new(row, &stores))
+            .collect(),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,7 +157,7 @@ fn default_max_uses() -> u32 {
 pub struct CreateInviteResponse {
     pub id: String,
     pub mode: &'static str,
-    pub store_grants: Vec<String>,
+    pub store_grants: Vec<StoreRef>,
     pub max_uses: u32,
     pub expires_at: Option<String>,
     pub created_at: String,
@@ -157,9 +165,10 @@ pub struct CreateInviteResponse {
     pub consent_url: String,
 }
 
-/// `POST /v1/invites`: admin-only. Resolves each named store's visibility
+/// `POST /v1/invites`: admin-only. Resolves each named store to its row
 /// (404 `store_not_found` for an unknown name) and rejects any `private`
-/// one via `AuthService::create_invite`'s own D7 check.
+/// one via `AuthService::create_invite`'s own D7 check. The invite records
+/// the stores' ids.
 pub async fn create_invite(
     State(state): State<AppState>,
     principal: Option<Extension<Principal>>,
@@ -190,19 +199,16 @@ pub async fn create_invite(
         })
     })?;
 
-    let mut store_grants = Vec::with_capacity(req.stores.len());
+    let mut stores = Vec::with_capacity(req.stores.len());
     for name in &req.stores {
-        let store = state.get_store_by_name(name).await?;
-        let visibility =
-            StoreVisibility::parse(&store.visibility).unwrap_or(StoreVisibility::Private);
-        store_grants.push((name.clone(), visibility));
+        stores.push(state.store_row(name).await?);
     }
 
     let issued = state
         .auth()
         .create_invite(
             mode,
-            &store_grants,
+            &stores,
             req.max_uses,
             req.expires_at.clone(),
             &principal.user_id,
@@ -216,7 +222,7 @@ pub async fn create_invite(
         Json(CreateInviteResponse {
             id: issued.row.id,
             mode: invite_mode_to_str(issued.row.mode),
-            store_grants: issued.row.store_grants,
+            store_grants: localdb_core::auth::resolve_store_refs(&issued.row.store_ids, &stores),
             max_uses: issued.row.max_uses,
             expires_at: issued.row.expires_at,
             created_at: issued.row.created_at,
@@ -339,7 +345,7 @@ pub struct RedeemInviteRequest {
 }
 
 /// `POST /v1/invites/redeem` (public): `open` mode -> `201` with the new
-/// user, its granted stores, and a show-once API key; `closed` mode -> `202`
+/// user, its granted stores as `{id, name}` refs, and a show-once API key; `closed` mode -> `202`
 /// with the pending request's id and secret to poll with.
 ///
 /// The body carries the invite token, so it is extracted with
@@ -356,6 +362,11 @@ pub async fn redeem_invite(
             message: "token and requested_name are both required".to_string(),
         }));
     }
+    // Read before redeeming: once the redemption commits, the show-once
+    // API key must reach the caller, so nothing after it may fail. Every
+    // store the invite can grant already exists by now; one deleted in the
+    // meantime is simply not granted, and `resolve_store_refs` drops it.
+    let stores = state.backend().list_stores().await?;
     match state
         .auth()
         .redeem_invite(&req.token, &req.requested_name)
@@ -369,7 +380,7 @@ pub async fn redeem_invite(
             StatusCode::CREATED,
             Json(serde_json::json!({
                 "user": InviteUserView::from(user),
-                "granted_stores": grants,
+                "granted_stores": localdb_core::auth::resolve_store_refs(&grants, &stores),
                 "api_key": credential.secret,
             })),
         )

@@ -35,7 +35,7 @@ pub async fn redeem_open_invite_direct_on_revoked_invite_is_refused<S: AuthStore
     let (user, credential) = redemption_args("invites-open-store-revoked");
 
     let ok = store
-        .redeem_open_invite(&invite.id, &user, &[], &credential)
+        .redeem_open_invite(&invite.id, &user, &credential)
         .await
         .unwrap();
     assert!(!ok);
@@ -55,7 +55,7 @@ pub async fn redeem_open_invite_direct_on_expired_invite_is_refused<S: AuthStore
     let (user, credential) = redemption_args("invites-open-store-expired");
 
     let ok = store
-        .redeem_open_invite(&invite.id, &user, &[], &credential)
+        .redeem_open_invite(&invite.id, &user, &credential)
         .await
         .unwrap();
     assert!(!ok);
@@ -70,7 +70,7 @@ pub async fn redeem_open_invite_direct_on_exhausted_invite_is_refused<S: AuthSto
     let (user, credential) = redemption_args("invites-open-store-exhausted");
 
     let ok = store
-        .redeem_open_invite(&invite.id, &user, &[], &credential)
+        .redeem_open_invite(&invite.id, &user, &credential)
         .await
         .unwrap();
     assert!(!ok);

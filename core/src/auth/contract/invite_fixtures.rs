@@ -3,7 +3,7 @@
 use crate::auth::{mint_secret, rfc3339_from_now, AuthTokenRow, InviteMode, InviteRow, TokenKind};
 use crate::ids::new_ulid;
 
-/// An invite row created by `admin-1` ten seconds ago, with no grants,
+/// An invite row created by `admin-1` ten seconds ago, with no stores,
 /// expiry or revocation; `mutate` adjusts whatever a case needs.
 pub(super) fn seed_invite(
     mode: InviteMode,
@@ -15,7 +15,7 @@ pub(super) fn seed_invite(
         id: new_ulid(),
         token_hash: mint_secret().hash,
         mode,
-        store_grants: Vec::new(),
+        store_ids: Vec::new(),
         max_uses,
         uses,
         expires_at: None,

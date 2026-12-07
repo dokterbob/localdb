@@ -54,7 +54,7 @@ async fn seed_approved_request<S: AuthStore>(
         created_at: rfc3339_from_now(0),
     };
     let approved = store
-        .approve_access_request(&request.id, &user, &[])
+        .approve_access_request(&request.id, &user)
         .await
         .unwrap();
     assert!(
@@ -319,7 +319,7 @@ pub async fn approve_access_request_direct_on_non_pending_request_is_false<S: Au
         created_at: rfc3339_from_now(0),
     };
     let ok = store
-        .approve_access_request(&request.id, &user, &[])
+        .approve_access_request(&request.id, &user)
         .await
         .unwrap();
     assert!(!ok);
@@ -777,7 +777,7 @@ pub async fn concurrent_approve_and_deny_yields_exactly_one_decision<S: AuthStor
 }
 
 /// Deterministic concurrency check that calls the STORE directly: one task
-/// approves (with its own prepared user + grants) while another denies the
+/// approves (with its own prepared user) while another denies the
 /// same pending request. `AuthService::approve_request`/`deny_request` both
 /// pre-check the request via `find_pending_request` before ever calling the
 /// store, so a loser can return from that read alone — driving
@@ -785,7 +785,7 @@ pub async fn concurrent_approve_and_deny_yields_exactly_one_decision<S: AuthStor
 /// both contenders to actually reach the store's own atomic guard.
 pub async fn approve_vs_deny_direct_concurrent_yields_one_decision<S: AuthStore>(store: Arc<S>) {
     let invite = seed_invite(InviteMode::Closed, 5, 0, |i| {
-        i.store_grants = vec![super::SHARED_STORE_NAME.to_string()];
+        i.store_ids = vec![super::SHARED_STORE_ID.to_string()];
     });
     store.create_invite(&invite).await.unwrap();
     let request = seed_request(
@@ -801,23 +801,15 @@ pub async fn approve_vs_deny_direct_concurrent_yields_one_decision<S: AuthStore>
         role: Role::Member,
         created_at: rfc3339_from_now(0),
     };
-    let grants = vec![StoreGrantRow {
-        store_name: super::SHARED_STORE_NAME.to_string(),
-        user_id: user.id.clone(),
-        granted_by: invite.created_by.clone(),
-        created_at: rfc3339_from_now(0),
-    }];
-
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let approve_store = store.clone();
     let approve_request_id = request.id.clone();
     let approve_user = user.clone();
-    let approve_grants = grants.clone();
     let approve_barrier = barrier.clone();
     let approve = tokio::spawn(async move {
         approve_barrier.wait().await;
         approve_store
-            .approve_access_request(&approve_request_id, &approve_user, &approve_grants)
+            .approve_access_request(&approve_request_id, &approve_user)
             .await
     });
     let deny_store = store.clone();
@@ -864,8 +856,13 @@ pub async fn approve_vs_deny_direct_concurrent_yields_one_decision<S: AuthStore>
         assert!(store.get_user(&user.id).await.unwrap().is_some());
         assert_eq!(
             store.list_grants_for_user(&user.id).await.unwrap(),
-            grants,
-            "the winning approve's grants must have been applied exactly as prepared"
+            vec![StoreGrantRow {
+                store_id: super::SHARED_STORE_ID.to_string(),
+                user_id: user.id.clone(),
+                granted_by: invite.created_by.clone(),
+                created_at: user.created_at.clone(),
+            }],
+            "the winning approve must grant the invite's stores, from its creator"
         );
     } else {
         assert_eq!(reloaded.state, AccessRequestState::Denied);

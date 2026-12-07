@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use crate::auth::{generate_pkce_pair, AuthService, AuthStore, Role};
-use crate::types::StoreVisibility;
 use crate::Error;
 
 pub async fn create_user<S: AuthStore>(store: Arc<S>) {
@@ -39,8 +38,7 @@ pub async fn delete_cascades_tokens_grants_and_auth_codes<S: AuthStore>(store: A
 
     svc.issue_api_key(&doomed.id).await.unwrap();
     svc.grant_store(
-        crate::auth::contract::SHARED_STORE_NAME,
-        StoreVisibility::Shared,
+        &crate::auth::contract::shared_store(),
         &doomed.id,
         &admin.id,
     )
