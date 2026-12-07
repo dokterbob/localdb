@@ -3,6 +3,8 @@
 
 use assert_cmd::Command;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tempfile::TempDir;
 
 fn cmd_with_dir(dir: &TempDir) -> Command {
@@ -31,29 +33,36 @@ fn json_stdout(command: &mut Command) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-#[test]
-fn store_grant_and_revoke_json_report_the_same_store_object_direct_db() {
-    let dir = TempDir::new().unwrap();
-    write_default_config(&dir);
-    cmd_with_dir(&dir)
-        .args(["store", "add", "shared-notes"])
-        .assert()
-        .success();
+/// Run one SQL statement against the CLI's database directly — for state
+/// no command creates (a shared store, a legacy user row).
+fn execute_sql(dir: &TempDir, sql: &str, params: Vec<String>) {
     let db_path = dir.path().join("data").join("localdb.db");
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let db = libsql::Builder::new_local(db_path.to_str().unwrap())
             .build()
             .await
             .unwrap();
-        db.connect()
-            .unwrap()
-            .execute(
-                "UPDATE stores SET visibility = 'shared' WHERE name = 'shared-notes'",
-                (),
-            )
-            .await
-            .unwrap();
+        db.connect().unwrap().execute(sql, params).await.unwrap();
     });
+}
+
+fn add_shared_store(dir: &TempDir, name: &str) {
+    cmd_with_dir(dir)
+        .args(["store", "add", name])
+        .assert()
+        .success();
+    execute_sql(
+        dir,
+        "UPDATE stores SET visibility = 'shared' WHERE name = ?1",
+        vec![name.to_string()],
+    );
+}
+
+#[test]
+fn store_grant_and_revoke_json_report_the_same_store_object_direct_db() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    add_shared_store(&dir, "shared-notes");
     cmd_with_dir(&dir)
         .args(["user", "add", "frank"])
         .assert()
@@ -77,11 +86,17 @@ fn store_grant_and_revoke_json_report_the_same_store_object_direct_db() {
     assert_eq!(revoked["status"], "ok");
 }
 
-/// A daemon that answers one `DELETE /v1/stores/docs/grants/alice` with the
-/// revoked grant's identity, as the real route does.
-fn start_revoke_mock_daemon() -> u16 {
+/// The real route's answer to `DELETE /v1/stores/docs/grants/alice`.
+const REVOKED_BODY: &str =
+    r#"{"store":{"id":"store-docs-id","name":"docs"},"user_id":"u1","user_name":"alice"}"#;
+
+/// A daemon that answers every `DELETE /v1/stores/docs/grants/alice` with
+/// `status` and `body`, counting the requests in the returned counter.
+fn start_revoke_mock_daemon(status: &'static str, body: &'static str) -> (u16, Arc<AtomicUsize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock daemon");
     let port = listener.local_addr().unwrap().port();
+    let deletes = Arc::new(AtomicUsize::new(0));
+    let counter = deletes.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
@@ -99,22 +114,19 @@ fn start_revoke_mock_daemon() -> u16 {
                     content_length = rest.trim().parse().unwrap_or(0);
                 }
             }
-            let mut body = vec![0u8; content_length];
-            let _ = reader.read_exact(&mut body);
+            let mut request_body = vec![0u8; content_length];
+            let _ = reader.read_exact(&mut request_body);
 
-            let (status, json_body) = if request_line
-                .starts_with("DELETE /v1/stores/docs/grants/alice ")
-            {
-                (
-                    "200 OK",
-                    r#"{"store":{"id":"store-docs-id","name":"docs"},"user_id":"u1","user_name":"alice"}"#,
-                )
-            } else {
-                (
-                    "404 Not Found",
-                    r#"{"code":"internal","message":"unhandled mock route"}"#,
-                )
-            };
+            let (status, json_body) =
+                if request_line.starts_with("DELETE /v1/stores/docs/grants/alice ") {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    (status, body)
+                } else {
+                    (
+                        "404 Not Found",
+                        r#"{"code":"internal","message":"unhandled mock route"}"#,
+                    )
+                };
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json_body}",
                 json_body.len()
@@ -122,21 +134,25 @@ fn start_revoke_mock_daemon() -> u16 {
             let _ = stream.write_all(response.as_bytes());
         }
     });
-    port
+    (port, deletes)
+}
+
+fn revoke_via_daemon(dir: &TempDir, port: u16) -> Command {
+    let mut command = cmd_with_dir(dir);
+    command
+        .env("LOCALDB_DAEMON_URL", format!("http://127.0.0.1:{port}"))
+        .env("LOCALDB_API_KEY", "ldb_admin_key")
+        .args(["--json", "store", "revoke", "docs", "alice", "--yes"]);
+    command
 }
 
 #[test]
 fn store_revoke_json_reports_the_store_object_via_daemon() {
     let dir = TempDir::new().unwrap();
     write_default_config(&dir);
-    let port = start_revoke_mock_daemon();
+    let (port, _) = start_revoke_mock_daemon("200 OK", REVOKED_BODY);
 
-    let revoked = json_stdout(
-        cmd_with_dir(&dir)
-            .env("LOCALDB_DAEMON_URL", format!("http://127.0.0.1:{port}"))
-            .env("LOCALDB_API_KEY", "ldb_admin_key")
-            .args(["--json", "store", "revoke", "docs", "alice", "--yes"]),
-    );
+    let revoked = json_stdout(&mut revoke_via_daemon(&dir, port));
 
     assert_eq!(
         revoked["store"],
@@ -144,4 +160,38 @@ fn store_revoke_json_reports_the_store_object_via_daemon() {
     );
     assert_eq!(revoked["user"], "alice");
     assert_eq!(revoked["status"], "ok");
+}
+
+/// A daemon answer without the store identity — a `204` with no body, or a
+/// `200` whose body lacks `store` — cannot be reported as a `--json`
+/// success: the revoke exits 1 with an internal error naming what is
+/// missing, and is not retried.
+#[test]
+fn store_revoke_json_without_the_store_identity_is_an_internal_error() {
+    for (status, body) in [
+        ("204 No Content", ""),
+        ("200 OK", r#"{"user_id":"u1","user_name":"alice"}"#),
+        (
+            "200 OK",
+            r#"{"store":{"id":"store-docs-id"},"user_name":"alice"}"#,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        write_default_config(&dir);
+        let (port, deletes) = start_revoke_mock_daemon(status, body);
+
+        let output = revoke_via_daemon(&dir, port).output().unwrap();
+
+        assert_eq!(output.status.code(), Some(1), "{status} {body}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["error"], "internal");
+        assert!(error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("did not return the store identity")));
+        assert_eq!(
+            deletes.load(Ordering::SeqCst),
+            1,
+            "the DELETE is not retried"
+        );
+    }
 }

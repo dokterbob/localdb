@@ -647,7 +647,10 @@ object, once per store however many times the input named it, `name` being the s
 (`"store_grants"`), `POST /v1/invites/redeem` (`"granted_stores"`) and `GET /v1/auth/me`
 (`"store_access": {"granted": {"stores": [...]}}`), each list sorted by name. Deleting a store
 deletes its grants and silently removes it from every pending invite; a store later created under
-the same name has a new id that no existing grant or invite reaches.
+the same name has a new id that no existing grant or invite reaches. A daemon-routed
+`store revoke --json` whose `DELETE` answer lacks the store identity or user name (a `204`, a
+truncated body) has nothing to report: it exits 1 (`internal`) without retrying, though the daemon
+may already have revoked the grant.
 
 **Setup code:** only a daemon that enforces auth (`server.auth: required`, or `auto` on a
 non-loopback bind — §3) offers setup, and only when no admin exists or a `pending_bootstrap` record

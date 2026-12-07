@@ -413,8 +413,7 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
         match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
             Ok(v) => {
                 if ctx.json {
-                    let user_name = v["user_name"].as_str().unwrap_or(user);
-                    print_json(&revoked_json(v["store"].clone(), user_name));
+                    print_json(&daemon_revoked_json(&v).unwrap_or_else(|e| exit_err(&e, true)));
                 } else {
                     println!("Revoked '{user}' access to store '{store}' (via daemon)");
                 }
@@ -463,6 +462,28 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
 /// name}` object `store grant --json` reports, and the user's name.
 fn revoked_json(store: serde_json::Value, user_name: &str) -> serde_json::Value {
     json!({ "status": "ok", "store": store, "user": user_name })
+}
+
+/// [`revoked_json`] for the daemon's `DELETE .../grants/{user}` response.
+/// The revoke has happened by the time the response arrives, but `--json`
+/// cannot report it without the store identity and user name the response
+/// carries: a body without them (a daemon that answers `204`, a truncated
+/// read) is an internal error, never a `"store": null` success.
+fn daemon_revoked_json(body: &serde_json::Value) -> Result<serde_json::Value, Error> {
+    let store = &body["store"];
+    let identity = (
+        store["id"].as_str(),
+        store["name"].as_str(),
+        body["user_name"].as_str(),
+    );
+    let (Some(id), Some(name), Some(user_name)) = identity else {
+        return Err(Error::Internal {
+            message: "the daemon revoked the grant but did not return the store identity"
+                .to_string(),
+            correlation_id: "store_revoke_missing_identity".to_string(),
+        });
+    };
+    Ok(revoked_json(json!({ "id": id, "name": name }), user_name))
 }
 
 async fn resolve_user_direct_db(
