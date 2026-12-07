@@ -253,6 +253,27 @@ async fn admin_invite_create_list_revoke_happy_path() {
     assert!(resp.status().is_client_error());
 }
 
+/// A store named twice in one create request is granted once, and the
+/// create response reports it once — the same refs the listing shows.
+#[tokio::test]
+async fn invite_create_with_a_repeated_store_reports_it_once() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let admin_secret = seed_user_with_key(&state, "root-admin", Role::Admin).await;
+    create_store_as(app.clone(), "docs", "shared", Some(&admin_secret)).await;
+
+    let created = create_invite(app.clone(), &admin_secret, "open", &["docs", "docs"], 1).await;
+    let docs_id = state.store_row("docs").await.unwrap().id;
+    assert_eq!(
+        created["store_grants"],
+        json!([{ "id": docs_id, "name": "docs" }])
+    );
+
+    let resp =
+        request_with_bearer(app, Method::GET, "/v1/invites", None, Some(&admin_secret)).await;
+    let listed = json_body(resp.into_body()).await;
+    assert_eq!(listed[0]["store_grants"], created["store_grants"]);
+}
+
 // ---------------------------------------------------------------------------
 // consent_url base resolution: `server.public_url` when
 // configured, else the sanitized `Host` header, else 400 — matching

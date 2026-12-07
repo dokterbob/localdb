@@ -85,7 +85,8 @@ pub async fn redeem_open_invite_with_a_repeated_store_leaves_one_row<S: AuthStor
     assert!(store
         .redeem_open_invite(&invite.id, &user, &credential)
         .await
-        .unwrap());
+        .unwrap()
+        .is_some());
     assert_one_invite_grant(&*store, &invite, &user).await;
 }
 

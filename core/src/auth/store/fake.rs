@@ -41,6 +41,9 @@ struct FakeAuthStoreInner {
     /// looking up the row — simulates a transient store failure behind
     /// `AuthService::is_known_client`/`validate_client_redirect_uri`.
     poison_next_find_oauth_client: bool,
+    /// Test-only hook (see `FakeAuthStore::poison_next_list_grants_for_user`):
+    /// when `true`, the *next* `list_grants_for_user` call fails.
+    poison_next_list_grants_for_user: bool,
     /// Test-only hook (see `FakeAuthStore::evict_oauth_client_after_finds`):
     /// a client id and how many more `find_oauth_client` lookups of it still
     /// see its row before it is removed.
@@ -116,6 +119,13 @@ impl FakeAuthStore {
     /// error rather than "not found".
     pub async fn poison_next_find_oauth_client(&self) {
         self.inner.write().await.poison_next_find_oauth_client = true;
+    }
+
+    /// Deterministically simulate a transient store failure on a grant
+    /// read: the *next* `list_grants_for_user` call returns
+    /// `Error::Internal` instead of the user's grants.
+    pub async fn poison_next_list_grants_for_user(&self) {
+        self.inner.write().await.poison_next_list_grants_for_user = true;
     }
 
     /// Deterministically simulate a concurrent registration evicting client
@@ -388,7 +398,13 @@ impl AuthStore for FakeAuthStore {
     }
 
     async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
-        let inner = self.inner.read().await;
+        let mut inner = self.inner.write().await;
+        if std::mem::take(&mut inner.poison_next_list_grants_for_user) {
+            return Err(Error::Internal {
+                message: "poisoned list_grants_for_user: simulated store failure".to_string(),
+                correlation_id: "fake_auth_store_poison_list_grants_for_user".to_string(),
+            });
+        }
         grants::list_grants_for_user(&inner, user_id)
     }
 
@@ -427,7 +443,7 @@ impl AuthStore for FakeAuthStore {
         invite_id: &str,
         user: &UserRow,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<Vec<String>>, Error> {
         let mut inner = self.inner.write().await;
         invites::redeem_open_invite(&mut inner, invite_id, user, credential)
     }

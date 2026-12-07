@@ -230,7 +230,7 @@ impl AuthStore for LibsqlAuthStore {
         invite_id: &str,
         user: &UserRow,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<Vec<String>>, Error> {
         atomic::redeem_open_invite(&self.conn, invite_id, user, credential).await
     }
 

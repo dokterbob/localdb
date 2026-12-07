@@ -16,7 +16,11 @@ async fn redeem_open_invite_revoked_or_expired_leaves_no_partial_state() {
     let mut revoked = invite("i1", "h1", InviteMode::Open);
     revoked.revoked_at = Some("2026-06-10T12:00:00Z".to_string());
     store.create_invite(&revoked).await.unwrap();
-    assert!(!store.redeem_open_invite("i1", &u, &cred).await.unwrap());
+    assert!(store
+        .redeem_open_invite("i1", &u, &cred)
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(store.find_invite("i1").await.unwrap().unwrap().uses, 0);
     assert!(store.get_user("u1").await.unwrap().is_none());
     assert!(store.find_token("t1").await.unwrap().is_none());
@@ -24,7 +28,11 @@ async fn redeem_open_invite_revoked_or_expired_leaves_no_partial_state() {
     let mut expired = invite("i2", "h2", InviteMode::Open);
     expired.expires_at = Some("2000-01-01T00:00:00Z".to_string());
     store.create_invite(&expired).await.unwrap();
-    assert!(!store.redeem_open_invite("i2", &u, &cred).await.unwrap());
+    assert!(store
+        .redeem_open_invite("i2", &u, &cred)
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(store.find_invite("i2").await.unwrap().unwrap().uses, 0);
     assert!(store.get_user("u1").await.unwrap().is_none());
     assert!(store.find_token("t1").await.unwrap().is_none());

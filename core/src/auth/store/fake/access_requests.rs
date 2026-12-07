@@ -134,15 +134,9 @@ pub(super) fn collect_access_request(
             correlation_id: "fake_collect_access_request".into(),
         });
     }
-    // Mirrors the real store's conditional insert: see
+    // Mirrors the real store's guarded token insert: see
     // `redeem_open_invite`'s identical check.
-    if let Some(parent) = &credential.minted_by_family {
-        if inner.compromised_families.contains(parent) {
-            return Err(Error::Unauthorized {
-                message: "session revoked".to_string(),
-            });
-        }
-    }
+    super::tokens::check_token_insert(inner, credential)?;
     inner.access_requests[index].collected_at = Some(collected_at.to_string());
     inner.tokens.push(credential.clone());
     Ok(CollectOutcome::Collected)

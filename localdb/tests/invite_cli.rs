@@ -362,6 +362,59 @@ fn invite_create_list_revoke_direct_db() {
     assert!(v["invites"][0]["revoked_at"].is_string());
 }
 
+/// A store named twice on `invite create` is granted once, and the
+/// embedded JSON reports it once — the same refs `invite list` shows.
+#[test]
+fn invite_create_with_a_repeated_store_reports_it_once_direct_db() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    cmd_with_dir(&dir)
+        .args(["store", "add", "team"])
+        .assert()
+        .success();
+    let db_path = dir.path().join("data").join("localdb.db");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let db = libsql::Builder::new_local(db_path.to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        db.connect()
+            .unwrap()
+            .execute(
+                "UPDATE stores SET visibility = 'shared' WHERE name = 'team'",
+                (),
+            )
+            .await
+            .unwrap();
+    });
+
+    let output = cmd_with_dir(&dir)
+        .args([
+            "--json", "invite", "create", "--mode", "open", "--store", "team", "--store", "team",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "invite create (direct-db) should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let created: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let grants = created["store_grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 1, "a repeated store must be reported once");
+    assert_eq!(grants[0]["name"], "team");
+
+    let output = cmd_with_dir(&dir)
+        .args(["--json", "invite", "list"])
+        .output()
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        listed["invites"][0]["store_grants"],
+        created["store_grants"]
+    );
+}
+
 /// Insert a pending `access_requests` row directly into the unified sqlite
 /// database, referencing an existing invite — the CLI has no "redeem"
 /// subcommand of its own (redemption is HTTP-only: `POST

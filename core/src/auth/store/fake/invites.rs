@@ -51,9 +51,9 @@ pub(super) fn redeem_open_invite(
     invite_id: &str,
     user: &UserRow,
     credential: &AuthTokenRow,
-) -> Result<bool, Error> {
+) -> Result<Option<Vec<String>>, Error> {
     let Some(index) = invite_use_index_if_eligible(&inner.invites, invite_id) else {
-        return Ok(false);
+        return Ok(None);
     };
     if name_taken(&inner.users, &user.name) {
         return Err(Error::InvalidRequest {
@@ -67,25 +67,17 @@ pub(super) fn redeem_open_invite(
             correlation_id: "fake_redeem_open_invite".into(),
         });
     }
-    // Mirrors the real store's conditional insert: a redemption whose
-    // credential inherits a `minted_by_family` that is already
-    // compromised must not mint anything, even though the invite use is
-    // otherwise eligible to reserve.
-    if let Some(parent) = &credential.minted_by_family {
-        if inner.compromised_families.contains(parent) {
-            return Err(Error::Unauthorized {
-                message: "session revoked".to_string(),
-            });
-        }
-    }
-    // Every check above ran before touching any state, so a `false`/`Err`
+    // Mirrors the real store's guarded token insert, so a credential the
+    // real transaction would refuse mints nothing here either.
+    super::tokens::check_token_insert(inner, credential)?;
+    // Every check above ran before touching any state, so a `None`/`Err`
     // return here never leaves a partial mutation behind — the same
     // all-or-nothing contract a real transaction gives for free.
     inner.invites[index].uses += 1;
     inner.users.push(user.clone());
-    super::grants::insert_invite_grants(inner, invite_id, user);
+    let granted = super::grants::insert_invite_grants(inner, invite_id, user);
     inner.tokens.push(credential.clone());
-    Ok(true)
+    Ok(Some(granted))
 }
 
 pub(super) fn redeem_open_invite_and_issue_code(
@@ -121,13 +113,7 @@ pub(super) fn redeem_open_invite_and_issue_code(
             correlation_id: "fake_redeem_open_invite_and_issue_code".into(),
         });
     }
-    if let Some(parent) = &credential.minted_by_family {
-        if inner.compromised_families.contains(parent) {
-            return Err(Error::Unauthorized {
-                message: "session revoked".to_string(),
-            });
-        }
-    }
+    super::tokens::check_token_insert(inner, credential)?;
     // Every check above ran before touching any state, so a
     // `NotEligible`/`UnknownClient`/`Err` return here never leaves a
     // partial mutation behind.

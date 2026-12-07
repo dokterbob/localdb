@@ -7,7 +7,7 @@ use localdb_core::Error;
 
 use super::{
     auth_codes::create_auth_code_on,
-    grants::grant_invite_stores_on,
+    grants::{grant_invite_stores_on, granted_store_ids_on},
     invites::{create_access_request_on, mark_access_request_collected_on, reserve_invite_use_on},
     sql::row_to_user,
     tokens::insert_token_on,
@@ -252,18 +252,20 @@ pub(super) async fn approve_access_request(
 /// create `user`, grant it the invite's stores, and insert the freshly minted `credential`
 /// — as one transaction: any failure (most commonly `user.name` colliding
 /// with `create_user`'s UNIQUE constraint) rolls the reservation back too,
-/// so a redemption that doesn't commit never burns a use.
+/// so a redemption that doesn't commit never burns a use. The granted
+/// store ids are read inside the transaction, so nothing fallible is left
+/// for the caller between this commit and handing out the credential.
 pub(super) async fn redeem_open_invite(
     db: &LibsqlDb,
     invite_id: &str,
     user: &UserRow,
     credential: &AuthTokenRow,
-) -> Result<bool, Error> {
+) -> Result<Option<Vec<String>>, Error> {
     let tx = db.write_tx().await?;
     let result = async {
         let now = localdb_core::auth::rfc3339_from_now(0);
         if !reserve_invite_use_on(&tx, invite_id, &now).await? {
-            return Ok(false);
+            return Ok(None);
         }
         create_user_on(&tx, user).await?;
         grant_invite_stores_on(&tx, invite_id, user).await?;
@@ -272,7 +274,7 @@ pub(super) async fn redeem_open_invite(
                 message: "session revoked".to_string(),
             });
         }
-        Ok(true)
+        granted_store_ids_on(&tx, &user.id).await.map(Some)
     }
     .await;
     finish(tx, result).await

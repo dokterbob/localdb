@@ -78,7 +78,8 @@ async fn an_open_invite_whose_stores_are_all_gone_redeems_and_grants_nothing() {
     assert!(store
         .redeem_open_invite("i1", &user, &credential)
         .await
-        .unwrap());
+        .unwrap()
+        .is_some());
     assert!(store.get_user("u1").await.unwrap().is_some());
     assert!(store.list_grants_for_user("u1").await.unwrap().is_empty());
 }

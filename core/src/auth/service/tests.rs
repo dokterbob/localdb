@@ -98,6 +98,7 @@ mod auth_codes;
 mod bootstrap;
 mod clients;
 mod invites;
+mod invites_authorize;
 mod store_identity;
 mod tokens;
 mod user_names;

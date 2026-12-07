@@ -98,10 +98,22 @@ pub(super) fn insert_token(
             correlation_id: "fake_auth_store_poison_insert_token".to_string(),
         });
     }
-    check_client_exists(inner, token)?;
-    check_not_compromised(inner, token)?;
+    check_token_insert(inner, token)?;
     inner.tokens.push(token.clone());
     Ok(())
+}
+
+/// Every check the real store's token insert makes, shared by each fake
+/// path that persists a credential (`insert_token`, open-invite
+/// redemption, access-request collection) and run before that path
+/// mutates anything: the client foreign key, and the refusal of a token
+/// whose own family or `minted_by_family` is compromised.
+pub(super) fn check_token_insert(
+    inner: &FakeAuthStoreInner,
+    token: &AuthTokenRow,
+) -> Result<(), Error> {
+    check_client_exists(inner, token)?;
+    check_not_compromised(inner, token)
 }
 
 pub(super) fn find_token_by_hash(

@@ -225,7 +225,7 @@ pub enum RedeemAndIssueCodeOutcome {
     /// was inserted — all in the same transaction.
     Issued,
     /// The invite was not eligible (exhausted, revoked, or expired as of
-    /// this call) — mirrors `redeem_open_invite`'s `false`. Nothing
+    /// this call) — mirrors `redeem_open_invite`'s `None`. Nothing
     /// committed.
     NotEligible,
     /// `client_id` is not `builtin_client_id` and has no row in
@@ -290,10 +290,13 @@ pub struct StoreRef {
 }
 
 /// Pair each of `ids` with its store's current name from `stores`, sorted
-/// by name (then id). An id with no matching store — deleted between the
-/// read that produced `ids` and the one that produced `stores` — is
-/// dropped rather than reported under a name it no longer has. Pure, so
-/// `AuthService` stays free of store I/O: callers fetch `stores` themselves.
+/// by name (then id), one ref per distinct store id — `stores` may name
+/// the same row more than once (a caller resolving a request's repeated
+/// store names), and a persisted grant or invite entry never does. An id
+/// with no matching store — deleted between the read that produced `ids`
+/// and the one that produced `stores` — is dropped rather than reported
+/// under a name it no longer has. Pure, so `AuthService` stays free of
+/// store I/O: callers fetch `stores` themselves.
 pub fn resolve_store_refs(ids: &[String], stores: &[crate::backend::StoreRow]) -> Vec<StoreRef> {
     let mut refs: Vec<StoreRef> = stores
         .iter()
@@ -304,6 +307,7 @@ pub fn resolve_store_refs(ids: &[String], stores: &[crate::backend::StoreRow]) -
         })
         .collect();
     refs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    refs.dedup_by(|a, b| a.id == b.id);
     refs
 }
 
@@ -549,17 +553,21 @@ pub trait AuthStore: Send + Sync + 'static {
     /// copied from the invite's own store entries inside that transaction,
     /// so a store deleted since the caller read the invite simply drops out
     /// instead of failing the write. Modelled on `approve_access_request`.
-    /// Returns `false` if the invite is no longer eligible (exhausted, revoked, or
-    /// expired as of this call); any other failure (most commonly `user`'s
-    /// name colliding with `create_user`'s UNIQUE constraint) rolls the
-    /// whole transaction back, so a redemption that doesn't commit never
-    /// burns a use either way — there is nothing to release.
+    /// Returns the ids of the stores granted, sorted, as read inside that
+    /// transaction — so a caller holding the show-once credential needs no
+    /// further read after the commit, where a failure would lose the key
+    /// while the invite's use stays spent. `None` if the invite is no
+    /// longer eligible (exhausted, revoked, or expired as of this call); any
+    /// other failure (most commonly `user`'s name colliding with
+    /// `create_user`'s UNIQUE constraint) rolls the whole transaction back,
+    /// so a redemption that doesn't commit never burns a use either way —
+    /// there is nothing to release.
     async fn redeem_open_invite(
         &self,
         invite_id: &str,
         user: &UserRow,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error>;
+    ) -> Result<Option<Vec<String>>, Error>;
     /// Like `redeem_open_invite`, but for the OAuth consent page's invite
     /// branch (`server::auth::oauth::handle_invite_authorize`) only:
     /// additionally confirms `client_id` still names a row in
@@ -586,7 +594,8 @@ pub trait AuthStore: Send + Sync + 'static {
     ) -> Result<RedeemAndIssueCodeOutcome, Error>;
     /// The `closed`-mode counterpart to `redeem_open_invite`: atomically
     /// reserves a use and files `request` together. Returns `false` under
-    /// the same eligibility conditions.
+    /// the same eligibility conditions `redeem_open_invite` returns `None`
+    /// under.
     async fn redeem_closed_invite(
         &self,
         invite_id: &str,

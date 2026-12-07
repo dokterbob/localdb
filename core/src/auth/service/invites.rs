@@ -71,22 +71,6 @@ impl<S: AuthStore> AuthService<S> {
         })
     }
 
-    /// The ids of the stores `user_id` now holds grants for — what a
-    /// redemption reports back. Read after the redemption committed, so it
-    /// names exactly the stores the store layer granted, which excludes any
-    /// store deleted since the invite was created.
-    async fn granted_store_ids(&self, user_id: &str) -> Result<Vec<String>, Error> {
-        let mut ids: Vec<String> = self
-            .store
-            .list_grants_for_user(user_id)
-            .await?
-            .into_iter()
-            .map(|g| g.store_id)
-            .collect();
-        ids.sort();
-        Ok(ids)
-    }
-
     /// Redeem an invite token (D9): resolves the presented secret to an
     /// `InviteRow`, validates it, and either creates a user immediately
     /// (`open` mode) or files a pending `AccessRequestRow` (`closed` mode).
@@ -216,7 +200,6 @@ impl<S: AuthStore> AuthService<S> {
                     .await?
                 {
                     RedeemAndIssueCodeOutcome::Issued => Ok(AuthorizeInviteOutcome::Issued {
-                        grants: self.granted_store_ids(&user.id).await?,
                         user,
                         issued: Box::new(IssuedAuthCode {
                             row: auth_code,
@@ -269,7 +252,10 @@ impl<S: AuthStore> AuthService<S> {
     /// API-key credential, all as one transaction
     /// (`AuthStore::redeem_open_invite`) — a failure anywhere in that mint
     /// (most commonly a duplicate `requested_name`) rolls everything back,
-    /// so no partial user or burned use is ever left behind.
+    /// so no partial user or burned use is ever left behind. The granted
+    /// store ids come back from that same transaction: nothing fallible
+    /// runs between its commit and handing back the show-once credential,
+    /// so a committed redemption always reaches the caller.
     async fn mint_open_invite_redemption(
         &self,
         invite: &InviteRow,
@@ -284,18 +270,18 @@ impl<S: AuthStore> AuthService<S> {
         let credential =
             Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None, None);
 
-        if !self
+        let Some(grants) = self
             .store
             .redeem_open_invite(&invite.id, &user, &credential.row)
             .await?
-        {
+        else {
             return Err(Error::Unauthorized {
                 message: "invite has no remaining uses".to_string(),
             });
-        }
+        };
 
         Ok(RedeemOutcome::Open {
-            grants: self.granted_store_ids(&user.id).await?,
+            grants,
             user,
             credential: Box::new(credential),
         })

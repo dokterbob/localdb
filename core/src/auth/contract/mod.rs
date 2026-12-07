@@ -946,6 +946,9 @@ macro_rules! auth_store_contract_tests {
             )
             .await;
         }
+        $crate::auth_store_contract_cases!($factory, invites_open_store:
+            redeem_open_invite_direct_refuses_an_uninsertable_credential,
+        );
         $crate::auth_store_contract_cases!($factory, client_binding:
             binding_survives_two_rotations,
             mismatched_client_refused_without_rotation_or_sweep,

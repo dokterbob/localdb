@@ -114,3 +114,24 @@ pub(super) async fn grant_invite_stores_on(
     .map_err(map_libsql_err)?;
     Ok(())
 }
+
+/// The ids of every store `user_id` holds a grant on, sorted, read on
+/// `conn` — inside a redemption transaction, exactly the stores it just
+/// granted the user it created.
+pub(super) async fn granted_store_ids_on(
+    conn: &libsql::Connection,
+    user_id: &str,
+) -> Result<Vec<String>, Error> {
+    let mut rows = conn
+        .query(
+            "SELECT store_id FROM store_grants WHERE user_id = ? ORDER BY store_id",
+            [user_id],
+        )
+        .await
+        .map_err(map_libsql_err)?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await.map_err(map_libsql_err)? {
+        ids.push(row.get::<String>(0).map_err(map_libsql_err)?);
+    }
+    Ok(ids)
+}

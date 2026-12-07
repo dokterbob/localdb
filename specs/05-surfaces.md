@@ -635,11 +635,12 @@ stores — the `{name}` path segment of the grant routes, `POST /v1/invites`' `s
 `store grant|revoke` and `invite create --store` — and the surface resolves each name to its store
 once, at the edge (an unknown name is `store_not_found`, 404 / exit 3, including on
 `DELETE .../grants/{user}`). Every output that lists stores reports each as a `{"id", "name"}`
-object, `name` being the store's current name: `GET/POST /v1/stores/{name}/grants` (`"store"`),
-`GET/POST /v1/invites` (`"store_grants"`), `POST /v1/invites/redeem` (`"granted_stores"`) and
-`GET /v1/auth/me` (`"store_access": {"granted": {"stores": [...]}}`), each list sorted by name.
-Deleting a store deletes its grants and silently removes it from every pending invite; a store later
-created under the same name has a new id that no existing grant or invite reaches.
+object, once per store however many times the input named it, `name` being the store's current name:
+`GET/POST /v1/stores/{name}/grants` (`"store"`), `GET/POST /v1/invites` (`"store_grants"`),
+`POST /v1/invites/redeem` (`"granted_stores"`) and `GET /v1/auth/me`
+(`"store_access": {"granted": {"stores": [...]}}`), each list sorted by name. Deleting a store
+deletes its grants and silently removes it from every pending invite; a store later created under
+the same name has a new id that no existing grant or invite reaches.
 
 **Setup code:** only a daemon that enforces auth (`server.auth: required`, or `auto` on a
 non-loopback bind — §3) offers setup, and only when no admin exists or a `pending_bootstrap` record

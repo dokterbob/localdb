@@ -57,12 +57,11 @@ pub enum RedeemOutcome {
 /// `POST /v1/invites/redeem` and `/join`.
 #[derive(Clone)]
 pub enum AuthorizeInviteOutcome {
-    /// `open`-mode invite: the new user, the ids of the stores it was
-    /// granted (sorted), and the first authorization code issued to it,
-    /// minted together with the redemption as one transaction.
+    /// `open`-mode invite: the new user and the first authorization code
+    /// issued to it, minted together with the redemption as one
+    /// transaction.
     Issued {
         user: UserRow,
-        grants: Vec<String>,
         issued: Box<IssuedAuthCode>,
     },
     /// `closed`-mode invite: identical to `RedeemOutcome::Closed` — a
@@ -123,14 +122,9 @@ impl fmt::Debug for RedeemOutcome {
 impl fmt::Debug for AuthorizeInviteOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Issued {
-                user,
-                grants,
-                issued,
-            } => f
+            Self::Issued { user, issued } => f
                 .debug_struct("Issued")
                 .field("user", user)
-                .field("grants", grants)
                 .field("issued", issued)
                 .finish(),
             Self::Closed { request_id, .. } => f

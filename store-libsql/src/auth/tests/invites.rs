@@ -115,7 +115,8 @@ async fn redeem_open_invite_commits_reservation_user_grants_and_credential_toget
     assert!(store
         .redeem_open_invite("i1", &user, &credential)
         .await
-        .unwrap());
+        .unwrap()
+        .is_some());
 
     assert!(store.get_user("u1").await.unwrap().is_some());
     assert_eq!(
@@ -147,7 +148,8 @@ async fn redeem_open_invite_refuses_once_exhausted_and_never_overshoots() {
     assert!(store
         .redeem_open_invite("i1", &user, &credential)
         .await
-        .unwrap());
+        .unwrap()
+        .is_some());
 
     // A tight loop of extra attempts never overshoots max_uses.
     for n in 0..5 {
@@ -159,10 +161,11 @@ async fn redeem_open_invite_refuses_once_exhausted_and_never_overshoots() {
             TokenKind::ApiKey,
             &format!("extra-hash{n}"),
         );
-        assert!(!store
+        assert!(store
             .redeem_open_invite("i1", &other, &other_credential)
             .await
-            .unwrap());
+            .unwrap()
+            .is_none());
         assert!(store.get_user(&extra_id).await.unwrap().is_none());
     }
     let found_invite = store.find_invite("i1").await.unwrap().unwrap();
@@ -208,7 +211,8 @@ async fn redeem_open_invite_duplicate_name_rolls_back_the_whole_transaction() {
     assert!(store
         .redeem_open_invite("i1", &retry_user, &retry_credential)
         .await
-        .unwrap());
+        .unwrap()
+        .is_some());
 }
 
 #[tokio::test]
@@ -221,18 +225,20 @@ async fn redeem_open_invite_revoked_or_expired_is_refused() {
     store.revoke_invite("i1").await.unwrap();
     let user = make_user("u1", "alice", Role::Member);
     let credential = make_token("t1", "u1", TokenKind::ApiKey, "hash-cred");
-    assert!(!store
+    assert!(store
         .redeem_open_invite("i1", &user, &credential)
         .await
-        .unwrap());
+        .unwrap()
+        .is_none());
 
     let mut expired = make_invite("i2", "h2", InviteMode::Open);
     expired.expires_at = Some("2000-01-01T00:00:00Z".to_string());
     store.create_invite(&expired).await.unwrap();
-    assert!(!store
+    assert!(store
         .redeem_open_invite("i2", &user, &credential)
         .await
-        .unwrap());
+        .unwrap()
+        .is_none());
 }
 
 /// `reserve_invite_use_on`'s SQL boundary must match

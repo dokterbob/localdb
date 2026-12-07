@@ -20,3 +20,31 @@ async fn grant_store_is_idempotent_per_store_user_pair() {
     let grants = store.list_grants_for_user("u1").await.unwrap();
     assert_eq!(grants.len(), 1, "re-granting must not duplicate the row");
 }
+
+/// A store named more than once — a request repeating a store name — is
+/// reported once: refs are one per distinct store id, as persisted.
+#[test]
+fn resolve_store_refs_reports_each_store_once() {
+    let docs = crate::auth::contract::shared_store();
+    let mut notes = crate::auth::contract::shared_store();
+    notes.id = "store-notes".to_string();
+    notes.name = "notes".to_string();
+    let stores = [docs.clone(), notes.clone(), docs.clone()];
+    let ids = vec![docs.id.clone(), notes.id.clone()];
+
+    let refs = resolve_store_refs(&ids, &stores);
+
+    assert_eq!(
+        refs,
+        vec![
+            StoreRef {
+                id: docs.id,
+                name: docs.name,
+            },
+            StoreRef {
+                id: notes.id,
+                name: notes.name,
+            },
+        ]
+    );
+}

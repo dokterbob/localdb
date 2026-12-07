@@ -58,14 +58,16 @@ pub(super) fn list_grants_for_store(
 /// Grant `user` every store `invite_id` still names, on behalf of the
 /// invite's creator and dated at the user's own creation — the rows the
 /// real store copies out of `invite_store_grants` inside a redemption or
-/// approval transaction.
+/// approval transaction. Returns the ids of every store `user` now holds a
+/// grant on, sorted — what the real store reads back inside the same
+/// transaction.
 pub(super) fn insert_invite_grants(
     inner: &mut FakeAuthStoreInner,
     invite_id: &str,
     user: &UserRow,
-) {
+) -> Vec<String> {
     let Some(invite) = inner.invites.iter().find(|i| i.id == invite_id) else {
-        return;
+        return Vec::new();
     };
     let grants: Vec<StoreGrantRow> = invite
         .store_ids
@@ -80,4 +82,12 @@ pub(super) fn insert_invite_grants(
     for grant in &grants {
         insert_grant(inner, grant);
     }
+    let mut granted: Vec<String> = inner
+        .grants
+        .iter()
+        .filter(|g| g.user_id == user.id)
+        .map(|g| g.store_id.clone())
+        .collect();
+    granted.sort();
+    granted
 }
