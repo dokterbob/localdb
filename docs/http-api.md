@@ -1520,26 +1520,6 @@ A complete exact-text response (synthetic identifiers and scores; `dedup: "text"
             "provenance": {
               "fetched_at": "2026-09-17T00:00:00Z",
               "content_hash": "document-hash-1"
-            },
-            "metadata": {
-              "title": null,
-              "description": null,
-              "publisher": null,
-              "date": null,
-              "type": null,
-              "format": null,
-              "identifier": null,
-              "source": null,
-              "language": null,
-              "coverage": null,
-              "rights": null,
-              "page_count": null,
-              "word_count": null,
-              "creator": [],
-              "subject": [],
-              "contributor": [],
-              "relation": [],
-              "kind": "document"
             }
           }
         }

@@ -8687,6 +8687,7 @@ fn search_daemon_json_citations_round_trip_exactly() {
     });
     let mut alternate = citation.clone();
     alternate.as_object_mut().unwrap().remove("snippet");
+    alternate.as_object_mut().unwrap().remove("metadata");
     alternate["chunk_id"] = serde_json::json!("copy");
     alternate["resource_id"] = serde_json::json!("copy-doc");
     alternate["store"] = serde_json::json!({"id":"archive", "name":"archive"});
@@ -8694,6 +8695,7 @@ fn search_daemon_json_citations_round_trip_exactly() {
     let mut differing = alternate.clone();
     differing["chunk_id"] = serde_json::json!("variant");
     differing["snippet"] = serde_json::json!("A differing passage.");
+    differing["metadata"] = serde_json::json!({"kind": "document", "title": "Variant"});
     let mut referenced = alternate.clone();
     referenced["chunk_id"] = serde_json::json!("variant-copy");
     referenced["snippet_ref"] = serde_json::json!({"store_id":"archive", "chunk_id":"variant"});
@@ -8729,6 +8731,9 @@ fn search_daemon_json_citations_round_trip_exactly() {
     let duplicates = &v["citations"][0]["duplicates"];
     assert!(duplicates[0]["citation"].get("snippet").is_none());
     assert!(duplicates[0]["citation"].get("snippet_ref").is_none());
+    assert!(duplicates[0]["citation"].get("metadata").is_none());
+    assert_eq!(duplicates[1]["citation"]["metadata"]["title"], "Variant");
+    assert!(duplicates[2]["citation"].get("metadata").is_none());
     assert_eq!(
         duplicates[2]["citation"]["snippet_ref"]["chunk_id"],
         "variant"

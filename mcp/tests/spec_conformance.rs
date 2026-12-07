@@ -542,6 +542,7 @@ async fn search_compact_vector_group_preserves_document_retrieval_identifiers() 
         assert!(occurrence.get("duplicates").is_none());
         assert!(occurrence["snippet"].is_string());
         assert!(occurrence.get("snippet_ref").is_none());
+        assert!(occurrence.get("metadata").is_none());
         seen.insert(occurrence["chunk_id"].as_str().unwrap().to_string());
     }
     assert_eq!(seen, ids.into_iter().collect());

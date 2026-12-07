@@ -208,8 +208,9 @@ pub struct CitationOccurrence {
 
     /// Resource metadata (Dublin Core plus kind-specific fields), tagged by
     /// resource kind (`"kind":"document"|"conversation"|"transcription"`).
-    #[serde(default)]
-    pub metadata: Metadata,
+    /// Omitted when equal to the representative's metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Metadata>,
 }
 
 impl From<Citation> for CitationOccurrence {
@@ -228,13 +229,14 @@ impl From<Citation> for CitationOccurrence {
             snippet_ref: None,
             score: citation.score,
             provenance: citation.provenance,
-            metadata: citation.metadata,
+            metadata: Some(citation.metadata),
         }
     }
 }
 
 impl Citation {
-    /// Attach independently shaped occurrences, retaining each distinct text once.
+    /// Attach independently shaped occurrences, retaining each distinct text once
+    /// and omitting metadata equal to the representative's.
     /// References always identify an earlier alternate that directly owns its text.
     pub fn with_duplicates(
         mut self,
@@ -245,6 +247,9 @@ impl Citation {
             .into_iter()
             .map(|(citation, reasons)| {
                 let mut occurrence = CitationOccurrence::from(citation);
+                if occurrence.metadata.as_ref() == Some(&self.metadata) {
+                    occurrence.metadata = None;
+                }
                 let text = occurrence
                     .snippet
                     .take()

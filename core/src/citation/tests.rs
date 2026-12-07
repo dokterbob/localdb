@@ -284,6 +284,8 @@ fn compact_occurrences_preserve_fields_and_own_each_text_once() {
     for (mut duplicate, expected) in group.duplicates.into_iter().zip(alternates) {
         duplicate.citation.snippet = Some(expected.snippet.clone());
         duplicate.citation.snippet_ref = None;
+        assert_eq!(duplicate.citation.metadata, None);
+        duplicate.citation.metadata = Some(expected.metadata.clone());
         assert_eq!(duplicate.citation, CitationOccurrence::from(expected));
     }
     assert_eq!(group.score, representative.score);
@@ -357,6 +359,9 @@ fn documented_compact_groups_match_shaping_and_roundtrip() {
                 let mut value = serde_json::to_value(occurrence).unwrap();
                 value.as_object_mut().unwrap().remove("snippet_ref");
                 value["snippet"] = text.into();
+                if value.get("metadata").is_none() {
+                    value["metadata"] = serde_json::to_value(&group.metadata).unwrap();
+                }
                 (
                     serde_json::from_value::<Citation>(value).unwrap(),
                     duplicate.reasons.clone(),
@@ -390,4 +395,52 @@ fn normalized_text_duplicate_keeps_its_own_snippet() {
         json["duplicates"][0]["reasons"],
         serde_json::json!(["normalized_text"])
     );
+}
+
+#[test]
+fn duplicate_metadata_equal_to_representative_is_omitted_and_differing_is_kept() {
+    let representative = make_citation();
+    let mut same = make_citation();
+    same.chunk_id = "same-metadata".into();
+    let mut differing = make_citation();
+    differing.chunk_id = "differing-metadata".into();
+    differing.metadata = Metadata::default();
+    let group = representative.clone().with_duplicates([
+        (same, vec![DuplicateReason::ExactText]),
+        (differing.clone(), vec![DuplicateReason::ExactText]),
+    ]);
+    assert_eq!(group.duplicates[0].citation.metadata, None);
+    assert_eq!(
+        group.duplicates[1].citation.metadata,
+        Some(differing.metadata.clone())
+    );
+    let json = serde_json::to_value(&group).unwrap();
+    assert!(json["duplicates"][0]["citation"].get("metadata").is_none());
+    assert_eq!(
+        json["duplicates"][1]["citation"]["metadata"],
+        serde_json::to_value(&differing.metadata).unwrap()
+    );
+    assert_eq!(
+        json["metadata"],
+        serde_json::to_value(&representative.metadata).unwrap()
+    );
+}
+
+#[test]
+fn citation_with_compact_duplicates_roundtrips() {
+    let representative = make_citation();
+    let mut same = make_citation();
+    same.chunk_id = "same".into();
+    let mut differing = make_citation();
+    differing.chunk_id = "differing".into();
+    differing.snippet = "other text".into();
+    differing.metadata = Metadata::default();
+    let group = representative.with_duplicates([
+        (same, vec![DuplicateReason::ExactText]),
+        (differing, vec![DuplicateReason::ExactVector]),
+    ]);
+    let json = serde_json::to_string(&group).unwrap();
+    let parsed: Citation = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, group);
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
 }

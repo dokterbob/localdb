@@ -1155,13 +1155,16 @@ async fn scoped_proxy_preserves_compact_groups_and_excludes_matching_outside_cop
     );
     assert!(duplicates[2]["citation"].get("snippet").is_none());
     assert!(duplicates[2]["citation"].get("snippet_ref").is_none());
+    assert!(group["metadata"].is_object());
     for occurrence in
         std::iter::once(group).chain(duplicates.iter().map(|entry| &entry["citation"]))
     {
         assert_ne!(occurrence["store"]["id"], "denied");
         assert!(occurrence["location"]["span"].is_object());
-        assert!(occurrence["metadata"].is_object());
         assert!(occurrence["resource_id"].is_string());
+    }
+    for duplicate in duplicates {
+        assert!(duplicate["citation"].get("metadata").is_none());
     }
     let _ = client.cancel().await;
 }

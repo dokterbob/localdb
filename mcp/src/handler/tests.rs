@@ -472,4 +472,5 @@ async fn default_grouping_excludes_denied_copies_from_members_and_counts() {
         serde_json::json!(["exact_text", "exact_vector"])
     );
     assert!(duplicates[0]["citation"].get("snippet").is_none());
+    assert!(duplicates[0]["citation"].get("metadata").is_none());
 }
