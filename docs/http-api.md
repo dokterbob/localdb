@@ -254,12 +254,13 @@ manually-typed client ID:
 
 6. It refreshes the session with `POST /token` (`grant_type=refresh_token`), sending the refresh
    token **and the same `client_id`**. The session is bound to the client that obtained it: a
-   refresh without `client_id` is `400 invalid_request`, and one naming any other client is
-   `400 invalid_grant` — the refresh token stays valid for its own client either way. Presenting a
-   refresh token that a rotation already replaced is treated as theft and revokes the session,
-   whichever `client_id` sends it. Likewise an authorization code is single-use: presenting it again
-   while it is unexpired is `400 invalid_grant` and revokes the session the first exchange obtained
-   with it, since a replayed code has leaked.
+   refresh without `client_id` (or with it empty) is `400 invalid_request`, and one naming any other
+   client is `400 invalid_grant` — the refresh token stays valid for its own client either way.
+   Presenting a refresh token that a rotation already replaced is treated as theft and revokes the
+   session, whichever `client_id` sends it. Likewise an authorization code is single-use: presenting
+   it again while it is unexpired is `400 invalid_grant` and revokes the session the first exchange
+   obtained with it, since a replayed code has leaked — whatever `client_id` the replay names, even
+   an unregistered one.
 
 **Base URL resolution.** `<base>` in every URL above is `server.public_url` when configured (trimmed
 of a trailing slash), or otherwise derived from the request's own `Host` header. Set

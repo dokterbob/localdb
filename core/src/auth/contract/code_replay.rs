@@ -202,3 +202,37 @@ pub async fn wrong_client_replay_still_sweeps<S: AuthStore>(store: Arc<S>) {
 
     assert!(svc.authenticate(&access.secret).await.is_err());
 }
+
+/// `sweep_replayed_code` — the replay check a `/token` request naming an
+/// unregistered client still runs — reports a consumed code and revokes
+/// the session it was redeemed into, just as a replay through
+/// `redeem_auth_code` does.
+pub async fn replay_check_alone_sweeps_a_consumed_code<S: AuthStore>(store: Arc<S>) {
+    let svc = AuthService::new(store.clone());
+    let (_user, code, verifier) = issue_code(&svc, "replay-check-sweeps").await;
+    let redeemed = svc
+        .redeem_auth_code(&code.secret, LOCALDB_CLI_CLIENT_ID, REDIRECT_URI, &verifier)
+        .await
+        .unwrap();
+    let (access, _refresh) = svc.issue_session_for_code(&redeemed).await.unwrap();
+
+    assert!(svc.sweep_replayed_code(&code.secret).await.unwrap());
+    assert!(svc.authenticate(&access.secret).await.is_err());
+}
+
+/// `sweep_replayed_code` leaves an unconsumed code alone — it stays
+/// redeemable by its own client — and reports an unknown one as no replay.
+pub async fn replay_check_alone_spares_an_unconsumed_code<S: AuthStore>(store: Arc<S>) {
+    let svc = AuthService::new(store.clone());
+    let (_user, code, verifier) = issue_code(&svc, "replay-check-spares").await;
+
+    assert!(!svc.sweep_replayed_code(&code.secret).await.unwrap());
+    assert!(!svc
+        .sweep_replayed_code(&mint_secret().secret)
+        .await
+        .unwrap());
+    assert!(svc
+        .redeem_auth_code(&code.secret, LOCALDB_CLI_CLIENT_ID, REDIRECT_URI, &verifier)
+        .await
+        .is_ok());
+}

@@ -1,9 +1,9 @@
 //! Integration tests for how `POST /token` ties a session to the
-//! authorization that created it: the refresh grant's client binding
-//! (`client_id` required, and only the client that obtained the session may
-//! refresh it), and the revocation of a session whose authorization code is
-//! replayed. Driven through the full `build_router` router, auth layer
-//! included.
+//! authorization that created it: refresh rotation and reuse detection, the
+//! refresh grant's client binding (`client_id` required, and only the client
+//! that obtained the session may refresh it), and the revocation of a
+//! session whose authorization code is replayed. Driven through the full
+//! `build_router` router, auth layer included.
 
 mod common;
 
@@ -76,6 +76,15 @@ async fn authorize(app: Router, state: &server::AppState, name: &str) -> (String
 }
 
 async fn exchange(app: Router, code: &str, verifier: &str) -> axum::response::Response {
+    exchange_as(app, code, verifier, CLIENT_ID).await
+}
+
+async fn exchange_as(
+    app: Router,
+    code: &str,
+    verifier: &str,
+    client_id: &str,
+) -> axum::response::Response {
     post_form(
         app,
         "/token",
@@ -83,11 +92,20 @@ async fn exchange(app: Router, code: &str, verifier: &str) -> axum::response::Re
             ("grant_type", "authorization_code"),
             ("code", code),
             ("redirect_uri", REDIRECT_URI),
-            ("client_id", CLIENT_ID),
+            ("client_id", client_id),
             ("code_verifier", verifier),
         ],
     )
     .await
+}
+
+async fn error_of(resp: axum::response::Response) -> (StatusCode, String) {
+    let status = resp.status();
+    let body = json_body(resp.into_body()).await;
+    (
+        status,
+        body["error"].as_str().unwrap_or_default().to_string(),
+    )
 }
 
 /// Log in through the full code flow and return `(access, refresh)`.
@@ -120,13 +138,7 @@ async fn refresh(
     if let Some(client_id) = client_id {
         pairs.push(("client_id", client_id));
     }
-    let resp = post_form(app, "/token", &pairs).await;
-    let status = resp.status();
-    let body = json_body(resp.into_body()).await;
-    (
-        status,
-        body["error"].as_str().unwrap_or_default().to_string(),
-    )
+    error_of(post_form(app, "/token", &pairs).await).await
 }
 
 #[tokio::test]
@@ -190,4 +202,187 @@ async fn replayed_code_is_invalid_grant_and_revokes_the_session_it_minted() {
     let (status, error) = refresh(app, &refresh_token, Some(CLIENT_ID)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error, "invalid_grant");
+}
+
+#[tokio::test]
+async fn refresh_grant_rotates_and_reuse_revokes_family() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let user = state
+        .auth()
+        .create_user("frank", Role::Admin)
+        .await
+        .unwrap();
+    let issued = state
+        .auth()
+        .issue_refresh_token(&user.id, CLIENT_ID)
+        .await
+        .unwrap();
+
+    let resp = post_form(
+        app.clone(),
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", issued.secret.as_str()),
+            ("client_id", CLIENT_ID),
+        ],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp.into_body()).await;
+    let new_refresh = body["refresh_token"].as_str().unwrap().to_string();
+    assert!(
+        new_refresh != issued.secret,
+        "rotation must hand back a new refresh token"
+    );
+
+    // Reuse of the OLD (rotated-away) refresh secret is theft — must fail
+    // and burn the whole family, including the freshly rotated replacement.
+    let reuse = post_form(
+        app.clone(),
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", issued.secret.as_str()),
+            ("client_id", CLIENT_ID),
+        ],
+    )
+    .await;
+    assert_eq!(reuse.status(), StatusCode::BAD_REQUEST);
+
+    let new_attempt = post_form(
+        app,
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &new_refresh),
+            ("client_id", CLIENT_ID),
+        ],
+    )
+    .await;
+    assert_eq!(
+        new_attempt.status(),
+        StatusCode::BAD_REQUEST,
+        "reuse detection must revoke the whole family, including the newer replacement"
+    );
+}
+
+/// Reuse of a superseded refresh token is theft whichever client presents
+/// it: the reuse check runs before the client binding, so naming another
+/// client — registered or not — still revokes the session.
+#[tokio::test]
+async fn superseded_refresh_token_presented_by_another_client_still_revokes_the_session() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let (_access, superseded) = login(app.clone(), &state, "binding-superseded").await;
+    let resp = post_form(
+        app.clone(),
+        "/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", superseded.as_str()),
+            ("client_id", CLIENT_ID),
+        ],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp.into_body()).await;
+    let access = body["access_token"].as_str().unwrap().to_string();
+    let current = body["refresh_token"].as_str().unwrap().to_string();
+
+    let (status, error) = refresh(app.clone(), &superseded, Some("some-other-client")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error, "invalid_grant");
+
+    assert_eq!(
+        me_status(app.clone(), &access).await,
+        StatusCode::UNAUTHORIZED,
+        "reuse under another client must revoke the session"
+    );
+    let (status, _) = refresh(app, &current, Some(CLIENT_ID)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// An explicitly empty `client_id` is a missing one (RFC 6749 §3.2): the
+/// refresh grant answers `invalid_request` and spends nothing.
+#[tokio::test]
+async fn refresh_with_an_empty_client_id_is_invalid_request_and_spends_nothing() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let (_access, refresh_token) = login(app.clone(), &state, "binding-empty").await;
+
+    let (status, error) = refresh(app.clone(), &refresh_token, Some("")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error, "invalid_request");
+
+    let (status, _) = refresh(app, &refresh_token, Some(CLIENT_ID)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a refresh refused for an empty client_id must leave the token usable"
+    );
+}
+
+/// The authorization-code grant treats an empty parameter as a missing
+/// one too: `invalid_request`, and the code stays redeemable.
+#[tokio::test]
+async fn code_exchange_with_an_empty_parameter_is_invalid_request_and_spends_nothing() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let (code, verifier) = authorize(app.clone(), &state, "exchange-empty").await;
+
+    let (status, error) = error_of(exchange_as(app.clone(), &code, &verifier, "").await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error, "invalid_request");
+
+    let (status, error) = error_of(exchange(app.clone(), &code, "").await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error, "invalid_request");
+
+    assert_eq!(
+        exchange(app, &code, &verifier).await.status(),
+        StatusCode::OK
+    );
+}
+
+/// A replay naming an unregistered client is still a replay: `client_id`
+/// is public, so an unknown one must not route around the sweep. The
+/// consumed code answers `invalid_grant` and its session is revoked.
+#[tokio::test]
+async fn replayed_code_naming_an_unknown_client_is_invalid_grant_and_revokes_the_session() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let (code, verifier) = authorize(app.clone(), &state, "replay-unknown-client").await;
+    let first = exchange(app.clone(), &code, &verifier).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let body = json_body(first.into_body()).await;
+    let access = body["access_token"].as_str().unwrap().to_string();
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    let (status, error) =
+        error_of(exchange_as(app.clone(), &code, &verifier, "never-registered").await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error, "invalid_grant");
+
+    assert_eq!(
+        me_status(app.clone(), &access).await,
+        StatusCode::UNAUTHORIZED,
+        "a replay naming an unknown client must revoke the session minted from the code"
+    );
+    let (status, _) = refresh(app, &refresh_token, Some(CLIENT_ID)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// An unknown client presenting a code that was never redeemed is plain
+/// `invalid_client`, and the code stays redeemable by its own client.
+#[tokio::test]
+async fn unknown_client_with_an_unredeemed_code_is_invalid_client_and_spends_nothing() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let (code, verifier) = authorize(app.clone(), &state, "unknown-client-fresh").await;
+
+    let (status, error) =
+        error_of(exchange_as(app.clone(), &code, &verifier, "never-registered").await).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error, "invalid_client");
+
+    assert_eq!(
+        exchange(app, &code, &verifier).await.status(),
+        StatusCode::OK
+    );
 }

@@ -671,56 +671,63 @@ alike: `/token` answers every refused refresh grant — reuse included — with 
 `400 invalid_grant` and a fixed description (`500 server_error` only for an internal fault), so the
 response never says whether a sweep ran. **Client binding:** both tokens of a login session record
 the OAuth client whose authorization-code exchange created it (`client_id`), and every rotation
-carries it unchanged; API keys record none. The refresh grant must send `client_id` — without it,
-`/token` answers `400 invalid_request` and spends nothing — and only the client the session is bound
-to can refresh it: any other `client_id`, registered or not, or a refresh token bound to no client,
-is `400 invalid_grant` with no rotation and no sweep, because `client_id` is public and a mismatch
-proves nothing about theft. Reuse of a superseded refresh token is theft whichever `client_id`
-presents it, so that check runs first. Deleting a client deletes the tokens bound to it; pruning and
-eviction (below) never reach such a client, since a client with a session always has an
-authorization code. Presenting an already-rotated (and still unexpired) refresh token revokes the
-entire _compromise closure_ of its family: the family itself (every access token issued alongside
-it, the initial one and every rotated replacement), any API key minted while authenticated by that
-session or by a key already tainted by one (`minted_by_family`), and — transitively — any _other_
-session created by authorizing an `/authorize` request with a credential from that family
-(`/authorize` carries the presented credential's own session ancestry onto the authorization code it
-issues, and `/token` carries it onto the session it mints from that code), plus everything minted
-under any of those descendant sessions in turn. Every family swept this way is also durably marked
-compromised, so a token insert naming one as its `minted_by_family` — racing the sweep, or arriving
-later via an in-flight OAuth exchange — is refused rather than slipping in after the fact. Logout
-(`POST /revoke` on a refresh token) revokes only the session's own access and refresh tokens, never
-a key minted under it, and writes no compromise marker — a key minted from a tainted key after an
-ordinary logout still works. **Scope of the sweep:** it revokes credentials derived from the
-session, and only those. It does not undo administrative actions the session performed. Users it
-created, invites it issued (an open invite redeems to a fresh key with no session ancestry), grants
-it changed, and users it deleted are untouched. Deleting a user also deletes that user's token rows,
-and with them any ancestry links they carried, so credentials derived through a deleted user's
-session are no longer reachable from the sweep. Recovering from a compromised _admin_ session
-therefore also means reviewing users, keys and invites (`localdb user list`, `key list`,
-`invite list`). API keys share the same `auth_tokens` table (`kind = 'api_key'`), have no default
-expiry, and track `last_used_at`. OAuth2 authorization-code + PKCE (S256) is the flow behind
-`/authorize` and `/token`. Verifiers require 43–128 ASCII unreserved characters. A `code_challenge`
-must be the canonical unpadded base64url encoding of a 32-byte digest — 43 characters whose last one
-carries no stray low bits — since any other string can never equal the S256 of a verifier. A
-loopback redirect (`http://127.0.0.1:<port>`, `http://localhost:<port>`) must parse as a URL and
-name a TCP port in 1–65535. The authorization code's single-use consume re-checks its expiry in the
-same write, so a code that expires while waiting for the database writer is not redeemed. **Code
-replay revokes:** the consume also records the session family the code is redeemed into, allocated
-before any of that session's tokens exist. A code presented again while still unexpired has leaked —
-whoever redeemed it first may be the attacker — so `/token` revokes the compromise closure of that
-session (its access and refresh tokens, keys minted under it, and its descendants, exactly as
-refresh-token reuse does) and answers `400 invalid_grant`. This holds whatever `client_id`,
-`redirect_uri` or `code_verifier` the replay carries (the consumed check runs before any of them)
-and for a replay that loses the consume race to a concurrent exchange. The sweep marks the family
-compromised, and a token insert into a compromised family is refused like one naming it as
-`minted_by_family`, so a replay that lands before the first exchange inserts its tokens leaves no
-live session either. A consumed code presented after it expired is a stale credential:
-`invalid_grant`, no sweep. `POST /revoke` with an expired token (access, refresh or API key) answers
-`200` like any other invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh token
-cannot end the family's live session. A `/token` request body that cannot be read as form parameters
-(wrong content type, a parameter repeated) is `400` `{"error": "invalid_request"}` with a fixed
-description that never quotes the body. Refresh-token revocation and replacement tokens commit
-atomically. CLI refresh and cache mutations use one cross-process lock per credentials file.
+carries it unchanged; API keys record none. The refresh grant must send `client_id` — without it, or
+with it empty, `/token` answers `400 invalid_request` and spends nothing — and only the client the
+session is bound to can refresh it. A refresh grant is checked in this order: the token's kind, then
+its expiry, then reuse (a superseded refresh token is theft and sweeps the family, whichever
+`client_id` presents it), and only then the client binding: any other `client_id`, registered or
+not, or a refresh token bound to no client, is `400 invalid_grant` with no rotation and no sweep,
+because `client_id` is public and a mismatch proves nothing about theft — and checking it before
+reuse would let a thief skip the sweep just by naming a wrong client. Deleting a client deletes the
+tokens bound to it; pruning and eviction (below) never reach such a client, since a client with a
+session always has an authorization code. Presenting an already-rotated (and still unexpired)
+refresh token revokes the entire _compromise closure_ of its family: the family itself (every access
+token issued alongside it, the initial one and every rotated replacement), any API key minted while
+authenticated by that session or by a key already tainted by one (`minted_by_family`), and —
+transitively — any _other_ session created by authorizing an `/authorize` request with a credential
+from that family (`/authorize` carries the presented credential's own session ancestry onto the
+authorization code it issues, and `/token` carries it onto the session it mints from that code),
+plus everything minted under any of those descendant sessions in turn. Every family swept this way
+is also durably marked compromised, so a token insert naming one as its `minted_by_family` — racing
+the sweep, or arriving later via an in-flight OAuth exchange — is refused rather than slipping in
+after the fact. Logout (`POST /revoke` on a refresh token) revokes only the session's own access and
+refresh tokens, never a key minted under it, and writes no compromise marker — a key minted from a
+tainted key after an ordinary logout still works. **Scope of the sweep:** it revokes credentials
+derived from the session, and only those. It does not undo administrative actions the session
+performed. Users it created, invites it issued (an open invite redeems to a fresh key with no
+session ancestry), grants it changed, and users it deleted are untouched. Deleting a user also
+deletes that user's token rows, and with them any ancestry links they carried, so credentials
+derived through a deleted user's session are no longer reachable from the sweep. Recovering from a
+compromised _admin_ session therefore also means reviewing users, keys and invites
+(`localdb user list`, `key list`, `invite list`). API keys share the same `auth_tokens` table
+(`kind = 'api_key'`), have no default expiry, and track `last_used_at`. OAuth2 authorization-code +
+PKCE (S256) is the flow behind `/authorize` and `/token`. Verifiers require 43–128 ASCII unreserved
+characters. A `code_challenge` must be the canonical unpadded base64url encoding of a 32-byte digest
+— 43 characters whose last one carries no stray low bits — since any other string can never equal
+the S256 of a verifier. A loopback redirect (`http://127.0.0.1:<port>`, `http://localhost:<port>`)
+must parse as a URL and name a TCP port in 1–65535. The authorization code's single-use consume
+re-checks its expiry in the same write, so a code that expires while waiting for the database writer
+is not redeemed. **Code replay revokes:** the consume also records the session family the code is
+redeemed into, allocated before any of that session's tokens exist. A code presented again while
+still unexpired has leaked — whoever redeemed it first may be the attacker — so `/token` revokes the
+compromise closure of that session (its access and refresh tokens, keys minted under it, and its
+descendants, exactly as refresh-token reuse does) and answers `400 invalid_grant`. This holds
+whatever `client_id`, `redirect_uri` or `code_verifier` the replay carries (the consumed check runs
+before any of them) — even a `client_id` that names no registered client: an exchange naming an
+unknown client is `401 invalid_client` only when its code is not a consumed one; a consumed code is
+swept (if still unexpired) and answered `400 invalid_grant` like any other replay — and for a replay
+that loses the consume race to a concurrent exchange. The sweep marks the family compromised, and a
+token insert into a compromised family is refused like one naming it as `minted_by_family`, so a
+replay that lands before the first exchange inserts its tokens leaves no live session either. A
+consumed code presented after it expired is a stale credential: `invalid_grant`, no sweep.
+`POST /revoke` with an expired token (access, refresh or API key) answers `200` like any other
+invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh token cannot end the family's
+live session. A `/token` request body that cannot be read as form parameters (wrong content type, a
+parameter repeated) is `400` `{"error": "invalid_request"}` with a fixed description that never
+quotes the body. A parameter sent with an empty value counts as omitted (RFC 6749 §3.2), so an empty
+required parameter is `400 invalid_request` on either grant. Refresh-token revocation and
+replacement tokens commit atomically. CLI refresh and cache mutations use one cross-process lock per
+credentials file.
 
 **First-party login:** the `localdb login` CLI and native GUIs share one flow on the built-in
 `localdb-cli` public client. That client is recognized without an `oauth_clients` row, so no limit

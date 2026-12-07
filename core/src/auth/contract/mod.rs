@@ -952,6 +952,7 @@ macro_rules! auth_store_contract_tests {
             unbound_refresh_token_refused_without_sweep,
             api_keys_carry_no_client,
             deleting_a_client_deletes_its_tokens,
+            superseded_token_presented_by_another_client_still_sweeps,
         );
         $crate::auth_store_contract_cases!($factory, code_replay:
             replay_revokes_session_and_keys_minted_under_it,
@@ -959,6 +960,8 @@ macro_rules! auth_store_contract_tests {
             concurrent_redemptions_leave_no_live_session,
             expired_replay_does_not_sweep,
             wrong_client_replay_still_sweeps,
+            replay_check_alone_sweeps_a_consumed_code,
+            replay_check_alone_spares_an_unconsumed_code,
         );
     };
 }

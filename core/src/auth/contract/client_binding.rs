@@ -1,7 +1,9 @@
 //! Client-binding cases shared by every `AuthStore` implementation: a
 //! session's tokens carry the OAuth client that obtained them
 //! (`AuthTokenRow::client_id`), only that client can refresh the session,
-//! and a refusal on client grounds never rotates or sweeps anything.
+//! and a refusal on client grounds never rotates or sweeps anything. Reuse
+//! of a superseded token is checked before the binding, so it sweeps the
+//! family whichever client presents it.
 
 use std::sync::Arc;
 
@@ -112,6 +114,50 @@ pub async fn mismatched_client_refused_without_rotation_or_sweep<S: AuthStore>(s
         .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_ok());
+}
+
+/// Reuse of a superseded refresh token is checked before the client
+/// binding: presented under another client, registered or not, it still
+/// sweeps the family — `client_id` is public, so a thief can always name
+/// the right one, and checking it first would only let a wrong guess skip
+/// the sweep.
+pub async fn superseded_token_presented_by_another_client_still_sweeps<S: AuthStore>(
+    store: Arc<S>,
+) {
+    let svc = AuthService::new(store.clone());
+    register_client(&*store, "binding-thief-client", &rfc3339_from_now(0)).await;
+    for (name, wrong) in [
+        ("binding-superseded-registered", "binding-thief-client"),
+        (
+            "binding-superseded-unregistered",
+            "binding-never-registered",
+        ),
+    ] {
+        let user = make_user(&svc, name).await;
+        let (_access, refresh) = svc
+            .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+            .await
+            .unwrap();
+        let (access_1, refresh_1) = svc
+            .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+            .await
+            .unwrap();
+
+        let err = svc
+            .rotate_refresh_token(&refresh.secret, wrong)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Unauthorized { .. }));
+
+        assert!(
+            svc.authenticate(&access_1.secret).await.is_err(),
+            "reuse under another client must still sweep the family"
+        );
+        assert!(svc
+            .rotate_refresh_token(&refresh_1.secret, LOCALDB_CLI_CLIENT_ID)
+            .await
+            .is_err());
+    }
 }
 
 /// A refresh token bound to no client can never be refreshed, by any

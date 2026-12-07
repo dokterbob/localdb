@@ -538,66 +538,6 @@ async fn revoke_makes_refresh_unusable_and_unknown_token_still_returns_200() {
 // Refresh grant rotation + reuse detection
 // ---------------------------------------------------------------------
 
-#[tokio::test]
-async fn refresh_grant_rotates_and_reuse_revokes_family() {
-    let (_dir, state, app) = make_enforced_app().await;
-    let user = state
-        .auth()
-        .create_user("frank", Role::Admin)
-        .await
-        .unwrap();
-    let issued = state
-        .auth()
-        .issue_refresh_token(&user.id, CLIENT_ID)
-        .await
-        .unwrap();
-
-    let resp = post_form(
-        app.clone(),
-        "/token",
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", issued.secret.as_str()),
-            ("client_id", CLIENT_ID),
-        ],
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = json_body(resp.into_body()).await;
-    let new_refresh = body["refresh_token"].as_str().unwrap().to_string();
-    assert_ne!(new_refresh, issued.secret);
-
-    // Reuse of the OLD (rotated-away) refresh secret is theft — must fail
-    // and burn the whole family, including the freshly rotated replacement.
-    let reuse = post_form(
-        app.clone(),
-        "/token",
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", issued.secret.as_str()),
-            ("client_id", CLIENT_ID),
-        ],
-    )
-    .await;
-    assert_eq!(reuse.status(), StatusCode::BAD_REQUEST);
-
-    let new_attempt = post_form(
-        app,
-        "/token",
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &new_refresh),
-            ("client_id", CLIENT_ID),
-        ],
-    )
-    .await;
-    assert_eq!(
-        new_attempt.status(),
-        StatusCode::BAD_REQUEST,
-        "reuse detection must revoke the whole family, including the newer replacement"
-    );
-}
-
 /// Refresh-token reuse detection must revoke every credential born under
 /// the compromised session, not just the refresh family: the session's
 /// initial access token (minted once, at authorization-code exchange,

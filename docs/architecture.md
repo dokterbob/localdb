@@ -256,9 +256,10 @@ a compromised _admin_ session, review users, keys and invites as well. API keys
 **OAuth2 authorization-code + PKCE (S256)** is the flow behind `GET/POST /authorize` (an inline-HTML
 consent page) and `POST /token`. A session's tokens are bound to the client whose code exchange
 created them: the refresh grant must send `client_id`, and only that client can refresh the session
-(any other is `invalid_grant`, with nothing rotated or revoked). Replaying a consumed, unexpired
-authorization code revokes the session it was redeemed into. `POST /revoke` implements RFC 7009
-(always `200`, even for an unknown token).
+(any other is `invalid_grant`, with nothing rotated or revoked — unless the refresh token was
+already superseded, which is theft whichever client presents it). Replaying a consumed, unexpired
+authorization code revokes the session it was redeemed into, whatever client the replay names.
+`POST /revoke` implements RFC 7009 (always `200`, even for an unknown token).
 
 **First-party login.** `localdb login` and native GUIs share one flow on the built-in `localdb-cli`
 client, which has no `oauth_clients` row and so is never counted or removed by limits on registered

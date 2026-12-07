@@ -15,6 +15,24 @@ pub struct TokenForm {
     pub refresh_token: Option<String>,
 }
 
+impl TokenForm {
+    /// The form with every empty parameter treated as omitted: RFC 6749
+    /// §3.2 says a parameter sent without a value must be treated as if it
+    /// were absent, so `client_id=` fails the same required-parameter check
+    /// a missing `client_id` does.
+    fn without_empty_values(self) -> Self {
+        let present = |value: Option<String>| value.filter(|v| !v.is_empty());
+        Self {
+            grant_type: present(self.grant_type),
+            code: present(self.code),
+            redirect_uri: present(self.redirect_uri),
+            client_id: present(self.client_id),
+            code_verifier: present(self.code_verifier),
+            refresh_token: present(self.refresh_token),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct TokenErrorBody {
     error: &'static str,
@@ -59,6 +77,11 @@ pub(super) fn token_error_for_failure(err: CoreError, description: &'static str)
     }
 }
 
+/// The one description every refused authorization-code exchange carries,
+/// so the response never says which check failed.
+const INVALID_CODE: &str = "the authorization code is invalid, expired, already used, or does \
+                            not match this client/redirect_uri/code_verifier";
+
 #[derive(Debug, Serialize)]
 struct TokenResponse {
     access_token: String,
@@ -70,7 +93,9 @@ struct TokenResponse {
 
 /// `POST /token` — `authorization_code` (+ `code_verifier`) and
 /// `refresh_token` grants (specs/05-surfaces.md §3.1). RFC 6749 §5.2 JSON
-/// error shape on failure, `400` (`401` for an unrecognized `client_id`).
+/// error shape on failure, `400` (`401` for an unrecognized `client_id`,
+/// unless the code it presents was already consumed). An empty parameter
+/// counts as a missing one.
 pub async fn post_token(
     State(state): State<AppState>,
     form: Result<Form<TokenForm>, FormRejection>,
@@ -86,6 +111,7 @@ pub async fn post_token(
             "the request body must be form-encoded token parameters, each at most once",
         );
     };
+    let form = form.without_empty_values();
     match form.grant_type.as_deref() {
         Some("authorization_code") => handle_auth_code_grant(&state, form).await,
         Some("refresh_token") => handle_refresh_grant(&state, form).await,
@@ -121,11 +147,7 @@ async fn handle_auth_code_grant(state: &AppState, form: TokenForm) -> Response {
         Err(_) => false,
     };
     if !known {
-        return token_error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_client",
-            "unknown client_id",
-        );
+        return unknown_client_response(state, &code).await;
     }
 
     let redeemed = match state
@@ -134,16 +156,28 @@ async fn handle_auth_code_grant(state: &AppState, form: TokenForm) -> Response {
         .await
     {
         Ok(redeemed) => redeemed,
-        Err(e) => {
-            return token_error_for_failure(
-                e,
-                "the authorization code is invalid, expired, already used, or does not match \
-                 this client/redirect_uri/code_verifier",
-            )
-        }
+        Err(e) => return token_error_for_failure(e, INVALID_CODE),
     };
 
     issue_token_pair(state, &redeemed).await
+}
+
+/// An authorization-code exchange naming an unregistered `client_id`. A
+/// consumed code is still a replay — `client_id` is public, so naming an
+/// unknown one must not be a way around the sweep — and answers `400
+/// invalid_grant`, as a consumed code does whatever client presents it;
+/// any other code is left untouched and the request is `401
+/// invalid_client`.
+async fn unknown_client_response(state: &AppState, code: &str) -> Response {
+    match state.auth().sweep_replayed_code(code).await {
+        Ok(true) => token_error(StatusCode::BAD_REQUEST, "invalid_grant", INVALID_CODE),
+        Err(e) if crate::auth::is_internal_class_error(&e) => internal_token_error(),
+        Ok(false) | Err(_) => token_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+            "unknown client_id",
+        ),
+    }
 }
 
 /// The refresh grant requires `client_id` even though every client here is

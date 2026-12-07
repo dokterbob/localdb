@@ -364,6 +364,28 @@ impl<S: AuthStore> AuthService<S> {
         })
     }
 
+    /// The replay check of [`Self::redeem_auth_code`] on its own, for a
+    /// `/token` request refused before redemption is attempted (one naming
+    /// an unregistered `client_id`): reports whether `code` names a
+    /// consumed authorization code and, if so, revokes the session it was
+    /// redeemed into exactly as a replay through `redeem_auth_code` would —
+    /// nothing once the code has expired. An unknown or still-unconsumed
+    /// code is `false` and left untouched, so it stays redeemable by the
+    /// client it was issued to.
+    pub async fn sweep_replayed_code(&self, code: &str) -> Result<bool, Error> {
+        match self
+            .store
+            .find_auth_code_by_hash(&hash_secret(code))
+            .await?
+        {
+            Some(row) if row.consumed_at.is_some() => {
+                self.revoke_session_of_replayed_code(&row).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Revoke the compromise closure of the session a consumed code `row`
     /// was redeemed into, unless the code has expired since.
     async fn revoke_session_of_replayed_code(&self, row: &AuthCodeRow) -> Result<(), Error> {
