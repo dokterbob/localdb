@@ -251,7 +251,9 @@ async fn a_matching_callback_reporting_error_fails_immediately() {
         .expect("a denied, matching callback must fail promptly, not wait out the deadline")
         .expect("task must not panic");
 
-    let error = result.expect_err("a denied callback must be an error");
+    let Err(error) = result else {
+        panic!("a denied callback must be an error");
+    };
     assert!(error.to_string().contains("access_denied"), "{error}");
 }
 

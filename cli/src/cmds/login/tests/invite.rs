@@ -235,7 +235,9 @@ async fn perform_invite_login_closed_mode_denied_fails_with_clear_error() {
     state.auth().deny_request(&request_id).await.unwrap();
 
     let result = login_task.await.unwrap();
-    let err = result.expect_err("a denied request must surface as an error");
+    let Err(err) = result else {
+        panic!("a denied request must surface as an error");
+    };
     assert!(matches!(err, Error::Unauthorized { .. }));
 }
 
@@ -252,7 +254,7 @@ async fn invite_duplicate_name_preserves_invalid_request() {
         .create_invite(localdb_core::auth::InviteMode::Open, &[], 1, None, "admin")
         .await
         .unwrap();
-    let error = perform_invite_login(
+    let Err(error) = perform_invite_login(
         &ctx_for(&dir),
         &base,
         &invite.secret,
@@ -260,7 +262,9 @@ async fn invite_duplicate_name_preserves_invalid_request() {
         std::time::Duration::from_millis(1),
     )
     .await
-    .unwrap_err();
+    else {
+        panic!("a duplicate name must fail the invite login");
+    };
     assert!(matches!(error, Error::InvalidRequest { .. }), "{error:?}");
 }
 

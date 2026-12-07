@@ -394,7 +394,10 @@ async fn redeem_closed_invite_poll_hint_carries_no_secret() {
     let request_secret = body["request_secret"].as_str().unwrap().to_string();
     let poll = body["poll"].as_str().unwrap();
 
-    assert_eq!(poll, format!("/v1/invites/requests/{request_id}/poll"));
+    assert!(
+        poll == format!("/v1/invites/requests/{request_id}/poll"),
+        "the poll hint must be the request's bare poll path"
+    );
     assert!(
         !poll.contains(&request_secret),
         "the poll hint must carry no secret"

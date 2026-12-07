@@ -176,7 +176,9 @@ fn read_path_warning_does_not_leak_secret_from_file_contents() {
     // `load_file_for_read` collapses this to a default and prints
     // `read_path_warning(&error)` on stderr; drive that function directly
     // with the same failure instead of capturing the process's stderr.
-    let error = load_file_for_write(&path).unwrap_err();
+    let Err(error) = load_file_for_write(&path) else {
+        panic!("this credentials file must fail to load");
+    };
     let warning = read_path_warning(&error);
 
     assert!(

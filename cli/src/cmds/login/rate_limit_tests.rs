@@ -474,7 +474,9 @@ async fn twenty_consecutive_429s_gives_up_with_exactly_twenty_requests() {
 
     let (result, calls, waits) = run_scripted(poll_interval, script).await;
 
-    let error = result.unwrap_err();
+    let Err(error) = result else {
+        panic!("twenty consecutive 429s must fail the login");
+    };
     assert!(
         matches!(error, Error::RateLimited { .. }),
         "the 20th consecutive 429 must give up with Error::RateLimited: {error:?}"

@@ -171,11 +171,20 @@ async fn closed_redeem_poll_link(public_url: Option<&str>) -> (String, String) {
 #[tokio::test]
 async fn closed_redeem_poll_link_carries_the_public_url_path_prefix() {
     let (poll, id) = closed_redeem_poll_link(Some("https://example.test/db/")).await;
-    assert_eq!(poll, format!("/db/v1/invites/requests/{id}/poll"));
+    assert!(
+        poll == format!("/db/v1/invites/requests/{id}/poll"),
+        "the poll hint must carry the public URL path prefix"
+    );
 
     let (poll, id) = closed_redeem_poll_link(Some("https://example.test")).await;
-    assert_eq!(poll, format!("/v1/invites/requests/{id}/poll"));
+    assert!(
+        poll == format!("/v1/invites/requests/{id}/poll"),
+        "a prefix-less public URL must give the bare poll path"
+    );
 
     let (poll, id) = closed_redeem_poll_link(None).await;
-    assert_eq!(poll, format!("/v1/invites/requests/{id}/poll"));
+    assert!(
+        poll == format!("/v1/invites/requests/{id}/poll"),
+        "no public URL must give the bare poll path"
+    );
 }

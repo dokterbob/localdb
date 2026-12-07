@@ -349,7 +349,9 @@ async fn a_server_error_on_a_pasted_code_is_terminal() {
     );
 
     tx.send(format!("{failing}\n")).unwrap();
-    let error = finish(handle).await.expect_err("a 5xx must end the login");
+    let Err(error) = finish(handle).await else {
+        panic!("a 5xx must end the login");
+    };
     assert!(matches!(error, Error::Internal { .. }), "{error:?}");
     assert!(
         listener_closed(&addr).await,
@@ -370,7 +372,9 @@ async fn an_invalid_grant_for_the_callback_code_is_terminal() {
         fake_redeem(vec!["from-browser".to_string()], None, Arc::default()),
     );
     send_callback(&addr, &format!("code=from-browser&state={STATE}")).await;
-    let error = finish(handle).await.expect_err("must fail");
+    let Err(error) = finish(handle).await else {
+        panic!("must fail");
+    };
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
 }
 
@@ -387,7 +391,9 @@ async fn a_pasted_denial_ends_the_wait() {
     let (handle, _) = spawn_wait(attempt, Some(rx), Duration::from_secs(30));
     tx.send(url).unwrap();
 
-    let error = finish(handle).await.expect_err("a denial must fail");
+    let Err(error) = finish(handle).await else {
+        panic!("a denial must fail");
+    };
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
     assert!(
         error.to_string().contains("access_denied: no thanks"),
@@ -427,7 +433,9 @@ async fn the_deadline_bounds_the_wait_even_with_an_idle_paste_source() {
     let attempt = attempt().await;
     let (_tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (handle, _) = spawn_wait(attempt, Some(rx), Duration::from_millis(100));
-    let error = finish(handle).await.expect_err("the deadline must fire");
+    let Err(error) = finish(handle).await else {
+        panic!("the deadline must fire");
+    };
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
 }
 
@@ -612,11 +620,9 @@ async fn no_exchange_starts_after_the_deadline() {
         .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
         .unwrap();
 
-    let error = decision
-        .handle
-        .await
-        .unwrap()
-        .expect_err("the deadline has passed");
+    let Err(error) = decision.handle.await.unwrap() else {
+        panic!("the deadline has passed");
+    };
     assert!(error.to_string().contains("timed out"), "{error}");
     assert_eq!(*redeemed.lock().unwrap(), vec![first], "no second exchange");
 }
@@ -629,11 +635,9 @@ async fn a_callback_received_after_the_deadline_starts_nothing() {
     let decision = spawn_decide(fake_redeem(vec![], None, redeemed.clone()));
 
     publish(&decision.callbacks, decision.deadline_at);
-    let error = decision
-        .handle
-        .await
-        .unwrap()
-        .expect_err("received too late");
+    let Err(error) = decision.handle.await.unwrap() else {
+        panic!("received too late");
+    };
     assert!(error.to_string().contains("timed out"), "{error}");
     assert!(redeemed.lock().unwrap().is_empty(), "no exchange");
 }

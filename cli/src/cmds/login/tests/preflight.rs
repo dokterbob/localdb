@@ -30,7 +30,9 @@ async fn perform_login_fails_preflight_on_malformed_credentials_file_without_ope
     )
     .await;
 
-    let error = result.expect_err("a malformed credentials file must fail before login starts");
+    let Err(error) = result else {
+        panic!("a malformed credentials file must fail before login starts");
+    };
     assert!(
         matches!(error, Error::InvalidConfig { .. }),
         "expected InvalidConfig (exit 2), got {error:?}"
@@ -81,8 +83,9 @@ async fn perform_invite_login_fails_preflight_without_consuming_the_invites_sing
         std::time::Duration::from_millis(10),
     )
     .await;
-    let error =
-        result.expect_err("a malformed credentials file must fail before redeeming the invite");
+    let Err(error) = result else {
+        panic!("a malformed credentials file must fail before redeeming the invite");
+    };
     assert!(
         matches!(error, Error::InvalidConfig { .. }),
         "expected InvalidConfig (exit 2), got {error:?}"

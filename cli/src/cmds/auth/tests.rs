@@ -50,7 +50,9 @@ async fn issue_key_for_unknown_user_is_invalid_request() {
     let dir = TempDir::new().unwrap();
     let db = tmp_app_db(&dir).await;
 
-    let err = issue_key_for_user(&db, "nobody").await.unwrap_err();
+    let Err(err) = issue_key_for_user(&db, "nobody").await else {
+        panic!("an unknown user must get no key");
+    };
 
     assert!(
         matches!(err, Error::InvalidRequest { ref message } if message.contains("nobody")),
