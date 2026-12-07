@@ -148,14 +148,17 @@ fn addr_v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
 }
 
 #[test]
-#[should_panic(expected = "should already be validated")]
+#[should_panic(
+    expected = "server.abuse_limits.trusted_proxies[1] was not validated at config load"
+)]
 fn new_panics_on_an_unvalidated_trusted_proxies_entry() {
     // Defensive: `validate_config` should already have rejected this, but
     // `AbuseLimiter::new` must fail loudly, not silently drop the entry,
     // if that invariant is ever violated.
-    AbuseLimiter::new(&cfg_with_trusted_proxies(
-        vec!["not-an-address".to_string()],
-    ));
+    AbuseLimiter::new(&cfg_with_trusted_proxies(vec![
+        "127.0.0.1".to_string(),
+        "not-an-address".to_string(),
+    ]));
 }
 
 // -----------------------------------------------------------------

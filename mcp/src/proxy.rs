@@ -409,7 +409,7 @@ impl ProxyHandler {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::Array(items)) if items.is_empty() => None,
             Some(serde_json::Value::Array(items)) => {
-                let mut names = Vec::with_capacity(items.len());
+                let mut names = Vec::new();
                 for item in items {
                     match item.as_str() {
                         Some(s) => names.push(s.to_string()),
@@ -428,7 +428,7 @@ impl ProxyHandler {
         let effective: Vec<String> = match requested {
             None => scope.allowed_ids.clone(),
             Some(names) => {
-                let mut ids = Vec::with_capacity(names.len());
+                let mut ids = Vec::new();
                 for name in &names {
                     match scope.canonicalize(name) {
                         Ok(id) => ids.push(id),

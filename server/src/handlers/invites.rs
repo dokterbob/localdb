@@ -199,7 +199,7 @@ pub async fn create_invite(
         })
     })?;
 
-    let mut stores = Vec::with_capacity(req.stores.len());
+    let mut stores = Vec::new();
     for name in &req.stores {
         stores.push(state.store_row(name).await?);
     }

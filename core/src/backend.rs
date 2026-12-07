@@ -260,7 +260,7 @@ pub async fn resolve_named_stores(
     names: &[String],
 ) -> Result<Vec<StoreRow>, Error> {
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::with_capacity(names.len());
+    let mut out = Vec::new();
     for name in names {
         if !seen.insert(name.as_str()) {
             continue;

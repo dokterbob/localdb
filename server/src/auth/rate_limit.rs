@@ -107,15 +107,19 @@ impl AbuseLimiter {
     /// allows — the middleware stays wired, just inert. `trusted_proxies`
     /// entries are assumed already validated (`core::config::loader::
     /// validate_config` runs `parse_ip_cidr` on every entry at config load
-    /// time), so a parse failure here is a bug, not a user-facing error.
+    /// time), so a parse failure here is a bug, not a user-facing error. The
+    /// panic names only the entry's index: neither the entry nor the parse
+    /// error (which echoes it) goes into the message.
     pub fn new(cfg: &AbuseLimitsConfig) -> Self {
         let trusted_proxies = Arc::new(
             cfg.trusted_proxies
                 .iter()
-                .map(|entry| {
-                    parse_ip_cidr(entry).unwrap_or_else(|e| {
-                        panic!("server.abuse_limits.trusted_proxies entry '{entry}' should already be validated: {e}")
-                    })
+                .enumerate()
+                .map(|(i, entry)| match parse_ip_cidr(entry) {
+                    Ok(parsed) => parsed,
+                    Err(_) => panic!(
+                        "server.abuse_limits.trusted_proxies[{i}] was not validated at config load"
+                    ),
                 })
                 .collect(),
         );
