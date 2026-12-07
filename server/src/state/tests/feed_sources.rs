@@ -206,3 +206,42 @@ async fn remove_store_unregisters_all_sources() {
         "url_scheduler should have 0 sources (url and feed alike) after remove_store"
     );
 }
+
+/// A store delete that fails inside the database leaves the store in
+/// place, so its sources stay registered and keep refreshing.
+#[tokio::test]
+async fn remove_store_whose_delete_fails_keeps_its_sources_registered() {
+    let (dir, state) = make_state().await;
+    state.add_store("notes", "private").await.unwrap();
+    state
+        .add_source(
+            "notes",
+            "url",
+            serde_json::json!({ "url": "https://example.com/a" }),
+            "prose",
+            Some("1h"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(state.scheduler_source_count().await, 1);
+    let conn = libsql::Builder::new_local(dir.path().join("localdb.db"))
+        .build()
+        .await
+        .unwrap()
+        .connect()
+        .unwrap();
+    conn.execute(
+        "CREATE TRIGGER fail_store_delete BEFORE DELETE ON stores \
+         BEGIN SELECT RAISE(FAIL, 'simulated store failure'); END",
+        (),
+    )
+    .await
+    .unwrap();
+
+    assert!(state.remove_store("notes").await.is_err());
+    assert_eq!(
+        state.scheduler_source_count().await,
+        1,
+        "a failed delete must leave the store's sources registered"
+    );
+}

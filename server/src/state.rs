@@ -597,12 +597,14 @@ impl AppState {
             .ok_or_else(|| Error::StoreNotFound {
                 id: name.to_string(),
             })?;
-        // Unregister all sources before cascade delete.
+        // The sources are unregistered only once the delete has succeeded
+        // (or found the row already gone): a failed delete leaves the store
+        // and its sources in place, and they keep refreshing.
         let src_rows = self.inner.backend.list_sources(&row.id).await?;
+        let deleted = self.inner.backend.delete_store(&row.id).await?;
         for src in &src_rows {
             self.inner.url_scheduler.unregister(&src.id).await;
         }
-        let deleted = self.inner.backend.delete_store(&row.id).await?;
         if !deleted {
             return Err(Error::StoreNotFound {
                 id: name.to_string(),
