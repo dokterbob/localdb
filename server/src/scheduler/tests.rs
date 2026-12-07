@@ -70,6 +70,29 @@ async fn unregister_removes_source() {
 }
 
 #[tokio::test]
+async fn unregister_all_removes_only_the_named_sources() {
+    let scheduler = make_scheduler();
+    for id in ["src-1", "src-2", "src-3"] {
+        scheduler
+            .register(
+                id.to_string(),
+                "store-row".to_string(),
+                "store-A".to_string(),
+                format!("https://example.com/{id}"),
+                Some(3600),
+            )
+            .await;
+    }
+
+    scheduler
+        .unregister_all(["src-1", "src-3", "src-missing"])
+        .await;
+    let records = scheduler.records.read().await;
+    assert_eq!(records.len(), 1);
+    assert!(records.contains_key("src-2"));
+}
+
+#[tokio::test]
 async fn tick_submits_job_for_due_sources() {
     // A source with interval=0 is always due.
     let queue = JobQueue::new();

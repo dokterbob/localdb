@@ -1,5 +1,7 @@
 //! Feed-source (`kind = "feed"`) tests.
 
+use std::time::Duration;
+
 use localdb_core::Error;
 
 use super::common::make_state;
@@ -244,4 +246,64 @@ async fn remove_store_whose_delete_fails_keeps_its_sources_registered() {
         1,
         "a failed delete must leave the store's sources registered"
     );
+}
+
+/// A caller dropped after the store row is deleted (an HTTP client that
+/// disconnects from `DELETE /v1/stores/{name}`) does not cancel the
+/// unregister: the removed store's sources still leave the scheduler, so no
+/// tick keeps submitting refreshes for a store that no longer exists.
+#[tokio::test]
+async fn remove_store_dropped_after_its_delete_still_unregisters_the_sources() {
+    let (_dir, state) = make_state().await;
+    state.add_store("notes", "private").await.unwrap();
+    for url in ["https://example.com/a", "https://example.com/b"] {
+        state
+            .add_source(
+                "notes",
+                "url",
+                serde_json::json!({ "url": url }),
+                "prose",
+                Some("1h"),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.scheduler_source_count().await, 2);
+
+    // With the scheduler's lock held, the removal parks at the unregister
+    // once the row is deleted; the caller is dropped right there.
+    let lock = state.inner.url_scheduler.lock_records().await;
+    let row_gone = async {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while state
+            .inner
+            .backend
+            .get_store_by_name("notes")
+            .await
+            .unwrap()
+            .is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the store row was never deleted"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = state.remove_store("notes") => {
+            panic!("remove_store finished while the scheduler lock was held");
+        }
+        () = row_gone => {}
+    }
+    drop(lock);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while state.scheduler_source_count().await != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the removed store's sources stayed registered after the caller was dropped"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

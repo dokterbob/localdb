@@ -166,6 +166,15 @@ impl UrlRefreshScheduler {
         records.remove(source_id);
     }
 
+    /// Unregister every one of `source_ids` under a single acquisition of
+    /// the registry lock.
+    pub async fn unregister_all<'a>(&self, source_ids: impl IntoIterator<Item = &'a str>) {
+        let mut records = self.records.write().await;
+        for source_id in source_ids {
+            records.remove(source_id);
+        }
+    }
+
     /// Check all registered sources and submit refresh jobs for those that
     /// are due (see [`UrlRefreshRecord::is_due`]); each submitted job runs
     /// [`run_refresh_job`].
@@ -281,6 +290,15 @@ impl UrlRefreshScheduler {
     /// Number of registered URL sources.
     pub async fn source_count(&self) -> usize {
         self.records.read().await.len()
+    }
+
+    /// Hold the registry's write lock until the returned guard drops, so a
+    /// test can park a register/unregister call at the lock.
+    #[cfg(test)]
+    pub(crate) async fn lock_records(
+        &self,
+    ) -> tokio::sync::RwLockWriteGuard<'_, HashMap<String, UrlRefreshRecord>> {
+        self.records.write().await
     }
 }
 

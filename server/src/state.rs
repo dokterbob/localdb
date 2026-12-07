@@ -597,20 +597,40 @@ impl AppState {
             .ok_or_else(|| Error::StoreNotFound {
                 id: name.to_string(),
             })?;
-        // The sources are unregistered only once the delete has succeeded
-        // (or found the row already gone): a failed delete leaves the store
-        // and its sources in place, and they keep refreshing.
-        let src_rows = self.inner.backend.list_sources(&row.id).await?;
-        let deleted = self.inner.backend.delete_store(&row.id).await?;
-        for src in &src_rows {
-            self.inner.url_scheduler.unregister(&src.id).await;
-        }
+        // The delete and the unregister after it run on a task of their own,
+        // so a caller dropped part-way (an HTTP client disconnecting from
+        // `DELETE /v1/stores/{name}`) cannot leave the store deleted with its
+        // sources still scheduled — a retry would answer 404 before reaching
+        // them, and every tick would keep submitting refreshes for them.
+        let state = self.clone();
+        let deleted = tokio::spawn(async move { state.delete_store_row(&row.id).await })
+            .await
+            .map_err(|e| Error::Internal {
+                message: format!("store removal task did not complete: {e}"),
+                correlation_id: "server_remove_store_task".to_string(),
+            })??;
         if !deleted {
             return Err(Error::StoreNotFound {
                 id: name.to_string(),
             });
         }
         Ok(())
+    }
+
+    /// Delete store row `row_id`, then unregister its sources from the
+    /// refresh scheduler. Returns whether the row was still there to delete.
+    ///
+    /// The sources are unregistered only once the delete has succeeded (or
+    /// found the row already gone): a failed delete leaves the store and its
+    /// sources in place, and they keep refreshing.
+    async fn delete_store_row(&self, row_id: &str) -> Result<bool, Error> {
+        let src_rows = self.inner.backend.list_sources(row_id).await?;
+        let deleted = self.inner.backend.delete_store(row_id).await?;
+        self.inner
+            .url_scheduler
+            .unregister_all(src_rows.iter().map(|src| src.id.as_str()))
+            .await;
+        Ok(deleted)
     }
 
     /// Get a store by name.
