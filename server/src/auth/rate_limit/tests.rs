@@ -148,14 +148,25 @@ fn addr_v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
 }
 
 #[test]
-#[should_panic(expected = "should already be validated")]
 fn new_panics_on_an_unvalidated_trusted_proxies_entry() {
     // Defensive: `validate_config` should already have rejected this, but
     // `AbuseLimiter::new` must fail loudly, not silently drop the entry,
-    // if that invariant is ever violated.
-    AbuseLimiter::new(&cfg_with_trusted_proxies(
-        vec!["not-an-address".to_string()],
-    ));
+    // if that invariant is ever violated. The whole message is compared,
+    // not a substring, so the entry or its parse error (which echoes it)
+    // can never ride along in the panic text unnoticed.
+    let cfg = cfg_with_trusted_proxies(vec!["127.0.0.1".to_string(), "not-an-address".to_string()]);
+    let payload = std::panic::catch_unwind(|| AbuseLimiter::new(&cfg))
+        .err()
+        .expect("AbuseLimiter::new must panic on an unvalidated entry");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .expect("panic payload should be a string");
+    assert!(
+        message == "server.abuse_limits.trusted_proxies[1] was not validated at config load",
+        "panic message must be exactly the index-only text"
+    );
 }
 
 // -----------------------------------------------------------------

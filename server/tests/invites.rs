@@ -144,6 +144,34 @@ async fn invite_create_with_a_repeated_store_reports_it_once() {
     assert_eq!(listed[0]["store_grants"], created["store_grants"]);
 }
 
+/// An unknown store name fails the create with 404 `store_not_found`, even
+/// when it follows a known name repeated in the same request, and no
+/// invite is minted.
+#[tokio::test]
+async fn invite_create_with_an_unknown_store_is_store_not_found() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let admin_secret = seed_user_with_key(&state, "root-admin", Role::Admin).await;
+    create_store_as(app.clone(), "docs", "shared", Some(&admin_secret)).await;
+
+    let stores = ["docs", "docs", "no-such-store"];
+    let resp = request_with_bearer_and_host(
+        app.clone(),
+        Method::POST,
+        "/v1/invites",
+        Some(json!({ "mode": "open", "stores": stores, "max_uses": 1 })),
+        Some(&admin_secret),
+        Some("127.0.0.1:7700"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json_body(resp.into_body()).await["code"], "store_not_found");
+
+    let resp =
+        request_with_bearer(app, Method::GET, "/v1/invites", None, Some(&admin_secret)).await;
+    let listed = json_body(resp.into_body()).await;
+    assert_eq!(listed, json!([]));
+}
+
 // ---------------------------------------------------------------------------
 // consent_url base resolution: `server.public_url` when
 // configured, else the sanitized `Host` header, else 400 — matching
@@ -270,24 +298,35 @@ async fn member_gets_403_on_every_invite_admin_route() {
     }
 }
 
+/// Naming a `private` store fails the create with 403 `forbidden`, and no
+/// invite is minted. The request carries a `Host` header so the base-URL
+/// resolution that runs first succeeds and the store check is what refuses.
 #[tokio::test]
 async fn create_invite_on_private_store_is_rejected() {
     let (_dir, state, app) = make_enforced_app().await;
     let admin_secret = seed_user_with_key(&state, "admin1", Role::Admin).await;
     create_store_as(app.clone(), "secret-store", "private", Some(&admin_secret)).await;
 
-    let resp = request_with_bearer(
+    let resp = request_with_bearer_and_host(
         app.clone(),
         Method::POST,
         "/v1/invites",
         Some(json!({ "mode": "open", "stores": ["secret-store"], "max_uses": 1 })),
         Some(&admin_secret),
+        Some("127.0.0.1:7700"),
     )
     .await;
-    assert!(
-        resp.status().is_client_error(),
-        "granting a private store via invite must be rejected"
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "granting a private store via invite must be refused"
     );
+    assert_eq!(json_body(resp.into_body()).await["code"], "forbidden");
+
+    let resp =
+        request_with_bearer(app, Method::GET, "/v1/invites", None, Some(&admin_secret)).await;
+    let listed = json_body(resp.into_body()).await;
+    assert_eq!(listed, json!([]));
 }
 
 // ---------------------------------------------------------------------------
