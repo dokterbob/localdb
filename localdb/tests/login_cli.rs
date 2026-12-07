@@ -281,6 +281,136 @@ fn login_invite_with_a_blank_name_exits_2_without_contacting_the_daemon() {
     );
 }
 
+/// A config in `dir` whose `paths.data` is an empty directory inside the
+/// fixture, so daemon discovery finds nothing, whatever runs on this machine.
+fn write_config_with_empty_data_dir(dir: &TempDir) {
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!(
+            "version: 1\npaths:\n  data: {}\n",
+            data_dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+}
+
+/// `--name` only means something to an invite redemption, so clap refuses
+/// it without `--invite`: a usage error (exit 2) naming the missing flag,
+/// rather than a plain login that silently drops the name. With
+/// `--no-browser` too (which `--invite` conflicts with), it is still refused,
+/// as a conflict.
+#[test]
+fn login_name_without_invite_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    for (extra, expected) in [(None, "--invite"), (Some("--no-browser"), "--no-browser")] {
+        let mut args = vec!["login", "--url", "http://127.0.0.1:1", "--name", "alice"];
+        args.extend(extra);
+        let output = cmd_with_dir(&dir)
+            .args(&args)
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains("Usage:") && stderr.contains(expected),
+            "{extra:?}: {stderr}"
+        );
+    }
+}
+
+/// A plain login never consults the OS login name, so one the user-name
+/// rule refuses does not stop it: with no daemon to discover, it gets as far
+/// as discovery and fails there (exit 5), not on the name.
+#[test]
+fn plain_login_ignores_an_unusable_os_login_name() {
+    let dir = TempDir::new().unwrap();
+    write_config_with_empty_data_dir(&dir);
+    for os_name in ["..", "01ARZ3NDEKTSV4RRFFQ69G5FAV"] {
+        let output = cmd_with_dir(&dir)
+            .env("USER", os_name)
+            .env("USERNAME", os_name)
+            .args(["login", "--no-browser"])
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("user name"), "{os_name}: {stderr}");
+        assert_eq!(output.status.code(), Some(5), "{os_name}: {stderr}");
+    }
+}
+
+/// The name is checked before the credentials file: an invalid `--name`
+/// alongside a malformed `credentials.json` reports the name error.
+#[test]
+fn login_invite_name_error_wins_over_a_malformed_credentials_file() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("credentials.json"), "not json at all").unwrap();
+    let output = cmd_with_dir(&dir)
+        .args([
+            "--json",
+            "login",
+            "--url",
+            "http://127.0.0.1:1",
+            "--invite",
+            "-",
+            "--name",
+            "..",
+        ])
+        .write_stdin("ldb_invite-unread\n")
+        .timeout(Duration::from_secs(10))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let result: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("a --json error document");
+    assert_eq!(result["error"], "invalid_request", "{result}");
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("user name") && !m.contains("credentials.json")),
+        "{result}"
+    );
+}
+
+/// The name is checked before discovery and before stdin is read: with
+/// `--invite -`, a blank `--name`, stdin held open with nothing on it, and
+/// no `--url` (discovery pointed at an empty data dir), the login exits 2
+/// on the name promptly — not 5 from discovery, and not blocked on stdin.
+#[test]
+fn login_invite_blank_name_is_refused_before_discovery_and_stdin() {
+    let dir = TempDir::new().unwrap();
+    write_config_with_empty_data_dir(&dir);
+    let mut login = spawn_piped(&dir, &["login", "--invite", "-", "--name", "   "]);
+    // Held open, never written: a login that read stdin first would block.
+    let _stdin = login.stdin.take().unwrap();
+    let stderr = line_feed(login.stderr.take().unwrap());
+
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let exit = loop {
+        if let Some(exit) = login.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "login must refuse the name without waiting on stdin"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut collected = String::new();
+    while let Ok(line) = stderr.recv_timeout(Duration::from_millis(200)) {
+        collected.push_str(&line);
+        collected.push('\n');
+    }
+    assert_eq!(exit.code(), Some(2), "{collected}");
+    assert!(
+        collected.contains("user name must not be empty"),
+        "{collected}"
+    );
+}
+
 /// `--invite -` with nothing on stdin is a usage error (exit 2).
 #[test]
 fn login_invite_from_an_empty_pipe_is_a_usage_error() {

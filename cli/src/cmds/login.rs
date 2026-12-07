@@ -62,6 +62,17 @@ pub(crate) async fn run_login_async(
     invite: Option<&str>,
     name: Option<&str>,
 ) {
+    // The invitee's name is checked first, before the credentials file, a
+    // daemon or the token: a name the daemon would refuse is a usage error
+    // that leaves the invite unspent and is reported as such. The OS login
+    // name is consulted only when an invite needs a name and `--name` was
+    // omitted (clap refuses `--name` without `--invite`), so a plain login
+    // never depends on `$USER`.
+    let requested_name = match invite.map(|_| resolve_requested_name(name)).transpose() {
+        Ok(requested_name) => requested_name,
+        Err(e) => exit_err(&e, ctx.json),
+    };
+
     // Run the credentials-file preflight (the file, if present, is readable
     // and parses) before resolving the base URL:
     // `resolve_login_base_url` can itself fail (`Error::DaemonUnreachable`
@@ -74,14 +85,6 @@ pub(crate) async fn run_login_async(
     if let Err(e) = credentials_file_ready(ctx, "logging in") {
         exit_err(&e, ctx.json);
     }
-
-    // The invitee's name is checked before anything else can contact a
-    // daemon or read the token, so a name the daemon would refuse is a
-    // usage error that leaves the invite unspent.
-    let requested_name = match invite.map(|_| resolve_requested_name(name)).transpose() {
-        Ok(requested_name) => requested_name,
-        Err(e) => exit_err(&e, ctx.json),
-    };
 
     let base_url = resolve_login_base_url(ctx, url).await;
 

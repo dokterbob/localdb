@@ -470,7 +470,7 @@ Options:
       --invite <TOKEN|->        Redeem an invite token instead of an interactive login; `-`
                                 reads it from stdin
       --name <NAME>             The requested user name for --invite (default: the OS login
-                                 name)
+                                 name). Requires --invite
 ```
 
 `--url` must be an absolute `http`/`https` base URL without a user name or password, query or

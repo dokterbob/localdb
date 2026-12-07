@@ -260,12 +260,13 @@ manually-typed client ID:
    session, whichever `client_id` sends it. Likewise an authorization code is single-use. An
    exchange missing any of `code`, `redirect_uri`, `client_id` and `code_verifier` (or sending one
    empty) is `400 invalid_request` before the client or the code is looked at, and changes nothing.
-   Otherwise, any replay of a consumed, unexpired code revokes the session the first exchange
-   obtained with it, since a replayed code has leaked — whatever `client_id` the replay names. The
-   answer depends only on the client named: for a known client (a registered one, or the built-in
-   `localdb-cli`) an expired, consumed or otherwise invalid code is `400 invalid_grant`; for an
-   unknown client every such exchange is `401 invalid_client`, whatever the code's state, so that
-   answer never reveals whether the code was redeemed.
+   Otherwise, for a well-formed request (the body parses as a form, no parameter repeated), any
+   replay of a consumed, unexpired code revokes the session the first exchange obtained with it,
+   since a replayed code has leaked — whatever `client_id` the replay names. The answer depends only
+   on the client named: for a known client (a registered one, or the built-in `localdb-cli`) an
+   expired, consumed or otherwise invalid code is `400 invalid_grant`; for an unknown client every
+   such exchange is `401 invalid_client`, whatever the code's state, so that answer never reveals
+   whether the code was redeemed.
 
 **Base URL resolution.** `<base>` in every URL above is `server.public_url` when configured (trimmed
 of a trailing slash), or otherwise derived from the request's own `Host` header. Set

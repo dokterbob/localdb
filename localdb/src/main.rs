@@ -299,8 +299,11 @@ pub enum Command {
         invite: Option<String>,
 
         /// The requested user name for `--invite` (default: the OS login
-        /// name).
-        #[arg(long)]
+        /// name). Requires `--invite`.
+        // `requires` alone is waived when its target conflicts with an arg
+        // present (here `--invite` with `--no-browser`), so the conflict is
+        // repeated on `--name` to keep `--name --no-browser` an error.
+        #[arg(long, requires = "invite", conflicts_with = "no_browser")]
         name: Option<String>,
     },
 
