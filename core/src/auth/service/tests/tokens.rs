@@ -579,7 +579,7 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         )
         .await
         .unwrap();
-    let (_redeemed_user, origin) = svc
+    let redeemed = svc
         .redeem_auth_code(
             &issued_code.secret,
             "localdb-cli",
@@ -588,12 +588,9 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         )
         .await
         .unwrap();
-    assert_eq!(origin, Some(family_a.clone()));
+    assert_eq!(redeemed.minted_by_family, Some(family_a.clone()));
 
-    let (access_b, refresh_b) = svc
-        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, origin)
-        .await
-        .unwrap();
+    let (access_b, refresh_b) = svc.issue_session_for_code(&redeemed).await.unwrap();
     let family_b = access_b.row.family_id.clone().unwrap();
     assert_ne!(family_a, family_b, "B is its own, distinct session");
 

@@ -1,7 +1,8 @@
 //! Integration tests for how `POST /token` ties a session to the
 //! authorization that created it: the refresh grant's client binding
 //! (`client_id` required, and only the client that obtained the session may
-//! refresh it). Driven through the full `build_router` router, auth layer
+//! refresh it), and the revocation of a session whose authorization code is
+//! replayed. Driven through the full `build_router` router, auth layer
 //! included.
 
 mod common;
@@ -163,4 +164,30 @@ async fn refresh_as_another_client_is_invalid_grant_and_session_survives() {
     );
     let (status, _) = refresh(app, &refresh_token, Some(CLIENT_ID)).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn replayed_code_is_invalid_grant_and_revokes_the_session_it_minted() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let (code, verifier) = authorize(app.clone(), &state, "replay-victim").await;
+    let first = exchange(app.clone(), &code, &verifier).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let body = json_body(first.into_body()).await;
+    let access = body["access_token"].as_str().unwrap().to_string();
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+    assert_eq!(me_status(app.clone(), &access).await, StatusCode::OK);
+
+    let replay = exchange(app.clone(), &code, &verifier).await;
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    let replay_body = json_body(replay.into_body()).await;
+    assert_eq!(replay_body["error"], "invalid_grant");
+
+    assert_eq!(
+        me_status(app.clone(), &access).await,
+        StatusCode::UNAUTHORIZED,
+        "a replayed code must revoke the access token minted from it"
+    );
+    let (status, error) = refresh(app, &refresh_token, Some(CLIENT_ID)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error, "invalid_grant");
 }

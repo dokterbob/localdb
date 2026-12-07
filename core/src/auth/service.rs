@@ -7,7 +7,7 @@ mod invites;
 mod outcomes;
 mod sessions;
 
-pub use outcomes::{AuthorizeInviteOutcome, PollOutcome, RedeemOutcome};
+pub use outcomes::{AuthorizeInviteOutcome, PollOutcome, RedeemOutcome, RedeemedCode};
 
 use std::sync::Arc;
 

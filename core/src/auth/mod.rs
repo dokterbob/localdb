@@ -35,7 +35,7 @@ pub use paste::{
 pub use principal::{Principal, Role, SessionOrigin, StoreAccess};
 pub use service::{
     AuthService, AuthorizeInviteOutcome, IssuedAuthCode, IssuedInvite, IssuedToken, PollOutcome,
-    RedeemOutcome, RegisterClientError,
+    RedeemOutcome, RedeemedCode, RegisterClientError,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use store::FakeAuthStore;

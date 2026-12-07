@@ -9,8 +9,9 @@ const TOKEN_COLUMNS: &str = "id, user_id, kind, secret_hash, expires_at, last_us
     revoked_at, created_at, family_id, rotated_from, minted_by_family, client_id";
 
 /// Insert `token`, refusing with `Error::Unauthorized` — persisting
-/// nothing — if its `minted_by_family` names a family already recorded in
-/// `auth_compromised_families` (see [`insert_token_on`]).
+/// nothing — if its `family_id` or `minted_by_family` names a family
+/// already recorded in `auth_compromised_families` (see
+/// [`insert_token_on`]).
 pub(crate) async fn insert_token(db: &LibsqlDb, token: &AuthTokenRow) -> Result<(), Error> {
     let conn = db.writer().await;
     if insert_token_on(&conn, token).await? {
@@ -23,13 +24,16 @@ pub(crate) async fn insert_token(db: &LibsqlDb, token: &AuthTokenRow) -> Result<
 }
 
 /// Insert `token`, reporting whether it actually happened: `false` means
-/// `token.minted_by_family` named a family already in
-/// `auth_compromised_families` and nothing was persisted — the atomic guard
-/// against minting a key or session from a credential whose session is
-/// revoked concurrently (`revoke_compromised_family`) or between an OAuth
-/// authorization and the token exchange that redeems it. A `NULL`
-/// `minted_by_family` never matches any row in that table, so an untainted
-/// token always inserts.
+/// `token.family_id` or `token.minted_by_family` named a family already in
+/// `auth_compromised_families` and nothing was persisted. On
+/// `minted_by_family` it is the atomic guard against minting a key or
+/// session from a credential whose session is revoked concurrently
+/// (`revoke_compromised_family`) or between an OAuth authorization and the
+/// token exchange that redeems it; on `family_id`, against minting into a
+/// session already swept — a replayed authorization code sweeps the family
+/// it was consumed into, possibly before that exchange inserts its tokens.
+/// A `NULL` never matches any row in that table, so an untainted token
+/// always inserts.
 pub(super) async fn insert_token_on(
     conn: &libsql::Connection,
     token: &AuthTokenRow,
@@ -41,7 +45,7 @@ pub(super) async fn insert_token_on(
                  created_at, family_id, rotated_from, minted_by_family, client_id)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE NOT EXISTS (
-                 SELECT 1 FROM auth_compromised_families WHERE family_id = ?
+                 SELECT 1 FROM auth_compromised_families WHERE family_id IN (?, ?)
              )",
             libsql::params![
                 token.id.clone(),
@@ -57,6 +61,7 @@ pub(super) async fn insert_token_on(
                 token.minted_by_family.clone(),
                 token.client_id.clone(),
                 token.minted_by_family.clone(),
+                token.family_id.clone(),
             ],
         )
         .await

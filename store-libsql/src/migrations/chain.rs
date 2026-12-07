@@ -286,7 +286,8 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
             expires_at            TEXT NOT NULL,
             consumed_at           TEXT,
             created_at            TEXT NOT NULL,
-            minted_by_family      TEXT
+            minted_by_family      TEXT,
+            issued_family_id      TEXT
         )"
         .to_string(),
         "CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)".to_string(),

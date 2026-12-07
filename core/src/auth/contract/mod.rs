@@ -48,6 +48,7 @@ pub mod bootstrap_store;
 mod cases;
 pub mod client_binding;
 pub mod clients;
+pub mod code_replay;
 pub mod compromise;
 pub mod grant_dedupe;
 pub mod grants;
@@ -951,6 +952,13 @@ macro_rules! auth_store_contract_tests {
             unbound_refresh_token_refused_without_sweep,
             api_keys_carry_no_client,
             deleting_a_client_deletes_its_tokens,
+        );
+        $crate::auth_store_contract_cases!($factory, code_replay:
+            replay_revokes_session_and_keys_minted_under_it,
+            replay_ahead_of_the_session_leaves_none_live,
+            concurrent_redemptions_leave_no_live_session,
+            expired_replay_does_not_sweep,
+            wrong_client_replay_still_sweeps,
         );
     };
 }

@@ -77,6 +77,7 @@ fn make_auth_code(client_id: &str) -> localdb_core::auth::AuthCodeRow {
         consumed_at: None,
         created_at: OLD_CREATED_AT.to_string(),
         minted_by_family: None,
+        issued_family_id: None,
     }
 }
 

@@ -30,13 +30,18 @@ pub(super) fn find_auth_code_by_hash(
         .cloned())
 }
 
-pub(super) fn consume_auth_code(inner: &mut FakeAuthStoreInner, id: &str) -> Result<bool, Error> {
+pub(super) fn consume_auth_code(
+    inner: &mut FakeAuthStoreInner,
+    id: &str,
+    family_id: &str,
+) -> Result<bool, Error> {
     // Read only once the write lock is held, as the libsql store reads
     // it only once it holds the writer.
     let now = crate::auth::rfc3339_from_now(0);
     match inner.auth_codes.iter_mut().find(|c| c.id == id) {
         Some(c) if c.consumed_at.is_none() && c.expires_at >= now => {
             c.consumed_at = Some(now);
+            c.issued_family_id = Some(family_id.to_string());
             Ok(true)
         }
         _ => Ok(false),

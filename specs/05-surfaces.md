@@ -704,13 +704,23 @@ must be the canonical unpadded base64url encoding of a 32-byte digest — 43 cha
 carries no stray low bits — since any other string can never equal the S256 of a verifier. A
 loopback redirect (`http://127.0.0.1:<port>`, `http://localhost:<port>`) must parse as a URL and
 name a TCP port in 1–65535. The authorization code's single-use consume re-checks its expiry in the
-same write, so a code that expires while waiting for the database writer is not redeemed.
-`POST /revoke` with an expired token (access, refresh or API key) answers `200` like any other
-invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh token cannot end the family's
-live session. A `/token` request body that cannot be read as form parameters (wrong content type, a
-parameter repeated) is `400` `{"error": "invalid_request"}` with a fixed description that never
-quotes the body. Refresh-token revocation and replacement tokens commit atomically. CLI refresh and
-cache mutations use one cross-process lock per credentials file.
+same write, so a code that expires while waiting for the database writer is not redeemed. **Code
+replay revokes:** the consume also records the session family the code is redeemed into, allocated
+before any of that session's tokens exist. A code presented again while still unexpired has leaked —
+whoever redeemed it first may be the attacker — so `/token` revokes the compromise closure of that
+session (its access and refresh tokens, keys minted under it, and its descendants, exactly as
+refresh-token reuse does) and answers `400 invalid_grant`. This holds whatever `client_id`,
+`redirect_uri` or `code_verifier` the replay carries (the consumed check runs before any of them)
+and for a replay that loses the consume race to a concurrent exchange. The sweep marks the family
+compromised, and a token insert into a compromised family is refused like one naming it as
+`minted_by_family`, so a replay that lands before the first exchange inserts its tokens leaves no
+live session either. A consumed code presented after it expired is a stale credential:
+`invalid_grant`, no sweep. `POST /revoke` with an expired token (access, refresh or API key) answers
+`200` like any other invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh token
+cannot end the family's live session. A `/token` request body that cannot be read as form parameters
+(wrong content type, a parameter repeated) is `400` `{"error": "invalid_request"}` with a fixed
+description that never quotes the body. Refresh-token revocation and replacement tokens commit
+atomically. CLI refresh and cache mutations use one cross-process lock per credentials file.
 
 **First-party login:** the `localdb login` CLI and native GUIs share one flow on the built-in
 `localdb-cli` public client. That client is recognized without an `oauth_clients` row, so no limit

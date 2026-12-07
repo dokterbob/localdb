@@ -138,6 +138,7 @@ pub(super) fn row_to_auth_code(row: &libsql::Row) -> Result<AuthCodeRow, Error> 
     let consumed_at: Option<String> = row.get(8).map_err(map_libsql_err)?;
     let created_at: String = row.get(9).map_err(map_libsql_err)?;
     let minted_by_family: Option<String> = row.get(10).map_err(map_libsql_err)?;
+    let issued_family_id: Option<String> = row.get(11).map_err(map_libsql_err)?;
     Ok(AuthCodeRow {
         id,
         client_id,
@@ -150,6 +151,7 @@ pub(super) fn row_to_auth_code(row: &libsql::Row) -> Result<AuthCodeRow, Error> 
         consumed_at,
         created_at,
         minted_by_family,
+        issued_family_id,
     })
 }
 

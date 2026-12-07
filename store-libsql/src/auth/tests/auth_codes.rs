@@ -17,6 +17,7 @@ fn make_auth_code(id: &str, user_id: &str, code_hash: &str) -> AuthCodeRow {
         consumed_at: None,
         created_at: "2026-06-10T12:00:00Z".to_string(),
         minted_by_family: None,
+        issued_family_id: None,
     }
 }
 
@@ -74,7 +75,7 @@ async fn consume_auth_code_marks_consumed_once() {
     store.create_auth_code(&code).await.unwrap();
 
     let before = localdb_core::auth::rfc3339_from_now(0);
-    assert!(store.consume_auth_code("c1").await.unwrap());
+    assert!(store.consume_auth_code("c1", "fam-1").await.unwrap());
     let found = store
         .find_auth_code_by_hash("code-hash-1")
         .await
@@ -88,7 +89,7 @@ async fn consume_auth_code_marks_consumed_once() {
 
     // Second consume is a no-op (already consumed) — the atomic "consume
     // iff unconsumed" guard `AuthService::redeem_auth_code` relies on.
-    assert!(!store.consume_auth_code("c1").await.unwrap());
+    assert!(!store.consume_auth_code("c1", "fam-1").await.unwrap());
 }
 
 /// Expiry is judged against the store's clock read under the writer, so an
@@ -104,7 +105,7 @@ async fn consume_auth_code_refuses_an_expired_code() {
     code.expires_at = localdb_core::auth::rfc3339_from_now(-1);
     store.create_auth_code(&code).await.unwrap();
 
-    assert!(!store.consume_auth_code("c1").await.unwrap());
+    assert!(!store.consume_auth_code("c1", "fam-1").await.unwrap());
     let found = store
         .find_auth_code_by_hash("code-hash-1")
         .await
@@ -116,7 +117,7 @@ async fn consume_auth_code_refuses_an_expired_code() {
 #[tokio::test]
 async fn consume_auth_code_missing_returns_false() {
     let (_dir, _backend, store) = make_store().await;
-    assert!(!store.consume_auth_code("nope").await.unwrap());
+    assert!(!store.consume_auth_code("nope", "fam-1").await.unwrap());
 }
 
 #[tokio::test]

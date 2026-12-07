@@ -643,13 +643,15 @@ client/redirect/PKCE challenge it will be redeemed against.
 | `consumed_at`           | Nullable; set exactly once, atomically, on redemption (`AuthStore::consume_auth_code`).                                                                                                                                                                                                                                                                                                                            |
 | `created_at`            | RFC 3339.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `minted_by_family`      | The session `family_id` of the credential presented to `/authorize` to authorize this code, if any — `None` for the setup-code/bootstrap branch or an invite redemption, both of which have no session ancestry. Carried onto the session `/token` mints from this code as that session's own `AuthToken.minted_by_family`, so reuse detection on the authorizing credential's family reaches the new session too. |
+| `issued_family_id`      | The `family_id` of the session this code was redeemed into, written in the same write as `consumed_at` and allocated before that session's tokens are minted. Presenting the code again while unexpired revokes that family's compromise closure (replay means the code leaked); `None` until consumed.                                                                                                            |
 
 ### AuthCompromisedFamily (schema v9)
 
 A durable marker: one row per session `family_id` a reuse-detected compromise sweep
 (`AuthStore::revoke_compromised_family`) has ever revoked. `AuthStore::insert_token` consults it so
-an `AuthToken` insert naming one of these as its `minted_by_family` is refused — persisting nothing
-— even when the insert races the sweep or arrives later via an in-flight OAuth exchange.
+an `AuthToken` insert naming one of these as its own `family_id` or its `minted_by_family` is
+refused — persisting nothing — even when the insert races the sweep or arrives later via an
+in-flight OAuth exchange (including the exchange whose authorization code a replay already swept).
 
 | Field            | Notes                                              |
 | ---------------- | -------------------------------------------------- |

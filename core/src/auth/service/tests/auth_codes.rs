@@ -17,7 +17,7 @@ async fn issue_and_redeem_auth_code_happy_path() {
         .await
         .unwrap();
 
-    let (redeemed, origin) = svc
+    let redeemed = svc
         .redeem_auth_code(
             &issued.secret,
             "localdb-cli",
@@ -26,8 +26,11 @@ async fn issue_and_redeem_auth_code_happy_path() {
         )
         .await
         .unwrap();
-    assert_eq!(redeemed.id, user.id);
-    assert_eq!(origin, None, "a code issued with no ancestry redeems none");
+    assert_eq!(redeemed.user.id, user.id);
+    assert_eq!(
+        redeemed.minted_by_family, None,
+        "a code issued with no ancestry redeems none"
+    );
 }
 
 #[tokio::test]
@@ -113,6 +116,7 @@ async fn redeem_auth_code_expired_fails() {
         consumed_at: None,
         created_at: now_rfc3339(),
         minted_by_family: None,
+        issued_family_id: None,
     };
     svc.store.create_auth_code(&row).await.unwrap();
 

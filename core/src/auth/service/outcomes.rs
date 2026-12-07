@@ -9,6 +9,24 @@ use std::fmt;
 use super::{IssuedAuthCode, IssuedToken};
 use crate::auth::store::UserRow;
 
+/// An authorization code `AuthService::redeem_auth_code` just consumed:
+/// everything `AuthService::issue_session_for_code` needs to mint the
+/// session it was redeemed into.
+#[derive(Debug, Clone)]
+pub struct RedeemedCode {
+    /// The user the session authenticates as.
+    pub user: UserRow,
+    /// The client that redeemed the code; the session is bound to it.
+    pub client_id: String,
+    /// The session family the code was consumed into
+    /// (`AuthCodeRow::issued_family_id`), allocated before the consume so a
+    /// replay can revoke the session even before its tokens exist.
+    pub family_id: String,
+    /// The code's own ancestry (`AuthCodeRow::minted_by_family`), carried
+    /// onto the session.
+    pub minted_by_family: Option<String>,
+}
+
 /// What every redacted secret field prints as under `Debug`.
 const REDACTED: &str = "<redacted>";
 

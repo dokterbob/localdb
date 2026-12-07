@@ -821,7 +821,7 @@ async fn redeem_invite_for_authorize_open_mode_issues_a_code_for_the_builtin_cli
         .unwrap()
         .unwrap();
     assert_eq!(invite.uses, 1);
-    let (redeemed_user, _family) = svc
+    let redeemed = svc
         .redeem_auth_code(
             &code.secret,
             LOCALDB_CLI_CLIENT_ID,
@@ -830,7 +830,7 @@ async fn redeem_invite_for_authorize_open_mode_issues_a_code_for_the_builtin_cli
         )
         .await
         .unwrap();
-    assert_eq!(redeemed_user.id, user.id);
+    assert_eq!(redeemed.user.id, user.id);
 }
 
 #[tokio::test]

@@ -5,16 +5,16 @@ impl<S: AuthStore> AuthService<S> {
     /// refresh token sharing one new rotation family, so reuse detection on
     /// the refresh token (`rotate_refresh_token`) revokes the access token
     /// minted alongside it too — not just later-rotated replacements. The
-    /// OAuth2 token endpoint (`server::auth::oauth::issue_token_pair`) calls
-    /// this for the authorization-code grant; every access token a caller
-    /// can present either comes from here or from a later
-    /// `rotate_refresh_token` call, both of which carry a `family_id`.
+    /// OAuth2 token endpoint's authorization-code grant mints through
+    /// [`Self::issue_session_for_code`], which differs only in reusing the
+    /// family the code was consumed into; every access token a caller can
+    /// present either comes from one of these or from a later
+    /// `rotate_refresh_token` call, all of which carry a `family_id`.
     ///
     /// `minted_by_family` is this session's own ancestry: the family of the
     /// credential that authorized the OAuth exchange creating it (the auth
-    /// code's own `minted_by_family`, carried by
-    /// `server::auth::oauth::handle_auth_code_grant` from
-    /// `redeem_auth_code`), or `None` for a login with no session ancestry
+    /// code's own `minted_by_family`, handed back by `redeem_auth_code`),
+    /// or `None` for a login with no session ancestry
     /// (the setup code, an invite redemption, or a plain API key). Both new
     /// tokens carry it, so reuse detection on the ancestor family revokes
     /// this entire descendant session too (`AuthStore::revoke_compromised_family`'s
@@ -32,7 +32,35 @@ impl<S: AuthStore> AuthService<S> {
         client_id: &str,
         minted_by_family: Option<String>,
     ) -> Result<(IssuedToken, IssuedToken), Error> {
-        let family = new_ulid();
+        self.issue_session_in(user_id, client_id, new_ulid(), minted_by_family)
+            .await
+    }
+
+    /// [`Self::issue_session`] for a code [`Self::redeem_auth_code`] just
+    /// consumed: the session joins the family the code was consumed into,
+    /// so a replay of that code revokes exactly this session — and, if the
+    /// replay's sweep lands first, `AuthStore::insert_token` refuses these
+    /// tokens outright.
+    pub async fn issue_session_for_code(
+        &self,
+        code: &RedeemedCode,
+    ) -> Result<(IssuedToken, IssuedToken), Error> {
+        self.issue_session_in(
+            &code.user.id,
+            &code.client_id,
+            code.family_id.clone(),
+            code.minted_by_family.clone(),
+        )
+        .await
+    }
+
+    async fn issue_session_in(
+        &self,
+        user_id: &str,
+        client_id: &str,
+        family: String,
+        minted_by_family: Option<String>,
+    ) -> Result<(IssuedToken, IssuedToken), Error> {
         let access = Self::prepare_token(
             user_id,
             TokenKind::Access,
@@ -212,6 +240,7 @@ impl<S: AuthStore> AuthService<S> {
             consumed_at: None,
             created_at: now_rfc3339(),
             minted_by_family,
+            issued_family_id: None,
         };
         self.store.create_auth_code(&row).await?;
         Ok(IssuedAuthCode {
@@ -223,35 +252,45 @@ impl<S: AuthStore> AuthService<S> {
     /// Redeem an authorization code for the user it was issued to (RFC 6749
     /// §4.1.3 + RFC 7636 §4.6 PKCE verification).
     ///
-    /// Checks, in order: the code is known, unconsumed, unexpired, and that
-    /// `client_id` + `redirect_uri` exactly match what was bound at issue
-    /// time, that the redirect still passes the client's redirect policy
-    /// ([`Self::validate_client_redirect_uri`] — a code persisted under an
-    /// older, looser policy, such as one bound to the out-of-band sentinel,
-    /// is not redeemable), then verifies `code_verifier` against the stored
-    /// S256 challenge. On success the code is atomically marked consumed
+    /// Checks, in order: the code is known and unconsumed, unexpired, and
+    /// that `client_id` + `redirect_uri` exactly match what was bound at
+    /// issue time, that the redirect still passes the client's redirect
+    /// policy ([`Self::validate_client_redirect_uri`] — a code persisted
+    /// under an older, looser policy, such as one bound to the out-of-band
+    /// sentinel, is not redeemable), then verifies `code_verifier` against
+    /// the stored S256 challenge. On success the code is atomically marked
+    /// consumed into a freshly allocated session family
     /// (`AuthStore::consume_auth_code` is a single "consume iff unconsumed"
     /// UPDATE, so a concurrent second redemption attempt always loses the
-    /// race and fails here even if it passed every earlier check) and the
-    /// associated user is returned.
+    /// race and fails here even if it passed every earlier check), and the
+    /// associated user is returned with everything
+    /// [`Self::issue_session_for_code`] needs to mint that session.
+    ///
+    /// **Replay revokes.** A code presented after it was consumed, while
+    /// still unexpired, has leaked: whoever redeemed it first may be the
+    /// attacker. So the session it was consumed into (`issued_family_id`)
+    /// has its whole compromise closure revoked, whichever `client_id`,
+    /// `redirect_uri` or verifier the replay carries — the consumed check
+    /// runs before any of those. A replay that lost the consume race itself
+    /// re-reads the code to find that session. A consumed code presented
+    /// after it expired revokes nothing: by then it is a stale credential,
+    /// not evidence of a leak. The sweep marks the family compromised, so
+    /// a replay that sweeps it before the first exchange inserts its tokens
+    /// leaves no live session either (`AuthStore::insert_token` refuses
+    /// them).
     ///
     /// Every failure returns `Error::Unauthorized` with a distinct message;
     /// the HTTP surface (`server/src/auth/oauth.rs`) maps all of them
     /// uniformly to the RFC 6749 §5.2 `invalid_grant` JSON error — none of
     /// these messages are meant to leak which specific check failed to an
     /// untrusted caller.
-    ///
-    /// Returns the code's own `minted_by_family` alongside the user, so the
-    /// caller (`server::auth::oauth::handle_auth_code_grant`) can pass it to
-    /// `issue_session`, carrying the authorizing credential's session
-    /// ancestry forward onto the new session.
     pub async fn redeem_auth_code(
         &self,
         code: &str,
         client_id: &str,
         redirect_uri: &str,
         code_verifier: &str,
-    ) -> Result<(UserRow, Option<String>), Error> {
+    ) -> Result<RedeemedCode, Error> {
         let hash = hash_secret(code);
         let row = self
             .store
@@ -262,9 +301,8 @@ impl<S: AuthStore> AuthService<S> {
             })?;
 
         if row.consumed_at.is_some() {
-            return Err(Error::Unauthorized {
-                message: "authorization code already used".to_string(),
-            });
+            self.revoke_session_of_replayed_code(&row).await?;
+            return Err(code_already_used());
         }
         if is_expired(&row.expires_at) {
             return Err(Error::Unauthorized {
@@ -295,11 +333,20 @@ impl<S: AuthStore> AuthService<S> {
             });
         }
 
-        let consumed = self.store.consume_auth_code(&row.id).await?;
-        if !consumed {
-            return Err(Error::Unauthorized {
-                message: "authorization code already used".to_string(),
-            });
+        // The family is allocated before the consume and recorded by it, so
+        // a replay arriving at any point after this write knows which
+        // session to revoke — even one whose tokens are not inserted yet.
+        let family_id = new_ulid();
+        if !self.store.consume_auth_code(&row.id, &family_id).await? {
+            // Either a concurrent redemption consumed the code first — this
+            // attempt is then a replay like any other — or it expired in
+            // the meantime, which revokes nothing.
+            if let Some(current) = self.store.find_auth_code_by_hash(&hash).await? {
+                if current.consumed_at.is_some() {
+                    self.revoke_session_of_replayed_code(&current).await?;
+                }
+            }
+            return Err(code_already_used());
         }
 
         let user = self
@@ -309,6 +356,29 @@ impl<S: AuthStore> AuthService<S> {
             .ok_or_else(|| Error::Unauthorized {
                 message: "authorization code's user no longer exists".to_string(),
             })?;
-        Ok((user, row.minted_by_family))
+        Ok(RedeemedCode {
+            user,
+            client_id: row.client_id,
+            family_id,
+            minted_by_family: row.minted_by_family,
+        })
+    }
+
+    /// Revoke the compromise closure of the session a consumed code `row`
+    /// was redeemed into, unless the code has expired since.
+    async fn revoke_session_of_replayed_code(&self, row: &AuthCodeRow) -> Result<(), Error> {
+        if is_expired(&row.expires_at) {
+            return Ok(());
+        }
+        if let Some(family) = &row.issued_family_id {
+            self.store.revoke_compromised_family(family).await?;
+        }
+        Ok(())
+    }
+}
+
+fn code_already_used() -> Error {
+    Error::Unauthorized {
+        message: "authorization code already used".to_string(),
     }
 }

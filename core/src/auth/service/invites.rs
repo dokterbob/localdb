@@ -202,6 +202,7 @@ impl<S: AuthStore> AuthService<S> {
                     consumed_at: None,
                     created_at: now_rfc3339(),
                     minted_by_family: None,
+                    issued_family_id: None,
                 };
                 match self
                     .store

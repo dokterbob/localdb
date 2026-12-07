@@ -1,4 +1,5 @@
 use super::*;
+use localdb_core::auth::RedeemedCode;
 
 // ---------------------------------------------------------------------------
 // POST /token
@@ -127,7 +128,7 @@ async fn handle_auth_code_grant(state: &AppState, form: TokenForm) -> Response {
         );
     }
 
-    let (user, origin) = match state
+    let redeemed = match state
         .auth()
         .redeem_auth_code(&code, &client_id, &redirect_uri, &code_verifier)
         .await
@@ -142,7 +143,7 @@ async fn handle_auth_code_grant(state: &AppState, form: TokenForm) -> Response {
         }
     };
 
-    issue_token_pair(state, &user.id, &client_id, origin).await
+    issue_token_pair(state, &redeemed).await
 }
 
 /// The refresh grant requires `client_id` even though every client here is
@@ -179,24 +180,15 @@ async fn handle_refresh_grant(state: &AppState, form: TokenForm) -> Response {
     }
 }
 
-async fn issue_token_pair(
-    state: &AppState,
-    user_id: &str,
-    client_id: &str,
-    minted_by_family: Option<String>,
-) -> Response {
-    // `issue_session` shares one family between the access and refresh
-    // token, so reuse detection on the refresh token revokes this very
-    // access token too — not just later-rotated replacements.
-    // `minted_by_family` is the authorizing credential's own ancestry (see
-    // `resolve_credential`), so reuse detection on *that* credential's
-    // family reaches this session too, however many hops away. Both tokens
-    // are bound to `client_id`, the client that redeemed the code.
-    let (access, refresh) = match state
-        .auth()
-        .issue_session(user_id, client_id, minted_by_family)
-        .await
-    {
+async fn issue_token_pair(state: &AppState, redeemed: &RedeemedCode) -> Response {
+    // The session shares one family between the access and refresh token —
+    // the family the code was consumed into — so reuse detection on the
+    // refresh token, or a replay of the code, revokes this very access
+    // token too. Its `minted_by_family` is the authorizing credential's own
+    // ancestry (see `resolve_credential`), so reuse detection on *that*
+    // credential's family reaches this session too, however many hops
+    // away. Both tokens are bound to the client that redeemed the code.
+    let (access, refresh) = match state.auth().issue_session_for_code(redeemed).await {
         Ok(pair) => pair,
         Err(e) => return token_error_for_failure(e, "the token request could not be completed"),
     };

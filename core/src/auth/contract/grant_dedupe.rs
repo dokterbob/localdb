@@ -109,6 +109,7 @@ pub async fn redeem_open_invite_and_issue_code_with_a_repeated_store_leaves_one_
         consumed_at: None,
         created_at: rfc3339_from_now(0),
         minted_by_family: None,
+        issued_family_id: None,
     };
 
     let outcome = store

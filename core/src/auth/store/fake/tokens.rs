@@ -41,16 +41,11 @@ pub(super) fn rotate_tokens(
         });
     }
     // Mirrors the real store's conditional insert: a rotation whose new
-    // rows inherit a `minted_by_family` that was compromised in the
-    // meantime must not mint anything, even though the old refresh row
+    // rows inherit a family or `minted_by_family` that was compromised in
+    // the meantime must not mint anything, even though the old refresh row
     // above is eligible to revoke.
-    if let Some(parent) = &refresh.minted_by_family {
-        if inner.compromised_families.contains(parent) {
-            return Err(Error::Unauthorized {
-                message: "session revoked".to_string(),
-            });
-        }
-    }
+    check_not_compromised(inner, refresh)?;
+    check_not_compromised(inner, access)?;
     check_client_exists(inner, refresh)?;
     check_client_exists(inner, access)?;
     inner.tokens[found].revoked_at = Some(crate::auth::rfc3339_from_now(0));
@@ -77,6 +72,21 @@ fn check_client_exists(inner: &FakeAuthStoreInner, token: &AuthTokenRow) -> Resu
     }
 }
 
+/// Mirrors the real store's conditional insert: a token whose own family or
+/// `minted_by_family` is already recorded as compromised is refused.
+fn check_not_compromised(inner: &FakeAuthStoreInner, token: &AuthTokenRow) -> Result<(), Error> {
+    let compromised = [&token.family_id, &token.minted_by_family]
+        .into_iter()
+        .flatten()
+        .any(|family| inner.compromised_families.contains(family));
+    if compromised {
+        return Err(Error::Unauthorized {
+            message: "session revoked".to_string(),
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn insert_token(
     inner: &mut FakeAuthStoreInner,
     token: &AuthTokenRow,
@@ -89,13 +99,7 @@ pub(super) fn insert_token(
         });
     }
     check_client_exists(inner, token)?;
-    if let Some(parent) = &token.minted_by_family {
-        if inner.compromised_families.contains(parent) {
-            return Err(Error::Unauthorized {
-                message: "session revoked".to_string(),
-            });
-        }
-    }
+    check_not_compromised(inner, token)?;
     inner.tokens.push(token.clone());
     Ok(())
 }

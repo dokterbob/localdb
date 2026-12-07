@@ -25,6 +25,7 @@ fn auth_code_for(client_id: &str) -> AuthCodeRow {
         consumed_at: None,
         created_at: OLD_CREATED_AT.to_string(),
         minted_by_family: None,
+        issued_family_id: None,
     }
 }
 

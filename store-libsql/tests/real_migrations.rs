@@ -1171,7 +1171,8 @@ const AUTH_TABLES: [&str; 10] = [
 /// One row in every auth table, including the single-use and revocation
 /// markers and bindings (`access_requests.collected_at`,
 /// `auth_tokens.minted_by_family`, `auth_tokens.client_id`,
-/// `auth_codes.minted_by_family`, `auth_compromised_families`) a partial
+/// `auth_codes.minted_by_family`, `auth_codes.issued_family_id`,
+/// `auth_compromised_families`) a partial
 /// downgrade could otherwise strip while keeping the rows they guard.
 async fn seed_auth_rows(conn: &Connection) {
     let ts = "2026-01-01T00:00:00Z";
@@ -1194,9 +1195,10 @@ async fn seed_auth_rows(conn: &Connection) {
         ),
         format!(
             "INSERT INTO auth_codes (id, client_id, user_id, code_hash, code_challenge, \
-             redirect_uri, expires_at, consumed_at, created_at, minted_by_family) \
+             redirect_uri, expires_at, consumed_at, created_at, minted_by_family, \
+             issued_family_id) \
              VALUES ('code-1', 'client-1', 'admin', 'hash-code', 'challenge', \
-             'http://127.0.0.1/cb', '{ts}', '{ts}', '{ts}', 'fam-1')"
+             'http://127.0.0.1/cb', '{ts}', '{ts}', '{ts}', 'fam-1', 'fam-2')"
         ),
         format!(
             "INSERT INTO auth_compromised_families (family_id, compromised_at) \

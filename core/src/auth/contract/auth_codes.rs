@@ -30,7 +30,7 @@ pub async fn issue_and_redeem_once<S: AuthStore>(store: Arc<S>) {
         .await
         .unwrap();
 
-    let (redeemed, origin) = svc
+    let redeemed = svc
         .redeem_auth_code(
             &issued.secret,
             LOCALDB_CLI_CLIENT_ID,
@@ -39,8 +39,9 @@ pub async fn issue_and_redeem_once<S: AuthStore>(store: Arc<S>) {
         )
         .await
         .unwrap();
-    assert_eq!(redeemed.id, user.id);
-    assert_eq!(origin, None);
+    assert_eq!(redeemed.user.id, user.id);
+    assert_eq!(redeemed.client_id, LOCALDB_CLI_CLIENT_ID);
+    assert_eq!(redeemed.minted_by_family, None);
 }
 
 pub async fn second_redemption_refused<S: AuthStore>(store: Arc<S>) {
@@ -217,6 +218,7 @@ pub async fn expired_code_refused<S: AuthStore>(store: Arc<S>) {
         consumed_at: None,
         created_at: rfc3339_from_now(-3600),
         minted_by_family: None,
+        issued_family_id: None,
     };
     store.create_auth_code(&row).await.unwrap();
 

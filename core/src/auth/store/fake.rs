@@ -47,8 +47,8 @@ struct FakeAuthStoreInner {
     evict_oauth_client_after_finds: Option<(String, usize)>,
     /// Every family ever recorded as compromised by `revoke_compromised_family`
     /// (mirrors the real store's `auth_compromised_families` table): a token
-    /// insert naming one of these as `minted_by_family` is refused, even
-    /// after the sweep that populated it has finished.
+    /// insert naming one of these as its `family_id` or `minted_by_family`
+    /// is refused, even after the sweep that populated it has finished.
     compromised_families: std::collections::HashSet<String>,
 }
 
@@ -345,9 +345,9 @@ impl AuthStore for FakeAuthStore {
         auth_codes::find_auth_code_by_hash(&inner, code_hash)
     }
 
-    async fn consume_auth_code(&self, id: &str) -> Result<bool, Error> {
+    async fn consume_auth_code(&self, id: &str, family_id: &str) -> Result<bool, Error> {
         let mut inner = self.inner.write().await;
-        auth_codes::consume_auth_code(&mut inner, id)
+        auth_codes::consume_auth_code(&mut inner, id, family_id)
     }
 
     async fn create_oauth_client(&self, client: &OAuthClientRow) -> Result<(), Error> {

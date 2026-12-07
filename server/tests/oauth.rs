@@ -227,7 +227,22 @@ async fn full_auth_code_pkce_flow_happy_path() {
     assert_eq!(body["token_type"], "Bearer");
     assert!(body["expires_in"].as_i64().unwrap() > 0);
 
-    // Replayed code must fail — single-use.
+    // The minted access token actually authenticates.
+    let access_token = body["access_token"].as_str().unwrap().to_string();
+    let me = request_with_bearer(
+        app.clone(),
+        Method::GET,
+        "/v1/auth/me",
+        None,
+        Some(&access_token),
+    )
+    .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me_body = json_body(me.into_body()).await;
+    assert_eq!(me_body["name"], "alice");
+
+    // Replayed code must fail — single-use — and, since a replayed code
+    // has leaked, revoke the session the first exchange minted from it.
     let replay = post_form(
         app.clone(),
         "/token",
@@ -244,12 +259,12 @@ async fn full_auth_code_pkce_flow_happy_path() {
     let replay_body = json_body(replay.into_body()).await;
     assert_eq!(replay_body["error"], "invalid_grant");
 
-    // The minted access token actually authenticates.
-    let access_token = body["access_token"].as_str().unwrap().to_string();
     let me = request_with_bearer(app, Method::GET, "/v1/auth/me", None, Some(&access_token)).await;
-    assert_eq!(me.status(), StatusCode::OK);
-    let me_body = json_body(me.into_body()).await;
-    assert_eq!(me_body["name"], "alice");
+    assert_eq!(
+        me.status(),
+        StatusCode::UNAUTHORIZED,
+        "replaying the code must revoke the session minted from it"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -360,6 +375,7 @@ async fn expired_authorization_code_is_invalid_grant() {
         consumed_at: None,
         created_at: localdb_core::auth::rfc3339_from_now(-700),
         minted_by_family: None,
+        issued_family_id: None,
     };
     state.auth_store().create_auth_code(&row).await.unwrap();
 

@@ -170,10 +170,18 @@ pub struct AuthCodeRow {
     /// code (`AuthService::issue_auth_code`), i.e. its parent — `None` for
     /// the setup-code/bootstrap branch, which has no session ancestry.
     /// `AuthService::redeem_auth_code` hands this back so the session it
-    /// creates (`AuthService::issue_session`) carries it forward as its own
-    /// `minted_by_family`, letting reuse detection on the authorizing
-    /// credential's family revoke this descendant session too.
+    /// creates (`AuthService::issue_session_for_code`) carries it forward
+    /// as its own `minted_by_family`, letting reuse detection on the
+    /// authorizing credential's family revoke this descendant session too.
     pub minted_by_family: Option<String>,
+    /// The `family_id` of the session this code was redeemed into, recorded
+    /// together with `consumed_at` (`AuthStore::consume_auth_code`) before
+    /// that session's tokens are minted. Presenting the code again while it
+    /// is still unexpired revokes that session's compromise closure
+    /// (`AuthService::redeem_auth_code`): a replayed code means it leaked,
+    /// and whoever redeemed it first may not be its rightful owner. `None`
+    /// until consumed.
+    pub issued_family_id: Option<String>,
 }
 
 /// A dynamically registered OAuth2 client (RFC 7591).
@@ -395,13 +403,17 @@ pub trait AuthStore: Send + Sync + 'static {
     // Tokens
     // ------------------------------------------------------------------
     /// Insert `token`. Refuses with `Error::Unauthorized` — persisting
-    /// nothing — if `token.minted_by_family` is `Some` and that family has
-    /// already been recorded as compromised (by a concurrent or prior
-    /// `revoke_compromised_family` call): the atomic guard against minting a
-    /// key or session from a credential whose session is revoked between an
-    /// OAuth authorization and the token exchange that redeems it, or
-    /// concurrently with a reuse-detected revocation racing the same insert.
-    /// A `None` `minted_by_family` is never refused. A `Some(client_id)`
+    /// nothing — if `token.family_id` or `token.minted_by_family` names a
+    /// family already recorded as compromised (by a concurrent or prior
+    /// `revoke_compromised_family` call). On `minted_by_family`, it is the
+    /// atomic guard against minting a key or session from a credential
+    /// whose session is revoked between an OAuth authorization and the
+    /// token exchange that redeems it, or concurrently with a
+    /// reuse-detected revocation racing the same insert. On `family_id`, it
+    /// keeps a session from being minted at all once its own family was
+    /// swept — the replay of an authorization code can sweep the family the
+    /// code was consumed into before the exchange that consumed it inserts
+    /// its tokens. `None` never matches. A `Some(client_id)`
     /// must name the built-in client or a row in `oauth_clients` (a foreign
     /// key in the real schema).
     async fn insert_token(&self, token: &AuthTokenRow) -> Result<(), Error>;
@@ -456,14 +468,15 @@ pub trait AuthStore: Send + Sync + 'static {
     async fn find_auth_code_by_hash(&self, code_hash: &str) -> Result<Option<AuthCodeRow>, Error>;
     /// Mark the code consumed iff it is not already consumed and has not
     /// expired (`expires_at >= now`, the same boundary as
-    /// `token::is_expired`), recording `now` as its `consumed_at`. Returns
+    /// `token::is_expired`), recording `now` as its `consumed_at` and
+    /// `family_id` as its `issued_family_id` in the same write. Returns
     /// `true` if this call consumed it, `false` if it was already consumed,
     /// expired, or unknown — this is the atomic "consume-once" guard against
     /// a concurrent-redemption race (see `AuthService::redeem_auth_code`).
     /// Implementations read `now` only once they hold the write (the
     /// writer, a write lock), so a code that expires while the caller waits
     /// for it is never redeemed.
-    async fn consume_auth_code(&self, id: &str) -> Result<bool, Error>;
+    async fn consume_auth_code(&self, id: &str, family_id: &str) -> Result<bool, Error>;
 
     // ------------------------------------------------------------------
     // OAuth2 dynamic client registration (RFC 7591)

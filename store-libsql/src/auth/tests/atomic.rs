@@ -26,6 +26,7 @@ fn make_auth_code(client_id: &str, user_id: &str, code_hash: &str) -> AuthCodeRo
         consumed_at: None,
         created_at: "2026-06-10T12:00:00Z".to_string(),
         minted_by_family: None,
+        issued_family_id: None,
     }
 }
 

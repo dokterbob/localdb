@@ -361,6 +361,7 @@ async fn redeem_auth_code_rejects_a_stored_oob_code() {
         consumed_at: None,
         created_at: crate::auth::rfc3339_from_now(0),
         minted_by_family: None,
+        issued_family_id: None,
     };
     svc.store.create_auth_code(&row).await.unwrap();
 

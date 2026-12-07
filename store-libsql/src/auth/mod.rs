@@ -159,8 +159,8 @@ impl AuthStore for LibsqlAuthStore {
         auth_codes::find_auth_code_by_hash(&self.conn, code_hash).await
     }
 
-    async fn consume_auth_code(&self, id: &str) -> Result<bool, Error> {
-        auth_codes::consume_auth_code(&self.conn, id).await
+    async fn consume_auth_code(&self, id: &str, family_id: &str) -> Result<bool, Error> {
+        auth_codes::consume_auth_code(&self.conn, id, family_id).await
     }
 
     async fn create_oauth_client(&self, client: &OAuthClientRow) -> Result<(), Error> {
