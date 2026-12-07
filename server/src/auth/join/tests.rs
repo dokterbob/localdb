@@ -39,10 +39,7 @@ fn joined_page_escapes_hostile_name_and_shows_the_key_once() {
     assert!(!html.contains("<b>evil</b>"));
     assert!(html.contains("&lt;b&gt;evil&lt;/b&gt;"));
     let occurrences = html.matches("ldb_secret123").count();
-    assert_eq!(
-        occurrences, 1,
-        "the API key must appear exactly once: {html}"
-    );
+    assert_eq!(occurrences, 1, "the API key must appear exactly once");
     assert!(html.contains("docs"));
 }
 

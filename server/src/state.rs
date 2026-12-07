@@ -783,13 +783,15 @@ impl AppState {
         Ok((items, total))
     }
 
-    /// Look up a single document by id, scoped to a caller-visible set of
-    /// already-resolved store ids.
+    /// Look up a single document by id among `store_ids`, the caller's
+    /// selected readable stores, already resolved.
     ///
-    /// `get_document_detail_scoped` applies its own 0/1/many semantics: an
-    /// empty list preserves the cross-store ambiguity error, one id
-    /// SQL-scopes the lookup, and more than one id resolves unscoped followed
-    /// by a membership check.
+    /// Only those stores are searched: one id SQL-scopes the lookup, and
+    /// several are searched one by one, so the ambiguity error means two or
+    /// more of the *selected* stores hold the id, and a document held only
+    /// elsewhere is `ResourceNotFound`. Callers pass a non-empty list —
+    /// `get_document_detail_scoped` treats an empty one as an unscoped,
+    /// every-store lookup, which no caller-scoped read may make.
     pub async fn get_document(
         &self,
         doc_id: &str,

@@ -395,14 +395,17 @@ later if a consumer demands it).
   `source_id`, `content_hash`, `fetched_at`, `normalized_text`, `metadata`) — `normalized_text` is
   the document's reconstructed full text, always present in the response (there is no daemon-side
   equivalent of the CLI's `--text` flag; that's purely a rendering choice on the CLI side, §2).
-  `?store=` gives the same 0/1/many scoping as the CLI's `-s` on `document get` (§2.2): omitted
-  looks the id up across every store (`invalid_request`, 400, if more than one store holds it),
-  exactly one name scopes the lookup unambiguously, and more than one name resolves unscoped then
-  checks the found document's store against the given set; an unknown store name is
-  `store_not_found`, 404. This store-name disambiguation exists in the daemon from day one — unlike
-  #188's known gap on daemon-routed `source remove --store` (syntactic-only validation), `?store=`
-  here is resolved by the handler itself against the real store registry, so the CLI's `-s`
-  semantics on `document get` hold identically whether attached to a daemon or running embedded.
+  `?store=` (repeatable) selects the stores searched, and only stores the caller can read are ever
+  searched (§3.1): omitted, every readable store; given, exactly the named stores (an unknown name
+  is `store_not_found`, 404; a named store the caller cannot read is `forbidden`, 403). The lookup
+  runs against each selected readable store by id — never a global lookup across every store — so
+  `invalid_request` (400) means two or more of _those_ stores hold the id, and a document that
+  exists only outside the selection is `resource_not_found` (404), exactly like one that exists
+  nowhere; with no readable store selected, the answer is `resource_not_found` without any lookup.
+  This store-name disambiguation exists in the daemon from day one — unlike #188's known gap on
+  daemon-routed `source remove --store` (syntactic-only validation), `?store=` here is resolved by
+  the handler itself against the real store registry, so the CLI's `-s` semantics on `document get`
+  hold identically whether attached to a daemon or running embedded.
 - **Feed sources:** `POST /stores/{name}/sources` accepts
   `{kind: "feed", spec: {url, max_entries, fetch_full_content}, preset, refresh}` — `spec` mirrors
   `SourceSpec::Feed` ([02-domain-model.md](02-domain-model.md) §2). Validation failures

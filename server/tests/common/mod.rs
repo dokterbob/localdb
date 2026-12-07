@@ -15,6 +15,8 @@ use server::{build_router, AppState, AuthMode, JobQueue, UrlRefreshScheduler};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+pub(crate) mod invites;
+
 pub(crate) async fn make_app() -> (TempDir, Router) {
     let (dir, _state, router) = make_app_with_mode(AuthMode::Open).await;
     (dir, router)

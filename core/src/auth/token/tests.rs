@@ -23,7 +23,7 @@ fn mint_secret_hash_matches_hash_secret() {
 fn two_minted_secrets_differ() {
     let a = mint_secret();
     let b = mint_secret();
-    assert_ne!(a.secret, b.secret);
+    assert!(a.secret != b.secret, "two minted secrets must differ");
     assert_ne!(a.hash, b.hash);
 }
 
