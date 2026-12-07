@@ -45,8 +45,12 @@ pub mod auth_codes;
 pub mod auth_codes_store;
 pub mod bootstrap;
 pub mod bootstrap_store;
+mod cases;
+pub mod client_binding;
 pub mod clients;
+pub mod code_replay;
 pub mod compromise;
+pub mod grant_dedupe;
 pub mod grants;
 pub mod grants_store;
 mod invite_fixtures;
@@ -59,14 +63,41 @@ pub mod tokens_store;
 pub mod users;
 pub mod users_store;
 
-/// The store name every case that persists a real grant row uses.
-/// `FakeAuthStore` never checks it; `LibsqlAuthStore`'s
-/// `store_grants.store_name` has a `REFERENCES stores(name)` FK, so a
-/// caller instantiating this suite against it must pre-provision a
-/// `stores` row under this exact name before handing the store to
-/// [`auth_store_contract_tests!`] (see
+/// The store every case that persists a real grant row or invite store
+/// entry uses: its id (what grants and invites reference) and its name.
+/// `FakeAuthStore` never checks them; `LibsqlAuthStore`'s
+/// `store_grants.store_id` and `invite_store_grants.store_id` reference
+/// `stores(id)`, so a caller instantiating this suite against it must
+/// pre-provision a `stores` row with exactly this id before handing the
+/// store to [`auth_store_contract_tests!`] (see
 /// `store-libsql/src/auth/contract_tests.rs`).
+pub const SHARED_STORE_ID: &str = "store-docs";
 pub const SHARED_STORE_NAME: &str = "docs";
+
+/// The `stores` row [`SHARED_STORE_ID`] names, `shared`, as the service's
+/// grant and invite methods take it.
+pub fn shared_store() -> crate::StoreRow {
+    crate::StoreRow {
+        id: SHARED_STORE_ID.to_string(),
+        name: SHARED_STORE_NAME.to_string(),
+        visibility: crate::types::StoreVisibility::Shared,
+        backend: "libsql".to_string(),
+        indexing_policy: "{}".to_string(),
+        policy_version: "v1".to_string(),
+        created_at: "2026-06-10T12:00:00Z".to_string(),
+    }
+}
+
+/// A `private` store row that exists in no `stores` table: the service
+/// refuses it before any write, so nothing ever references its id.
+pub fn private_store(name: &str) -> crate::StoreRow {
+    crate::StoreRow {
+        id: format!("store-{name}"),
+        name: name.to_string(),
+        visibility: crate::types::StoreVisibility::Private,
+        ..shared_store()
+    }
+}
 
 /// Expand to one `#[tokio::test(flavor = "multi_thread", worker_threads =
 /// 4)]` per contract case — see this module's doc comment for `$factory`'s
@@ -157,6 +188,14 @@ macro_rules! auth_store_contract_tests {
             $crate::auth::contract::tokens::logout_revokes_family_but_not_a_minted_key(store)
                 .await;
         }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn tokens_revoked_but_never_rotated_refresh_token_is_not_reuse() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::tokens::revoked_but_never_rotated_refresh_token_is_not_reuse(
+                store,
+            )
+            .await;
+        }
 
         // -------------------------------------------------------------
         // Tokens — direct store-level cases
@@ -170,6 +209,14 @@ macro_rules! auth_store_contract_tests {
         async fn tokens_store_rotate_already_rotated_refresh_token_direct() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::tokens_store::rotate_already_rotated_refresh_token_direct(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn tokens_store_rotate_revoked_unsuperseded_refresh_token_direct() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::tokens_store::rotate_revoked_unsuperseded_refresh_token_direct(
                 store,
             )
             .await;
@@ -522,6 +569,12 @@ macro_rules! auth_store_contract_tests {
             .await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn auth_codes_store_consume_expired_code_direct_is_false() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::auth_codes_store::consume_expired_code_direct_is_false(store)
+                .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn auth_codes_store_consume_unknown_id_direct_is_false() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::auth_codes_store::consume_unknown_id_direct_is_false(store)
@@ -661,6 +714,14 @@ macro_rules! auth_store_contract_tests {
             $crate::auth::contract::invites_closed::deny_sets_denied_outcome(store).await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn invites_closed_poll_after_the_approved_user_was_deleted_is_denied() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::invites_closed::poll_after_the_approved_user_was_deleted_is_denied(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn invites_closed_poll_before_decision_is_pending() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::invites_closed::poll_before_decision_is_pending(store).await;
@@ -784,6 +845,22 @@ macro_rules! auth_store_contract_tests {
             .await;
         }
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn invites_closed_store_collect_access_request_for_a_deleted_user_writes_nothing() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::invites_closed_store::collect_access_request_for_a_deleted_user_writes_nothing(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn invites_closed_store_collect_access_request_for_another_user_writes_nothing() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::invites_closed_store::collect_access_request_for_another_user_writes_nothing(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn invites_closed_store_collect_access_request_unknown_id_is_false() {
             let (store, _guard) = ($factory)().await;
             $crate::auth::contract::invites_closed_store::collect_access_request_unknown_id_is_false(
@@ -833,5 +910,61 @@ macro_rules! auth_store_contract_tests {
             )
             .await;
         }
+        // -------------------------------------------------------------
+        // Grant dedupe
+        // -------------------------------------------------------------
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_grant_store_twice_keeps_one_row_from_the_later_grantor() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::grant_store_twice_keeps_one_row_from_the_later_grantor(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_redeem_open_invite_with_a_repeated_store_leaves_one_row() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::redeem_open_invite_with_a_repeated_store_leaves_one_row(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_redeem_open_invite_and_issue_code_with_a_repeated_store_leaves_one_row(
+        ) {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::redeem_open_invite_and_issue_code_with_a_repeated_store_leaves_one_row(
+                store,
+            )
+            .await;
+        }
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn grant_dedupe_approve_access_request_with_a_repeated_store_leaves_one_row() {
+            let (store, _guard) = ($factory)().await;
+            $crate::auth::contract::grant_dedupe::approve_access_request_with_a_repeated_store_leaves_one_row(
+                store,
+            )
+            .await;
+        }
+        $crate::auth_store_contract_cases!($factory, invites_open_store:
+            redeem_open_invite_direct_refuses_an_uninsertable_credential,
+        );
+        $crate::auth_store_contract_cases!($factory, client_binding:
+            binding_survives_two_rotations,
+            mismatched_client_refused_without_rotation_or_sweep,
+            unbound_refresh_token_refused_without_sweep,
+            api_keys_carry_no_client,
+            deleting_a_client_deletes_its_tokens,
+            superseded_token_presented_by_another_client_still_sweeps,
+        );
+        $crate::auth_store_contract_cases!($factory, code_replay:
+            replay_revokes_session_and_keys_minted_under_it,
+            replay_ahead_of_the_session_leaves_none_live,
+            concurrent_redemptions_leave_no_live_session,
+            expired_replay_does_not_sweep,
+            wrong_client_replay_still_sweeps,
+            replay_check_alone_sweeps_a_consumed_code,
+            replay_check_alone_spares_an_unconsumed_code,
+        );
     };
 }

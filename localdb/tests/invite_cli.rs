@@ -8,8 +8,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
+/// The `localdb` binary, with nothing inherited from the caller's
+/// environment that would point it at a real daemon or its credentials —
+/// a test that wants a daemon sets these itself.
 fn cmd() -> Command {
-    Command::cargo_bin("localdb").expect("localdb binary must exist")
+    let mut c = Command::cargo_bin("localdb").expect("localdb binary must exist");
+    c.env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
+    c
 }
 
 fn cmd_with_dir(dir: &TempDir) -> Command {
@@ -23,7 +29,9 @@ fn write_default_config(dir: &TempDir) {
     std::fs::create_dir_all(&data_dir).unwrap();
     let config = format!(
         "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n",
-        data_dir.to_string_lossy()
+        // A JSON string is a valid YAML double-quoted scalar, so a temp path
+        // containing `: ` or `#` still parses.
+        serde_json::to_string(&data_dir).unwrap()
     );
     std::fs::write(dir.path().join("config.yaml"), &config).unwrap();
 }
@@ -360,6 +368,59 @@ fn invite_create_list_revoke_direct_db() {
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(v["invites"][0]["revoked_at"].is_string());
+}
+
+/// A store named twice on `invite create` is granted once, and the
+/// embedded JSON reports it once — the same refs `invite list` shows.
+#[test]
+fn invite_create_with_a_repeated_store_reports_it_once_direct_db() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    cmd_with_dir(&dir)
+        .args(["store", "add", "team"])
+        .assert()
+        .success();
+    let db_path = dir.path().join("data").join("localdb.db");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let db = libsql::Builder::new_local(db_path.to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        db.connect()
+            .unwrap()
+            .execute(
+                "UPDATE stores SET visibility = 'shared' WHERE name = 'team'",
+                (),
+            )
+            .await
+            .unwrap();
+    });
+
+    let output = cmd_with_dir(&dir)
+        .args([
+            "--json", "invite", "create", "--mode", "open", "--store", "team", "--store", "team",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "invite create (direct-db) should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let created: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let grants = created["store_grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 1, "a repeated store must be reported once");
+    assert_eq!(grants[0]["name"], "team");
+
+    let output = cmd_with_dir(&dir)
+        .args(["--json", "invite", "list"])
+        .output()
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        listed["invites"][0]["store_grants"],
+        created["store_grants"]
+    );
 }
 
 /// Insert a pending `access_requests` row directly into the unified sqlite

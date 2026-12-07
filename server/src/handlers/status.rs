@@ -116,10 +116,10 @@ pub async fn get_status(
     let mut scoped_stores = resolve_status_scope(&state, &query.store).await?;
     if !query.store.is_empty() {
         for store in &scoped_stores {
-            principal.require_read_store(&store.name, store.visibility.clone())?;
+            principal.require_read_store(&store.id, &store.name, store.visibility.clone())?;
         }
     }
-    scoped_stores.retain(|s| principal.can_read_store(&s.name, s.visibility.clone()));
+    scoped_stores.retain(|s| principal.can_read_store(&s.id, s.visibility.clone()));
     let store_count = scoped_stores.len();
 
     let mut source_count = 0;
@@ -129,7 +129,7 @@ pub async fn get_status(
         // store's source listing failing (e.g. a corrupt or mid-migration
         // store) must not blank out the whole status report — it simply
         // doesn't contribute to `source_count`.
-        if let Ok(sources) = state.list_sources(&store.name).await {
+        if let Ok(sources) = state.list_sources(store).await {
             source_count += sources.len();
         }
 
@@ -149,7 +149,7 @@ pub async fn get_status(
         });
     }
 
-    let jobs = state.job_queue().list_jobs().await;
+    let jobs = state.job_queue().list_jobs_with_store_ids().await;
 
     let database = if principal.role == Role::Admin {
         let db_path = state.data_dir().join("localdb.db");
@@ -180,13 +180,16 @@ pub async fn get_status(
         job_count: if principal.role == Role::Admin {
             jobs.len()
         } else {
-            // `IndexJob.store_id` actually holds the store *name* —
-            // `JobQueue::submit` is always called with `&store_row.name`
-            // (`handlers::jobs::create_job`, `scheduler::UrlRefreshScheduler::tick`)
-            // — so a member's job count must compare against `s.name`, not
-            // `s.id`, or it is always zero.
+            // Matched on the store row each job was submitted for, never on
+            // `IndexJob.store_id` (the store's name): a job on a deleted
+            // store must not count toward a different store that later took
+            // its name.
             jobs.iter()
-                .filter(|j| scoped_stores.iter().any(|s| s.name == j.store_id))
+                .filter(|(_, row_id)| {
+                    row_id
+                        .as_deref()
+                        .is_some_and(|row_id| scoped_stores.iter().any(|s| s.id == row_id))
+                })
                 .count()
         },
         stores,

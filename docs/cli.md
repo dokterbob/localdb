@@ -397,9 +397,22 @@ Arguments:
 ```
 
 Grants `<USER>` read access to `<STORE>`, which must be `shared`-visibility — `private` stores are
-admin-only and rejected with `forbidden` (exit `6`). Routed to a running daemon (admin bearer
-required) when one is reachable; falls back to a direct database write otherwise, same pattern as
-`store add`/`remove`.
+admin-only and rejected with `forbidden` (exit `6`); an unknown store is `store_not_found` (exit
+`3`). Routed to a running daemon (admin bearer required) when one is reachable; falls back to a
+direct database write otherwise, same pattern as `store add`/`remove`. The grant is recorded against
+the store's id, not its name: a store removed and re-added under the same name starts with no
+grants. With `--json`, the store is reported as an `{id, name}` object:
+
+```json
+{
+  "status": "ok",
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "shared-docs" },
+  "user": "alice"
+}
+```
+
+(Through a daemon, `--json` prints the daemon's grant object, whose `store` field has the same
+shape.)
 
 ```
 $ localdb store grant shared-docs alice
@@ -419,7 +432,17 @@ Arguments:
 ```
 
 Destructive, so it prompts for confirmation (`-y`/`--yes` skips the prompt; non-interactive without
-`--yes` is `invalid_request`, exit 2) — the same rule `store remove` applies.
+`--yes` is `invalid_request`, exit 2) — the same rule `store remove` applies. An unknown store is
+`store_not_found` (exit `3`). With `--json`, the store is reported as the same `{id, name}` object
+`store grant --json` reports, through a daemon or not:
+
+```json
+{
+  "status": "ok",
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "shared-docs" },
+  "user": "alice"
+}
+```
 
 ```
 $ localdb store revoke shared-docs alice
@@ -444,10 +467,14 @@ Options:
       --no-browser             Don't open a browser automatically. The sign-in URL is always
                                printed; open it anywhere, then paste the address the browser ends
                                on (or the code) back here if it cannot reach this machine
-      --invite <INVITE>         Redeem an invite token instead of an interactive login
+      --invite <TOKEN|->        Redeem an invite token instead of an interactive login; `-`
+                                reads it from stdin
       --name <NAME>             The requested user name for --invite (default: the OS login
-                                 name)
+                                 name). Requires --invite
 ```
+
+`--url` must be an absolute `http`/`https` base URL without a user name or password, query or
+fragment; anything else is a usage error (exit 2) that does not repeat the URL.
 
 Without `--invite`, drives the OAuth2 authorization-code + PKCE flow: prints the daemon's
 `/authorize` sign-in URL to **stderr**, opens it in a browser, and starts a local loopback listener
@@ -464,8 +491,13 @@ for the browser's redirect. Login completes from whichever valid result arrives 
 The resulting code is exchanged for an access + refresh token pair at `/token`, and both are cached
 in `credentials.json`. If `/token` rejects a pasted code with `invalid_grant` (a wrong, expired or
 already used code), login says why and prompts again, keeping the same listener and deadline; the
-browser's redirect can still complete it. Any other failure of the exchange (the daemon unreachable,
-a server error) ends the login, because the daemon may already have used the code.
+browser's redirect can still complete it. If the daemon's rate limiter answers `/token` with `429`,
+the code was never looked at, so login waits the `Retry-After` delay (clamped to between 1 and 60
+seconds) and sends the same exchange again, for as long as that wait ends before the login's
+deadline; once it would not, or the wait wakes past the deadline, login exits 5 with `rate_limited`.
+Any other failure of the exchange (the daemon unreachable, a server error) ends the login, because
+the daemon may already have used the code. A failure is described from the OAuth `error` code alone;
+the response's `error_description` is not printed, since whatever answers `/token` chooses its text.
 
 `--no-browser` only skips opening the browser; the URL is printed either way, and it is the fallback
 whenever no browser opens. The opener's output never reaches stdout. On macOS and Windows it always
@@ -504,12 +536,25 @@ parses: a missing file is fine (the first login creates it), but an unreadable o
 fails immediately with a message naming the file (exit 2), before the browser flow or the invite
 redemption begins. The check does not prove the final write will succeed. Without this check, a
 malformed file would only surface at the very end, after the flow had already consumed a one-time
-authorization code, a bootstrap setup code, or an invite's single use.
+authorization code, a bootstrap setup code, or an invite's single use. The same check refuses a
+`credentials.json` whose permissions give group or other any access (fix with `chmod 600`, as the
+message says) or whose `version` this build does not read; other commands then warn and send no
+cached credential rather than use it. A cached credential is only ever sent to the exact daemon base
+URL it was stored for — not to another daemon served under a path of the same origin.
 
 With `--invite <token>` (T6): redeems the invite directly against `POST /v1/invites/redeem` — no
-browser round trip. `open`-mode invites persist the redeemed API key immediately; `closed`-mode
-invites print a "waiting for admin approval" message and poll until an admin approves (credential
-persisted) or denies (non-zero exit).
+browser round trip. A command line is visible to other users of the same machine (`ps`), so on a
+shared machine pass `--invite -` and give the token on stdin instead. When stdin is a terminal,
+`login` shows an `Invite token:` prompt and reads the token with echo off on the process's
+controlling terminal (`/dev/tty` on Unix, the console's `CONIN$`/`CONOUT$` on Windows), which need
+not be the terminal stdin is attached to, so it never appears on screen or in the scrollback,
+wherever stderr is redirected. When stdin is a pipe or a file it takes the first line, with no
+prompt (`localdb login --invite - < token.txt`). An empty token is a usage error (exit 2), and so is
+having no controlling terminal or one that cannot be switched to hidden input (some Windows
+pseudo-terminals, such as mintty's): pipe the token in instead (`... | localdb login --invite -`);
+the token is never read with echo on. `open`-mode invites persist the redeemed API key immediately;
+`closed`-mode invites print a "waiting for admin approval" message and poll until an admin approves
+(credential persisted) or denies (non-zero exit).
 
 On success (either path), `login` looks up the caller's resolved identity via `GET /v1/auth/me`,
 using the bearer the login flow just obtained, and reports it. This lookup is best-effort: the
@@ -555,9 +600,13 @@ Options:
       --url <URL>  Daemon base URL (default: auto-detected running daemon)
 ```
 
-Calls `POST /revoke` for the cached credentials and removes the entry only after successful
-revocation. A network or server failure returns an error and retains the cache so logout can be
-retried. Logout affects those credentials, not separate sessions on other clients.
+Calls `POST /revoke` for the cached credentials (the refresh token first, which also revokes its
+paired access token) and removes the entry only after successful revocation. A revocation the
+daemon's rate limiter refuses (`429`) is resent after its `Retry-After`, clamped to between 1 and 60
+seconds, for up to 60 seconds in total. A network or server failure, a redirect (a `3xx` from a
+gateway in front of the daemon is never followed), or a rate limit that outlasts that deadline,
+returns an error and retains the cache so logout can be retried. Logout affects those credentials,
+not separate sessions on other clients.
 
 Credential mutations are serialized across CLI processes. Concurrent commands share one token
 refresh, and updates preserve credentials for other servers.
@@ -565,7 +614,9 @@ refresh, and updates preserve credentials for other servers.
 **Refresh timing.** Every daemon-bound command refreshes an expired, or about-to-expire, cached
 access token before sending its request — not only after a `401`. A request still retries once more
 on an outright `401` as a backstop (a token revoked out of band, or one that expired mid-flight). A
-still-valid, not-soon-to-expire token needs no lock file and no writable `credentials.json`.
+still-valid, not-soon-to-expire token needs no lock file and no writable `credentials.json`. The
+refresh names the built-in `localdb-cli` client, the only client a session from `localdb login` is
+bound to.
 
 ---
 
@@ -721,12 +772,15 @@ Usage: localdb invite create [OPTIONS]
 Options:
       --mode <MODE>          "open" (redeem creates the user immediately) or "closed" (redeem
                               files a pending access request for admin approval) [default: open]
-      --store <STORES>       Store(s) to grant the resulting user read access to (repeatable;
-                              must be `shared` stores)
       --expires <EXPIRES>    Expiry as a human-readable duration (e.g. "7d", "24h", "30m");
                               omit for no expiry
       --max-uses <MAX_USES>  How many times this invite may be redeemed [default: 1]
 ```
+
+The global `--store`/`-s` (repeatable) names the stores the invite grants the resulting user read
+access to; they must be `shared` stores. The invite records the stores' ids: a store removed before
+the invite is redeemed is silently dropped from it, and a store re-added under the same name is not
+part of it.
 
 Prints a show-once plaintext token plus a ready-made join URL (`{base}/join?invite=<token>`) a human
 can open directly in a browser — the standalone join page, not the OAuth consent page, since the
@@ -755,6 +809,27 @@ Approved; user carol created
 
 $ localdb invite deny 01K...
 Denied request 01K...
+```
+
+With `--json`, `invite list` (and `invite create`) report each invite's stores as `{id, name}`
+objects under `store_grants`, the same shape as the daemon's `GET /v1/invites`:
+
+```json
+{
+  "invites": [
+    {
+      "id": "01K...",
+      "mode": "open",
+      "store_grants": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "shared-docs" }],
+      "max_uses": 1,
+      "uses": 0,
+      "expires_at": "2026-07-15T12:00:00Z",
+      "revoked_at": null,
+      "created_by": "01ARZ3NDEKTSV4RRFFQ69G5ADM",
+      "created_at": "2026-07-08T12:00:00Z"
+    }
+  ]
+}
 ```
 
 `closed`-mode invites file a pending `AccessRequest` on redemption instead of creating a user
@@ -1480,8 +1555,8 @@ framework entirely, is reportable state, not an error.
 
 ```
 $ localdb db status
-schema version: 4 (this binary's head: 12, baseline: 4)
-8 pending migrations; run `localdb db migrate`
+schema version: 4 (this binary's head: 9, baseline: 4)
+5 pending migrations; run `localdb db migrate`
 history:
   v4 baseline  applied 2026-08-25T17:07:04Z  (not downgradable: baseline schema predates the migration framework; cannot downgrade below v4)
 ```
@@ -1497,8 +1572,8 @@ reported distinctly, never as "up to date":
 
 ```
 $ localdb db status
-schema version: 0 (this binary's head: 12, baseline: 4)
-store exists but is uninitialized (no schema yet); any normal localdb command, or `localdb db migrate`, will initialize it to v12
+schema version: 0 (this binary's head: 9, baseline: 4)
+store exists but is uninitialized (no schema yet); any normal localdb command, or `localdb db migrate`, will initialize it to v9
 ```
 
 `--json` sets `"uninitialized": true` for this case. `pending` stays `0` rather than reporting
@@ -1555,11 +1630,11 @@ lost — so it prompts first:
 ```
 $ localdb db migrate
 This store's schema (v2) predates the migration baseline (v4); migrating it erases ALL indexed data and rebuilds from scratch. Continue? [y/N] y
-rebuilt legacy store: v2 -> v12 (all indexed data erased)
+rebuilt legacy store: v2 -> v9 (all indexed data erased)
 hint: run `localdb index` to re-index stale content
 ```
 
-(the rebuild drops and recreates the schema directly at this binary's head version — v12 here — not
+(the rebuild drops and recreates the schema directly at this binary's head version — v9 here — not
 at the baseline; a legacy rebuild always marks derived data stale, so the re-index hint always
 follows it)
 
@@ -1594,11 +1669,8 @@ non-interactive rule as `migrate`):
 ```
 $ localdb db downgrade --to 8
 This reverses the store's schema to version 8, replaying stored down-SQL and discarding any data or structure introduced by later migrations. Continue? [y/N] y
-downgraded migration v12 'add_session_ancestry' in 1ms
-downgraded migration v11 'add_pending_bootstrap' in 1ms
-downgraded migration v10 'add_access_requests_collected_at_column' in 3ms
 downgraded migration v9 'create_auth_tables' in 8ms
-downgraded: v12 -> v8 (4 steps)
+downgraded: v9 -> v8 (1 step)
 ```
 
 An **impossible** target is checked and refused — exit `2`, store untouched — before that

@@ -37,9 +37,29 @@ pub trait BearerSource: Send + Sync + 'static {
     /// Force a refresh because `rejected` (the token a request just sent)
     /// was turned down by the upstream. Returns the replacement, or `None`
     /// if no replacement is available — in which case the caller must not
-    /// retry.
-    async fn refresh(&self, rejected: &str) -> Option<String>;
+    /// retry. `Err(RefreshRateLimited)` means the token endpoint refused the
+    /// refresh before looking at it: no replacement now, but the session is
+    /// not over.
+    async fn refresh(&self, rejected: &str) -> Result<Option<String>, RefreshRateLimited>;
 }
+
+/// A [`BearerSource::refresh`] the token endpoint rate-limited: the refresh
+/// credential is unspent, so the caller should report a retryable
+/// condition, not a missing login.
+///
+/// [`RefreshingHttpClient`] fails the request whose refresh this was with
+/// it (inside [`StreamableHttpError::Io`]), so whoever made that request
+/// can tell it from a rejected login by that request's own error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshRateLimited;
+
+impl std::fmt::Display for RefreshRateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the token endpoint rate-limited the bearer refresh")
+    }
+}
+
+impl std::error::Error for RefreshRateLimited {}
 
 /// A fixed bearer token, never refreshed — for a caller that holds its own
 /// secret outside the credentials-file refresh flow (a static
@@ -52,9 +72,28 @@ impl BearerSource for StaticBearer {
         Some(self.0.clone())
     }
 
-    async fn refresh(&self, _rejected: &str) -> Option<String> {
-        None
+    async fn refresh(&self, _rejected: &str) -> Result<Option<String>, RefreshRateLimited> {
+        Ok(None)
     }
+}
+
+/// The `reqwest::Client` every upstream transport is built on, with or
+/// without a bearer.
+///
+/// Mirrors rmcp's own default Streamable HTTP client
+/// (`StreamableHttpClientTransport::from_config`) in disabling idle
+/// connection pooling, which avoids a ~40ms stall from TCP Delayed ACK on
+/// Linux when a previous response body wasn't fully drained before the pool
+/// tried to reuse the connection. Unlike that default it never follows a
+/// redirect: one to another path on the same origin would otherwise carry
+/// the bearer — or, without one, the proxied MCP traffic — to whatever
+/// serves that path.
+pub(crate) fn upstream_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("building the proxy's reqwest client")
 }
 
 /// An `rmcp::StreamableHttpClient` that asks a [`BearerSource`] for a token
@@ -73,15 +112,7 @@ pub(crate) struct RefreshingHttpClient {
 impl RefreshingHttpClient {
     pub(crate) fn new(source: Arc<dyn BearerSource>) -> Self {
         Self {
-            // Mirrors rmcp's own default Streamable HTTP client
-            // (`StreamableHttpClientTransport::from_config`): disables idle
-            // connection pooling, which avoids a ~40ms stall from TCP
-            // Delayed ACK on Linux when a previous response body wasn't
-            // fully drained before the pool tried to reuse the connection.
-            inner: reqwest::Client::builder()
-                .pool_max_idle_per_host(0)
-                .build()
-                .expect("building the proxy's reqwest client"),
+            inner: upstream_http_client(),
             source,
         }
     }
@@ -110,7 +141,7 @@ impl StreamableHttpClient for RefreshingHttpClient {
         .await;
         match first {
             Err(err) if is_auth_rejection(&err) => match self.retry_token(sent).await {
-                Some(new) => {
+                Ok(Some(new)) => {
                     <reqwest::Client as StreamableHttpClient>::post_message(
                         &self.inner,
                         uri,
@@ -121,7 +152,10 @@ impl StreamableHttpClient for RefreshingHttpClient {
                     )
                     .await
                 }
-                None => Err(err),
+                Ok(None) => Err(err),
+                Err(rate_limited) => {
+                    Err(StreamableHttpError::Io(std::io::Error::other(rate_limited)))
+                }
             },
             other => other,
         }
@@ -167,8 +201,11 @@ impl StreamableHttpClient for RefreshingHttpClient {
         )
         .await;
         match first {
+            // A rate-limited refresh ends the stream with the upstream's own
+            // rejection: nothing waits on this background request's
+            // outcome, so there is no caller to tell the two apart for.
             Err(err) if is_auth_rejection(&err) => match self.retry_token(sent).await {
-                Some(new) => {
+                Ok(Some(new)) => {
                     <reqwest::Client as StreamableHttpClient>::get_stream(
                         &self.inner,
                         uri,
@@ -179,7 +216,7 @@ impl StreamableHttpClient for RefreshingHttpClient {
                     )
                     .await
                 }
-                None => Err(err),
+                Ok(None) | Err(RefreshRateLimited) => Err(err),
             },
             other => other,
         }
@@ -201,15 +238,33 @@ pub(super) fn is_auth_rejection(error: &StreamableHttpError<reqwest::Error>) -> 
     }
 }
 
+/// True when a request failed because its bearer was rejected and the
+/// refresh that would have replaced it was rate-limited: the
+/// [`RefreshRateLimited`] `post_message` fails that request with.
+pub(super) fn is_refresh_rate_limited(error: &StreamableHttpError<reqwest::Error>) -> bool {
+    matches!(
+        error,
+        StreamableHttpError::Io(io) if io.get_ref().is_some_and(|e| e.is::<RefreshRateLimited>())
+    )
+}
+
 impl RefreshingHttpClient {
-    /// The replacement token for a single retry, or `None` when the caller
-    /// must give up: no token was sent in the first place, the source has
-    /// nothing new to offer, or it handed back the exact token that was
+    /// The replacement token for a single retry, or `Ok(None)` when the
+    /// caller must give up: no token was sent in the first place, the source
+    /// has nothing new to offer, or it handed back the exact token that was
     /// just rejected (retrying with the same token would just fail again).
-    async fn retry_token(&self, sent: Option<String>) -> Option<String> {
-        let old = sent?;
-        let new = self.source.refresh(&old).await?;
-        (new != old).then_some(new)
+    /// `Err` when the source's refresh was rate-limited.
+    pub(super) async fn retry_token(
+        &self,
+        sent: Option<String>,
+    ) -> Result<Option<String>, RefreshRateLimited> {
+        let Some(old) = sent else {
+            return Ok(None);
+        };
+        let Some(new) = self.source.refresh(&old).await? else {
+            return Ok(None);
+        };
+        Ok((new != old).then_some(new))
     }
 }
 

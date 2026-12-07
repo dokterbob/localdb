@@ -67,7 +67,7 @@ pub async fn list_keys(
 
 /// The show-once response to `POST /v1/users/{id}/keys`: the plaintext
 /// secret is never persisted or retrievable again after this response (D1).
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct CreateKeyResponse {
     pub id: String,
     pub secret: String,

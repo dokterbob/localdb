@@ -72,8 +72,9 @@
 //! `Done`/`Failed` jobs once their
 //! count exceeds [`MAX_TERMINAL_JOBS`], so a long-running daemon's job
 //! history doesn't grow without bound — except jobs terminal for less than
-//! [`TERMINAL_RETENTION_GRACE_SECS`], which are never evicted (covering a
-//! submitter's first post-submit attach/poll).
+//! [`TERMINAL_RETENTION_GRACE_SECS`](registry::TERMINAL_RETENTION_GRACE_SECS),
+//! which are never evicted (covering a submitter's first post-submit
+//! attach/poll).
 //! See `evict_oldest_terminal_jobs_over_cap`.
 
 use std::collections::HashMap;
@@ -90,6 +91,11 @@ use localdb_core::{
     complete_index_job, create_index_job, fail_index_job, fail_index_job_with_error,
     start_index_job, Error, IndexJob, IndexJobScope, IndexJobState, IndexJobStats, ProgressEvent,
     ProgressSink,
+};
+
+use registry::{
+    evict_oldest_terminal_jobs_over_cap, terminal_eviction_cutoff, JobRegistry, RegisteredJob,
+    MAX_TERMINAL_JOBS,
 };
 
 /// Maximum number of pending jobs in the channel.
@@ -129,56 +135,6 @@ pub enum JobEvent {
     Terminal(Box<IndexJob>),
 }
 
-/// Maximum number of terminal (`Done`/`Failed`) jobs retained in the
-/// registry. Pending/Running
-/// jobs are never evicted regardless of this cap — only completed history
-/// is bounded. Without this, a long-running daemon with scheduled URL/feed
-/// refreshes would grow the registry without bound, and `GET /v1/jobs`
-/// clones+serializes the whole thing on every call. Jobs are an ephemeral
-/// operational record, not a permanent history — see
-/// `evict_oldest_terminal_jobs_over_cap` and specs/05-surfaces.md's
-/// `GET /jobs`/`GET /jobs/{id}` entries for the resulting contract (an
-/// evicted job's id eventually 404s).
-///
-/// The cap is a target, not a hard ceiling: jobs terminal for less than
-/// [`TERMINAL_RETENTION_GRACE_SECS`] are never evicted, so a burst of >cap
-/// completions inside the grace window can
-/// exceed it temporarily — bounded by the burst itself, and trimmed back to
-/// the cap as entries age past the grace.
-const MAX_TERMINAL_JOBS: usize = 200;
-
-/// How long a terminal job is immune to eviction after completing, regardless
-/// of `MAX_TERMINAL_JOBS` pressure.
-///
-/// Covers the submit→first-attach window that in-band terminal delivery
-/// ([`JobEvent::Terminal`]) cannot: a daemon client can only subscribe to
-/// `GET /v1/jobs/{id}/events` (or start polling `GET /v1/jobs/{id}`) after
-/// `POST /v1/jobs` has returned, so a job that completes and is evicted in
-/// that gap would 404 its own submitter's very first attach request. With
-/// the grace, the client's first request always still finds the job (any
-/// realistic submit→attach latency is far under a minute); once attached,
-/// the SSE stream's terminal frame is delivered in-band and eviction is
-/// irrelevant. `job_exec::run_job` never finishes meaningfully faster than
-/// the grace on a non-trivial store anyway — this exists for the empty/tiny
-/// store case where a job can complete in milliseconds.
-const TERMINAL_RETENTION_GRACE_SECS: u64 = 60;
-
-/// The eviction cutoff for "now": terminal jobs whose `completed_at` is at
-/// or after this instant are within [`TERMINAL_RETENTION_GRACE_SECS`] and
-/// must not be evicted. Same fixed-width RFC 3339 shape as `completed_at`
-/// itself (`localdb_core::ingestion::now_rfc3339`), so plain string
-/// comparison orders correctly.
-fn terminal_eviction_cutoff() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    localdb_core::ingestion::format_secs_rfc3339(
-        now_secs.saturating_sub(TERMINAL_RETENTION_GRACE_SECS),
-    )
-}
-
 /// A pinned, boxed future producing a job's final stats (or a typed error) —
 /// the async equivalent of the old synchronous `JobTask` closure.
 ///
@@ -211,9 +167,6 @@ struct QueuedJob {
     /// `CancellationToken` is `Arc`-backed.
     cancel_token: CancellationToken,
 }
-
-/// Shared job registry: job_id → IndexJob.
-pub type JobRegistry = Arc<RwLock<HashMap<String, IndexJob>>>;
 
 /// Shared set of store ids with a job currently queued or running.
 type InFlightSet = Arc<RwLock<HashSet<String>>>;
@@ -390,6 +343,22 @@ impl JobQueue {
         F: FnOnce(ProgressSink) -> Fut + Send + 'static,
         Fut: Future<Output = Result<IndexJobStats, Error>> + Send + 'static,
     {
+        self.submit_recording(store_id, None, scope, task).await
+    }
+
+    /// [`Self::submit`], recording `store_row_id` (when known) in the job's
+    /// registry entry.
+    async fn submit_recording<F, Fut>(
+        &self,
+        store_id: &str,
+        store_row_id: Option<String>,
+        scope: IndexJobScope,
+        task: F,
+    ) -> Result<IndexJob, Error>
+    where
+        F: FnOnce(ProgressSink) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<IndexJobStats, Error>> + Send + 'static,
+    {
         {
             let mut inflight = self.inflight.write().await;
             if !inflight.insert(store_id.to_string()) {
@@ -438,8 +407,11 @@ impl JobQueue {
         // the job up (which is what makes cancelling a still-`Pending` job
         // possible at all).
         {
-            let mut reg = self.registry.write().await;
-            reg.insert(job_id.clone(), job.clone());
+            let entry = RegisteredJob {
+                job: job.clone(),
+                store_row_id,
+            };
+            self.registry.write().await.insert(job_id.clone(), entry);
         }
 
         let sink: ProgressSink = {
@@ -467,7 +439,7 @@ impl JobQueue {
             inflight.remove(store_id);
             let terminal_snapshot = {
                 let mut reg = self.registry.write().await;
-                if let Some(j) = reg.get_mut(&job_id) {
+                if let Some(j) = reg.get_mut(&job_id).map(|e| &mut e.job) {
                     fail_index_job(j, "job queue is full or closed".to_string());
                 }
                 // This is a terminal write too — every path that can move a
@@ -483,7 +455,7 @@ impl JobQueue {
                 // terminal — `protect_id` above guarantees the entry is
                 // still present here (see `process_job`'s teardown for the
                 // same pattern and why).
-                reg.get(&job_id).cloned()
+                reg.get(&job_id).map(|e| e.job.clone())
             };
             let mut handles = self.handles.write().await;
             if let Some(job) = terminal_snapshot {
@@ -494,13 +466,13 @@ impl JobQueue {
 
         // Return the current state of the job (it's Pending until the worker picks it up).
         let reg = self.registry.read().await;
-        Ok(reg.get(&job_id).cloned().unwrap_or(job))
+        Ok(reg.get(&job_id).map_or(job, |e| e.job.clone()))
     }
 
     /// Get a job by ID.
     pub async fn get_job(&self, id: &str) -> Option<IndexJob> {
         let reg = self.registry.read().await;
-        reg.get(id).cloned()
+        reg.get(id).map(|e| e.job.clone())
     }
 
     /// Request cancellation of `job_id` (issue #218; `DELETE /v1/jobs/{id}`).
@@ -565,9 +537,12 @@ impl JobQueue {
         // critical section is the point (see this method's doc comment
         // above), even though this function itself never mutates the map.
         let reg = self.registry.write().await;
-        let job = reg.get(job_id).ok_or_else(|| Error::JobNotFound {
-            id: job_id.to_string(),
-        })?;
+        let job = reg
+            .get(job_id)
+            .map(|e| &e.job)
+            .ok_or_else(|| Error::JobNotFound {
+                id: job_id.to_string(),
+            })?;
         if matches!(job.state, IndexJobState::Done | IndexJobState::Failed) {
             return Err(Error::JobAlreadyTerminal);
         }
@@ -600,9 +575,12 @@ impl JobQueue {
             }
         }
 
-        let job = reg.get(job_id).ok_or_else(|| Error::JobNotFound {
-            id: job_id.to_string(),
-        })?;
+        let job = reg
+            .get(job_id)
+            .map(|e| &e.job)
+            .ok_or_else(|| Error::JobNotFound {
+                id: job_id.to_string(),
+            })?;
         resolve_post_trigger_outcome(job)
     }
 
@@ -618,6 +596,12 @@ impl JobQueue {
     /// frequency. `protect_id` is irrelevant on a read path — no job is
     /// mid-transition — so an id no job can have is passed.
     pub async fn list_jobs(&self) -> Vec<IndexJob> {
+        self.list_registered(|entry| entry.job.clone()).await
+    }
+
+    /// `view` of every registry entry, after [`Self::list_jobs`]'s sweep —
+    /// one lock, so each view sees its entry whole.
+    async fn list_registered<T>(&self, view: impl Fn(&RegisteredJob) -> T) -> Vec<T> {
         let mut reg = self.registry.write().await;
         evict_oldest_terminal_jobs_over_cap(
             &mut reg,
@@ -625,7 +609,7 @@ impl JobQueue {
             "",
             &terminal_eviction_cutoff(),
         );
-        reg.values().cloned().collect()
+        reg.values().map(view).collect()
     }
 
     /// Subscribe to a job's live event stream (issue #83): zero or more
@@ -665,7 +649,7 @@ impl JobQueue {
     #[cfg(test)]
     pub(crate) async fn test_insert_job(&self, job: IndexJob) {
         let mut reg = self.registry.write().await;
-        reg.insert(job.id.clone(), job);
+        reg.insert(job.id.clone(), job.into());
     }
 
     #[cfg(test)]
@@ -753,7 +737,7 @@ async fn process_job(
     let (already_cancelled, mut terminal_snapshot) = {
         let mut reg = registry.write().await;
         let cancelled = cancel_token.is_cancelled();
-        if let Some(job) = reg.get_mut(&job_id) {
+        if let Some(job) = reg.get_mut(&job_id).map(|e| &mut e.job) {
             if cancelled {
                 fail_index_job_with_error(job, &Error::JobCancelled);
             } else {
@@ -775,7 +759,7 @@ async fn process_job(
                 &job_id,
                 &terminal_eviction_cutoff(),
             );
-            reg.get(&job_id).cloned()
+            reg.get(&job_id).map(|e| e.job.clone())
         } else {
             None
         };
@@ -866,7 +850,7 @@ async fn process_job(
         // Update registry
         {
             let mut reg = registry.write().await;
-            if let Some(job) = reg.get_mut(&job_id) {
+            if let Some(job) = reg.get_mut(&job_id).map(|e| &mut e.job) {
                 apply_job_outcome(job, &job_id, outcome);
             }
             // Every arm of the match above is a terminal write — evict once
@@ -881,7 +865,7 @@ async fn process_job(
                 &job_id,
                 &terminal_eviction_cutoff(),
             );
-            terminal_snapshot = reg.get(&job_id).cloned();
+            terminal_snapshot = reg.get(&job_id).map(|e| e.job.clone());
         }
     }
 
@@ -955,82 +939,6 @@ fn apply_job_outcome(job: &mut IndexJob, job_id: &str, outcome: JobOutcome) {
                 },
             );
         }
-    }
-}
-
-/// Evict the oldest terminal (`Done`/`Failed`) jobs, by `(completed_at,
-/// id)`, until `registry` holds at most `cap` of them. Pending/Running jobs
-/// are never touched — only
-/// the terminal subset is counted against `cap` at all. A no-op when
-/// terminal count is already at or under `cap` (the common case).
-///
-/// Called inline, still holding the caller's registry write lock, right
-/// after every write that transitions a job to a terminal state (`submit`'s
-/// send-failure path, and both of `process_job`'s terminal-write sites) —
-/// so eviction is atomic with the write that triggered it, no separate lock
-/// acquisition needed. `protect_id` is the job whose terminal transition
-/// triggered this call: it is never an eviction candidate, no matter how it
-/// sorts. Without that guarantee, `completed_at`'s
-/// whole-second resolution means a burst of >`cap` completions inside one
-/// second all tie on the sort key, and the just-completed job could evict
-/// *itself* — `process_job` would then close its progress channel while
-/// `get_job` on its id already 404s, so a CLI attached to that job
-/// (`next_job_event` → poll fallback) reports a successful job as an attach
-/// failure. Protecting the transitioning job can leave the registry one
-/// over `cap` for the duration of that job's own tick in a same-second
-/// burst — the next terminal write evicts it normally once it is no longer
-/// the one in transition.
-///
-/// `completed_at` is an RFC 3339 string
-/// (`localdb_core::ingestion::now_rfc3339`, fixed-width/zero-padded/UTC),
-/// which sorts correctly under plain string comparison — no need to parse
-/// it into a real timestamp type just to order by it. Ties (same second)
-/// break deterministically by job id — a ULID, so lexicographic order is
-/// creation order at millisecond granularity (within one millisecond a
-/// ULID's random component makes the order arbitrary, but still a fixed
-/// property of the ids, not of `HashMap` iteration order, which varies run
-/// to run).
-///
-/// `cutoff` is the retention-grace boundary:
-/// only terminal jobs strictly older than it (`completed_at < cutoff`) are
-/// eviction candidates. Production passes [`terminal_eviction_cutoff`]
-/// (now minus [`TERMINAL_RETENTION_GRACE_SECS`]); see that constant's doc
-/// for why recently-terminal jobs must survive even over-cap. When the
-/// protected/grace-covered set alone exceeds `cap`, the registry stays
-/// over cap until entries age out — deliberate, bounded by the burst.
-///
-/// `cap` and `cutoff` are parameters (not read from the constants
-/// internally) purely so tests can drive this with small, readable values
-/// instead of needing `MAX_TERMINAL_JOBS` (200) real entries or a real
-/// minute-long wait to observe the behavior.
-fn evict_oldest_terminal_jobs_over_cap(
-    registry: &mut HashMap<String, IndexJob>,
-    cap: usize,
-    protect_id: &str,
-    cutoff: &str,
-) {
-    let terminal_count = registry
-        .values()
-        .filter(|j| matches!(j.state, IndexJobState::Done | IndexJobState::Failed))
-        .count();
-    if terminal_count <= cap {
-        return;
-    }
-
-    let mut candidates: Vec<(String, String)> = registry
-        .values()
-        .filter(|j| matches!(j.state, IndexJobState::Done | IndexJobState::Failed))
-        .filter(|j| j.id != protect_id)
-        .filter(|j| j.completed_at.as_deref().unwrap_or_default() < cutoff)
-        .map(|j| (j.completed_at.clone().unwrap_or_default(), j.id.clone()))
-        .collect();
-
-    // Oldest first: ascending by `(completed_at, id)` — tuple order chosen
-    // so a plain sort is the sort we want.
-    candidates.sort();
-    let overflow = terminal_count - cap;
-    for (_, id) in candidates.into_iter().take(overflow) {
-        registry.remove(&id);
     }
 }
 
@@ -1143,6 +1051,9 @@ fn resolve_post_trigger_outcome(job: &IndexJob) -> Result<IndexJob, Error> {
     }
     Ok(job.clone())
 }
+
+mod registry;
+mod store_scope;
 
 impl Default for JobQueue {
     fn default() -> Self {

@@ -15,7 +15,7 @@
 use super::token::has_minted_secret_syntax;
 
 /// A validated authorization response.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PastedAuth {
     /// An authorization code to redeem at `/token`, together with the
     /// attempt's own PKCE verifier and redirect URI.
@@ -29,6 +29,21 @@ pub enum PastedAuth {
         /// The optional human-readable `error_description`.
         description: Option<String>,
     },
+}
+
+/// Redacts the authorization code, which is a bearer secret until redeemed:
+/// a derived `Debug` would print it into logs and test failure output.
+impl std::fmt::Debug for PastedAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code(_) => f.debug_tuple("Code").field(&"<redacted>").finish(),
+            Self::Denied { error, description } => f
+                .debug_struct("Denied")
+                .field("error", error)
+                .field("description", description)
+                .finish(),
+        }
+    }
 }
 
 /// The `error` and `error_description` come from a URL anyone can craft, so

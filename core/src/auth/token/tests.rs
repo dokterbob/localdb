@@ -23,7 +23,7 @@ fn mint_secret_hash_matches_hash_secret() {
 fn two_minted_secrets_differ() {
     let a = mint_secret();
     let b = mint_secret();
-    assert_ne!(a.secret, b.secret);
+    assert!(a.secret != b.secret, "two minted secrets must differ");
     assert_ne!(a.hash, b.hash);
 }
 
@@ -77,6 +77,29 @@ fn rfc3339_from_now_matches_fixed_width_zero_padded_shape() {
             .chars()
             .all(|c| c.is_ascii_digit() || c == '-' || c == 'T' || c == ':'),
         "{ts}"
+    );
+}
+
+#[test]
+fn rfc3339_from_now_saturates_instead_of_panicking_on_an_extreme_negative_delta() {
+    // `Duration::seconds`/`DateTime + Duration` panic on overflow by
+    // default; a config-sourced TTL (`unused_client_ttl_secs`) reaching
+    // this as a huge negated delta must saturate, not crash the daemon.
+    let ts = rfc3339_from_now(i64::MIN);
+    assert!(ts.ends_with('Z'), "{ts}");
+    assert!(
+        is_expired(&ts),
+        "a saturated-past timestamp is still expired"
+    );
+}
+
+#[test]
+fn rfc3339_from_now_saturates_instead_of_panicking_on_an_extreme_positive_delta() {
+    let ts = rfc3339_from_now(i64::MAX);
+    assert!(ts.ends_with('Z'), "{ts}");
+    assert!(
+        !is_expired(&ts),
+        "a saturated-future timestamp is never expired"
     );
 }
 
@@ -200,4 +223,43 @@ fn near_misses_do_not_have_the_minted_syntax() {
             candidate.len()
         );
     }
+}
+
+#[test]
+fn minted_secret_debug_redacts_the_plaintext() {
+    let minted = MintedSecret {
+        secret: "ldb_SENTINEL-minted-secret-must-not-leak".to_string(),
+        hash: "hash-is-fine".to_string(),
+    };
+    let debug = format!("{minted:?}");
+    assert!(
+        !debug.contains("SENTINEL"),
+        "Debug output carried the plaintext secret"
+    );
+    assert!(debug.contains("hash-is-fine"));
+}
+
+#[test]
+fn a_generated_s256_challenge_is_valid() {
+    let (_, challenge) = generate_pkce_pair();
+    assert!(valid_pkce_challenge(&challenge));
+}
+
+#[test]
+fn a_challenge_with_stray_trailing_bits_is_not_valid() {
+    let (_, challenge) = generate_pkce_pair();
+    let last = *challenge.as_bytes().last().unwrap();
+    let index = B64URL_ALPHABET.iter().position(|&c| c == last).unwrap();
+    let stray = B64URL_ALPHABET[index | 0b01] as char;
+    let non_canonical = format!("{}{stray}", &challenge[..challenge.len() - 1]);
+    assert_eq!(non_canonical.len(), 43);
+    assert!(!valid_pkce_challenge(&non_canonical));
+}
+
+#[test]
+fn a_challenge_of_the_wrong_length_or_alphabet_is_not_valid() {
+    let (_, challenge) = generate_pkce_pair();
+    assert!(!valid_pkce_challenge(&challenge[..42]));
+    assert!(!valid_pkce_challenge(&format!("{challenge}A")));
+    assert!(!valid_pkce_challenge(&format!("{}=", &challenge[..42])));
 }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::invite_fixtures::{credential_for, seed_invite};
 use crate::auth::{
     mint_secret, rfc3339_from_now, AccessRequestRow, AccessRequestState, AuthService, AuthStore,
-    InviteMode, RedeemOutcome, Role, StoreGrantRow, UserRow,
+    CollectOutcome, InviteMode, RedeemOutcome, Role, StoreGrantRow, UserRow,
 };
 use crate::ids::new_ulid;
 use crate::Error;
@@ -54,7 +54,7 @@ async fn seed_approved_request<S: AuthStore>(
         created_at: rfc3339_from_now(0),
     };
     let approved = store
-        .approve_access_request(&request.id, &user, &[])
+        .approve_access_request(&request.id, &user)
         .await
         .unwrap();
     assert!(
@@ -319,7 +319,7 @@ pub async fn approve_access_request_direct_on_non_pending_request_is_false<S: Au
         created_at: rfc3339_from_now(0),
     };
     let ok = store
-        .approve_access_request(&request.id, &user, &[])
+        .approve_access_request(&request.id, &user)
         .await
         .unwrap();
     assert!(!ok);
@@ -357,12 +357,13 @@ pub async fn collect_access_request_on_pending_request_is_false<S: AuthStore>(st
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let ok = store
         .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
         .await
         .unwrap();
-    assert!(!ok);
+    assert_eq!(ok, CollectOutcome::NotCollectable);
     assert!(store.find_token(&credential.id).await.unwrap().is_none());
 }
 
@@ -397,12 +398,13 @@ pub async fn collect_access_request_on_denied_request_is_false<S: AuthStore>(sto
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let ok = store
         .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
         .await
         .unwrap();
-    assert!(!ok);
+    assert_eq!(ok, CollectOutcome::NotCollectable);
     assert!(store.find_token(&credential.id).await.unwrap().is_none());
 }
 
@@ -419,6 +421,7 @@ pub async fn collect_access_request_unknown_id_is_false<S: AuthStore>(store: Arc
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let ok = store
         .collect_access_request(
@@ -428,7 +431,62 @@ pub async fn collect_access_request_unknown_id_is_false<S: AuthStore>(store: Arc
         )
         .await
         .unwrap();
-    assert!(!ok);
+    assert_eq!(ok, CollectOutcome::NotCollectable);
+    assert!(store.find_token(&credential.id).await.unwrap().is_none());
+}
+
+/// The approved request's user is deleted after a poll read the request
+/// but before it collects: the collect reports `UserDeleted` and writes
+/// nothing — no `collected_at`, no credential, no error from a dangling
+/// foreign key.
+pub async fn collect_access_request_for_a_deleted_user_writes_nothing<S: AuthStore>(store: Arc<S>) {
+    let (request, user) =
+        seed_approved_request(&*store, "invites-closed-store-collect-deleted-user").await;
+    assert!(store.delete_user(&user.id).await.unwrap());
+
+    let credential = credential_for(&user.id);
+    let outcome = store
+        .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
+        .await
+        .unwrap();
+    assert_eq!(outcome, CollectOutcome::UserDeleted);
+    let reloaded = store
+        .find_access_request(&request.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reloaded.collected_at.is_none());
+    assert!(store.find_token(&credential.id).await.unwrap().is_none());
+}
+
+/// A credential minted for a user other than the one the approval created
+/// is refused with an internal error, writing nothing — even when that
+/// other user exists.
+pub async fn collect_access_request_for_another_user_writes_nothing<S: AuthStore>(store: Arc<S>) {
+    let (request, _user) =
+        seed_approved_request(&*store, "invites-closed-store-collect-other-user").await;
+    let other = UserRow {
+        id: new_ulid(),
+        name: "invites-closed-store-collect-other-user-bystander".to_string(),
+        role: Role::Member,
+        created_at: rfc3339_from_now(0),
+    };
+    store.create_user(&other).await.unwrap();
+
+    let credential = credential_for(&other.id);
+    let outcome = store
+        .collect_access_request(&request.id, &rfc3339_from_now(0), &credential)
+        .await;
+    assert!(
+        matches!(outcome, Err(Error::Internal { .. })),
+        "a credential for a different user must be refused as an internal error"
+    );
+    let reloaded = store
+        .find_access_request(&request.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reloaded.collected_at.is_none());
     assert!(store.find_token(&credential.id).await.unwrap().is_none());
 }
 
@@ -449,8 +507,9 @@ pub async fn collect_access_request_direct_twice_sequential_succeeds_then_refuse
         .collect_access_request(&request.id, &first_collected_at, &first_credential)
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         first,
+        CollectOutcome::Collected,
         "the first collect of a freshly approved request must succeed"
     );
 
@@ -460,8 +519,9 @@ pub async fn collect_access_request_direct_twice_sequential_succeeds_then_refuse
         .collect_access_request(&request.id, &second_collected_at, &second_credential)
         .await
         .unwrap();
-    assert!(
-        !second,
+    assert_eq!(
+        second,
+        CollectOutcome::NotCollectable,
         "a second collect of an already-collected request must refuse"
     );
 
@@ -537,11 +597,11 @@ pub async fn collect_access_request_direct_concurrent_collect_yields_one_credent
     for h in handles {
         let (result, credential_id, collected_at) = h.await.unwrap();
         match result {
-            Ok(true) => {
+            Ok(CollectOutcome::Collected) => {
                 successes += 1;
                 winner = Some((credential_id, collected_at));
             }
-            Ok(false) => {}
+            Ok(_) => {}
             Err(e) => panic!("unexpected error racing collect_access_request: {e:?}"),
         }
     }
@@ -720,7 +780,7 @@ pub async fn concurrent_approve_and_deny_yields_exactly_one_decision<S: AuthStor
 }
 
 /// Deterministic concurrency check that calls the STORE directly: one task
-/// approves (with its own prepared user + grants) while another denies the
+/// approves (with its own prepared user) while another denies the
 /// same pending request. `AuthService::approve_request`/`deny_request` both
 /// pre-check the request via `find_pending_request` before ever calling the
 /// store, so a loser can return from that read alone — driving
@@ -728,7 +788,7 @@ pub async fn concurrent_approve_and_deny_yields_exactly_one_decision<S: AuthStor
 /// both contenders to actually reach the store's own atomic guard.
 pub async fn approve_vs_deny_direct_concurrent_yields_one_decision<S: AuthStore>(store: Arc<S>) {
     let invite = seed_invite(InviteMode::Closed, 5, 0, |i| {
-        i.store_grants = vec![super::SHARED_STORE_NAME.to_string()];
+        i.store_ids = vec![super::SHARED_STORE_ID.to_string()];
     });
     store.create_invite(&invite).await.unwrap();
     let request = seed_request(
@@ -744,23 +804,15 @@ pub async fn approve_vs_deny_direct_concurrent_yields_one_decision<S: AuthStore>
         role: Role::Member,
         created_at: rfc3339_from_now(0),
     };
-    let grants = vec![StoreGrantRow {
-        store_name: super::SHARED_STORE_NAME.to_string(),
-        user_id: user.id.clone(),
-        granted_by: invite.created_by.clone(),
-        created_at: rfc3339_from_now(0),
-    }];
-
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let approve_store = store.clone();
     let approve_request_id = request.id.clone();
     let approve_user = user.clone();
-    let approve_grants = grants.clone();
     let approve_barrier = barrier.clone();
     let approve = tokio::spawn(async move {
         approve_barrier.wait().await;
         approve_store
-            .approve_access_request(&approve_request_id, &approve_user, &approve_grants)
+            .approve_access_request(&approve_request_id, &approve_user)
             .await
     });
     let deny_store = store.clone();
@@ -807,8 +859,13 @@ pub async fn approve_vs_deny_direct_concurrent_yields_one_decision<S: AuthStore>
         assert!(store.get_user(&user.id).await.unwrap().is_some());
         assert_eq!(
             store.list_grants_for_user(&user.id).await.unwrap(),
-            grants,
-            "the winning approve's grants must have been applied exactly as prepared"
+            vec![StoreGrantRow {
+                store_id: super::SHARED_STORE_ID.to_string(),
+                user_id: user.id.clone(),
+                granted_by: invite.created_by.clone(),
+                created_at: user.created_at.clone(),
+            }],
+            "the winning approve must grant the invite's stores, from its creator"
         );
     } else {
         assert_eq!(reloaded.state, AccessRequestState::Denied);

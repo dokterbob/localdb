@@ -45,7 +45,8 @@ impl DaemonAwareCommand for StoreAddCmd<'_> {
     async fn run_daemon(&self, ctx: &CliContext, base_url: &str) -> Result<Self::Outcome, Error> {
         let url = format!("{base_url}/v1/stores");
         let body = json!({ "name": self.name, "visibility": "private", "backend": "libsql" });
-        let v = daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await?;
+        let v =
+            daemon_request_async(ctx, base_url, reqwest::Method::POST, &url, Some(body)).await?;
         let name = v
             .get("name")
             .and_then(|n| n.as_str())
@@ -254,7 +255,7 @@ impl DaemonAwareCommand for StoreRemoveCmd<'_> {
         // comment (finding 1): an unescaped '#'/'?'/'/' would otherwise
         // retarget the DELETE at a different daemon endpoint entirely.
         let url = format!("{base_url}/v1/stores/{}", encode_path_segment(self.name));
-        daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await?;
+        daemon_request_async(ctx, base_url, reqwest::Method::DELETE, &url, None).await?;
         Ok(StoreRemoveOutcome {
             name: self.name.to_string(),
         })
@@ -344,7 +345,7 @@ pub(crate) async fn run_store_grant_async(ctx: &CliContext, store: &str, user: &
             store = encode_path_segment(store)
         );
         let body = json!({ "user": user });
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, Some(body)).await {
             Ok(v) => {
                 if ctx.json {
                     print_json(&v);
@@ -371,14 +372,18 @@ pub(crate) async fn run_store_grant_async(ctx: &CliContext, store: &str, user: &
     let target_user = resolve_user_direct_db(&db, ctx, user).await;
     if let Err(e) = db
         .auth_service()
-        .grant_store(store, store_row.visibility, &target_user.id, "local")
+        .grant_store(&store_row, &target_user.id, "local")
         .await
     {
         exit_err(&e, ctx.json);
     }
 
     if ctx.json {
-        print_json(&json!({ "status": "ok", "store": store, "user": target_user.name }));
+        print_json(&json!({
+            "status": "ok",
+            "store": { "id": store_row.id, "name": store_row.name },
+            "user": target_user.name,
+        }));
     } else {
         println!("Granted '{}' access to store '{}'", target_user.name, store);
     }
@@ -405,10 +410,12 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
             store = encode_path_segment(store),
             user = encode_path_segment(user)
         );
-        match daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await {
-            Ok(_) => {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
+            Ok(v) => {
                 if ctx.json {
-                    print_json(&json!({ "status": "ok", "store": store, "user": user }));
+                    print_json(
+                        &daemon_revoked_json(&v, store).unwrap_or_else(|e| exit_err(&e, true)),
+                    );
                 } else {
                     println!("Revoked '{user}' access to store '{store}' (via daemon)");
                 }
@@ -419,8 +426,22 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
     }
     let db = crate::app_db::open_app_db_or_exit(ctx, &config_loader).await;
 
+    let store_row = match db.backend().get_store_by_name(store).await {
+        Ok(Some(s)) => s,
+        Ok(None) => exit_err(
+            &Error::StoreNotFound {
+                id: store.to_string(),
+            },
+            ctx.json,
+        ),
+        Err(e) => exit_err(&e, ctx.json),
+    };
     let target_user = resolve_user_direct_db(&db, ctx, user).await;
-    match db.auth_service().revoke_store(store, &target_user.id).await {
+    match db
+        .auth_service()
+        .revoke_store(&store_row.id, &target_user.id)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => exit_err(
             &Error::InvalidRequest {
@@ -432,29 +453,58 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
     }
 
     if ctx.json {
-        print_json(&json!({ "status": "ok", "store": store, "user": target_user.name }));
+        let store_ref = json!({ "id": store_row.id, "name": store_row.name });
+        print_json(&revoked_json(store_ref, &target_user.name));
     } else {
         println!("Revoked '{}' access to store '{}'", target_user.name, store);
     }
 }
 
+/// `store revoke --json`'s output in either mode: the store as the `{id,
+/// name}` object `store grant --json` reports, and the user's name.
+fn revoked_json(store: serde_json::Value, user_name: &str) -> serde_json::Value {
+    json!({ "status": "ok", "store": store, "user": user_name })
+}
+
+/// [`revoked_json`] for the daemon's `DELETE .../grants/{user}` response
+/// to revoking on `store`. The revoke has probably happened by the time the
+/// response arrives, but `--json` cannot report it without the store
+/// identity and user name the response carries: a body without them, or
+/// with any of them empty (a daemon that answers `204`, a truncated read),
+/// is an internal error, never a `"store": null` success — one that says
+/// the grant may be gone and where to check.
+fn daemon_revoked_json(body: &serde_json::Value, store: &str) -> Result<serde_json::Value, Error> {
+    fn non_empty(v: &serde_json::Value) -> Option<&str> {
+        v.as_str().filter(|s| !s.is_empty())
+    }
+    let identity = (
+        non_empty(&body["store"]["id"]),
+        non_empty(&body["store"]["name"]),
+        non_empty(&body["user_name"]),
+    );
+    let (Some(id), Some(name), Some(user_name)) = identity else {
+        return Err(Error::Internal {
+            message: format!(
+                "the daemon did not confirm the store identity; the grant may have been \
+                 revoked — check with GET /v1/stores/{}/grants",
+                encode_path_segment(store)
+            ),
+            correlation_id: "store_revoke_missing_identity".to_string(),
+        });
+    };
+    Ok(revoked_json(json!({ "id": id, "name": name }), user_name))
+}
+
+/// The user `ident` names, by name or id, resolved exactly as the daemon's
+/// grant routes resolve it — an identifier that is one user's name and
+/// another's id is refused, not guessed.
 async fn resolve_user_direct_db(
     db: &crate::app_db::AppDb,
     ctx: &CliContext,
     ident: &str,
 ) -> localdb_core::auth::UserRow {
-    use localdb_core::auth::AuthStore as _;
-    if let Ok(Some(u)) = db.auth_store().get_user_by_name(ident).await {
-        return u;
-    }
-    match db.auth_store().get_user(ident).await {
-        Ok(Some(u)) => u,
-        Ok(None) => exit_err(
-            &Error::InvalidRequest {
-                message: format!("no user named or with id '{ident}'"),
-            },
-            ctx.json,
-        ),
+    match db.auth_service().resolve_user(ident).await {
+        Ok(user) => user,
         Err(e) => exit_err(&e, ctx.json),
     }
 }

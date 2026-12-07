@@ -227,7 +227,22 @@ async fn full_auth_code_pkce_flow_happy_path() {
     assert_eq!(body["token_type"], "Bearer");
     assert!(body["expires_in"].as_i64().unwrap() > 0);
 
-    // Replayed code must fail — single-use.
+    // The minted access token actually authenticates.
+    let access_token = body["access_token"].as_str().unwrap().to_string();
+    let me = request_with_bearer(
+        app.clone(),
+        Method::GET,
+        "/v1/auth/me",
+        None,
+        Some(&access_token),
+    )
+    .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me_body = json_body(me.into_body()).await;
+    assert_eq!(me_body["name"], "alice");
+
+    // Replayed code must fail — single-use — and, since a replayed code
+    // has leaked, revoke the session the first exchange minted from it.
     let replay = post_form(
         app.clone(),
         "/token",
@@ -244,12 +259,12 @@ async fn full_auth_code_pkce_flow_happy_path() {
     let replay_body = json_body(replay.into_body()).await;
     assert_eq!(replay_body["error"], "invalid_grant");
 
-    // The minted access token actually authenticates.
-    let access_token = body["access_token"].as_str().unwrap().to_string();
     let me = request_with_bearer(app, Method::GET, "/v1/auth/me", None, Some(&access_token)).await;
-    assert_eq!(me.status(), StatusCode::OK);
-    let me_body = json_body(me.into_body()).await;
-    assert_eq!(me_body["name"], "alice");
+    assert_eq!(
+        me.status(),
+        StatusCode::UNAUTHORIZED,
+        "replaying the code must revoke the session minted from it"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -273,18 +288,17 @@ async fn authorize_ignores_a_setup_code_query_parameter() {
     let body = body_string(resp.into_body()).await;
     assert!(
         body.contains(r#"name="credential""#),
-        "the consent form must still offer the credential field: {body}"
+        "the consent form must still offer the credential field"
     );
     assert!(
         !body.contains("ldb_must_not_be_echoed"),
-        "a setup code in the URL must never be rendered into the page: {body}"
+        "a setup code in the URL must never be rendered into the page"
     );
     let field_start = body.find(r#"name="credential""#).unwrap();
     let field_end = field_start + body[field_start..].find('>').unwrap();
     assert!(
         !body[field_start..field_end].contains("value="),
-        "the credential field must carry no value: {}",
-        &body[field_start..field_end]
+        "the credential field must carry no value"
     );
 }
 
@@ -360,6 +374,7 @@ async fn expired_authorization_code_is_invalid_grant() {
         consumed_at: None,
         created_at: localdb_core::auth::rfc3339_from_now(-700),
         minted_by_family: None,
+        issued_family_id: None,
     };
     state.auth_store().create_auth_code(&row).await.unwrap();
 
@@ -489,7 +504,11 @@ async fn setup_code_still_bootstraps_first_admin_when_only_members_exist() {
 async fn revoke_makes_refresh_unusable_and_unknown_token_still_returns_200() {
     let (_dir, state, app) = make_enforced_app().await;
     let user = state.auth().create_user("erin", Role::Admin).await.unwrap();
-    let issued = state.auth().issue_refresh_token(&user.id).await.unwrap();
+    let issued = state
+        .auth()
+        .issue_refresh_token(&user.id, CLIENT_ID)
+        .await
+        .unwrap();
 
     let resp = post_form(app.clone(), "/revoke", &[("token", issued.secret.as_str())]).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -500,6 +519,7 @@ async fn revoke_makes_refresh_unusable_and_unknown_token_still_returns_200() {
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", issued.secret.as_str()),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -516,59 +536,6 @@ async fn revoke_makes_refresh_unusable_and_unknown_token_still_returns_200() {
 // ---------------------------------------------------------------------
 // Refresh grant rotation + reuse detection
 // ---------------------------------------------------------------------
-
-#[tokio::test]
-async fn refresh_grant_rotates_and_reuse_revokes_family() {
-    let (_dir, state, app) = make_enforced_app().await;
-    let user = state
-        .auth()
-        .create_user("frank", Role::Admin)
-        .await
-        .unwrap();
-    let issued = state.auth().issue_refresh_token(&user.id).await.unwrap();
-
-    let resp = post_form(
-        app.clone(),
-        "/token",
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", issued.secret.as_str()),
-        ],
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = json_body(resp.into_body()).await;
-    let new_refresh = body["refresh_token"].as_str().unwrap().to_string();
-    assert_ne!(new_refresh, issued.secret);
-
-    // Reuse of the OLD (rotated-away) refresh secret is theft — must fail
-    // and burn the whole family, including the freshly rotated replacement.
-    let reuse = post_form(
-        app.clone(),
-        "/token",
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", issued.secret.as_str()),
-        ],
-    )
-    .await;
-    assert_eq!(reuse.status(), StatusCode::BAD_REQUEST);
-
-    let new_attempt = post_form(
-        app,
-        "/token",
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &new_refresh),
-        ],
-    )
-    .await;
-    assert_eq!(
-        new_attempt.status(),
-        StatusCode::BAD_REQUEST,
-        "reuse detection must revoke the whole family, including the newer replacement"
-    );
-}
 
 /// Refresh-token reuse detection must revoke every credential born under
 /// the compromised session, not just the refresh family: the session's
@@ -642,6 +609,7 @@ async fn reuse_detection_revokes_initial_access_token_and_keys_minted_under_the_
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &initial_refresh),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -658,6 +626,7 @@ async fn reuse_detection_revokes_initial_access_token_and_keys_minted_under_the_
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &initial_refresh),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -764,6 +733,7 @@ async fn reuse_detection_on_a_revokes_a_session_created_by_authorizing_with_as_c
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &refresh_a),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -775,6 +745,7 @@ async fn reuse_detection_on_a_revokes_a_session_created_by_authorizing_with_as_c
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", &refresh_a),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;
@@ -812,6 +783,7 @@ async fn public_oauth_routes_reachable_without_bearer_but_v1_still_401() {
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", "ldb_nope"),
+            ("client_id", CLIENT_ID),
         ],
     )
     .await;

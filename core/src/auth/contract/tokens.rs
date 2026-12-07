@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::auth::{
     mint_secret, rfc3339_from_now, AuthService, AuthStore, AuthTokenRow, Role, TokenKind,
+    LOCALDB_CLI_CLIENT_ID,
 };
 use crate::ids::new_ulid;
 use crate::Error;
@@ -65,6 +66,7 @@ pub async fn expired_token_rejected<S: AuthStore>(store: Arc<S>) {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     store.insert_token(&row).await.unwrap();
 
@@ -75,9 +77,15 @@ pub async fn expired_token_rejected<S: AuthStore>(store: Arc<S>) {
 pub async fn refresh_rotation_happy_path<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store);
     let user = make_user(&svc, "tokens-rotation-happy").await;
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
-    let (new_access, new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let (new_access, new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
     assert_eq!(new_refresh.row.family_id, refresh.row.family_id);
     assert_eq!(new_refresh.row.rotated_from, Some(refresh.row.id.clone()));
 
@@ -86,19 +94,30 @@ pub async fn refresh_rotation_happy_path<S: AuthStore>(store: Arc<S>) {
     // refresh secret a second time is reuse detection, covered by its own
     // case below — doing it here would burn this very family.)
     assert!(svc.authenticate(&new_access.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&new_refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&new_refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 pub async fn rotating_already_rotated_unexpired_token_revokes_family<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store);
     let user = make_user(&svc, "tokens-reuse").await;
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
-    let (rotated_access, rotated_refresh) =
-        svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
+    let (rotated_access, rotated_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     // Reuse of the now-rotated-away refresh secret is theft: the whole
     // family — including the freshly minted replacement pair — is revoked.
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     assert!(
@@ -106,7 +125,7 @@ pub async fn rotating_already_rotated_unexpired_token_revokes_family<S: AuthStor
         "the replacement access token must be revoked too"
     );
     assert!(svc
-        .rotate_refresh_token(&rotated_refresh.secret)
+        .rotate_refresh_token(&rotated_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_err());
 }
@@ -118,13 +137,21 @@ pub async fn rotating_unknown_token_fails_without_revocation<S: AuthStore>(store
     // unknown-token rotation attempt — otherwise this case would pass
     // against a store that revoked something on every rotation call,
     // known or not.
-    let (live_access, live_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (live_access, live_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
 
-    let err = svc.rotate_refresh_token("ldb_totally-unknown-secret").await;
+    let err = svc
+        .rotate_refresh_token("ldb_totally-unknown-secret", LOCALDB_CLI_CLIENT_ID)
+        .await;
     assert!(matches!(err.unwrap_err(), Error::Unauthorized { .. }));
 
     assert!(svc.authenticate(&live_access.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&live_refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&live_refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 pub async fn rotating_wrong_kind_token_fails_without_revocation<S: AuthStore>(store: Arc<S>) {
@@ -134,15 +161,24 @@ pub async fn rotating_wrong_kind_token_fails_without_revocation<S: AuthStore>(st
     // family-less `issue_access_token`) so this case also proves the wrong
     // kind check doesn't key off "has a family_id" — the refresh token
     // sharing that same family must still rotate normally afterwards.
-    let (access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
 
-    let err = svc.rotate_refresh_token(&access.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&access.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
     // Presenting the wrong kind is not reuse evidence: the access token
     // itself must remain perfectly usable as a bearer credential, and the
     // family's refresh token must still rotate normally afterwards.
     assert!(svc.authenticate(&access.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 pub async fn rotating_expired_token_fails_without_revocation<S: AuthStore>(store: Arc<S>) {
@@ -162,10 +198,14 @@ pub async fn rotating_expired_token_fails_without_revocation<S: AuthStore>(store
         family_id: Some(family.clone()),
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     store.insert_token(&expired).await.unwrap();
 
-    let err = svc.rotate_refresh_token(&minted.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&minted.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
     // A plain expiry is not reuse evidence: nothing in the family (there is
     // only this one row) was revoked by the attempt.
@@ -184,7 +224,10 @@ pub async fn rotating_expired_and_rotated_token_fails_without_revocation<S: Auth
     // A live session shares the family with the stale, already-rotated AND
     // expired row below — reuse of the stale row must leave this live
     // session completely untouched.
-    let (live_access, live_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (live_access, live_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = live_refresh.row.family_id.clone().unwrap();
 
     let minted = mint_secret();
@@ -200,20 +243,29 @@ pub async fn rotating_expired_and_rotated_token_fails_without_revocation<S: Auth
         family_id: Some(family),
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     store.insert_token(&stale).await.unwrap();
 
-    let err = svc.rotate_refresh_token(&minted.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&minted.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
     assert!(svc.authenticate(&live_access.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&live_refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&live_refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 /// `AuthStore::insert_token` must refuse a token naming an already-
 /// compromised family with the identical `Result` shape in every
 /// implementation — an `Ok(false)` in one and an `Err` in the other would
 /// make `AuthService` (which treats this as `Err`) behave inconsistently
-/// across stores.
+/// across stores. The compromise refusal comes first: a token that also
+/// names an unregistered client is refused as `Unauthorized` too, never
+/// as the client foreign key's internal error.
 pub async fn insert_after_family_compromised_refused_identically<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store.clone());
     // A real, persisted user so a refusal here is attributable to the
@@ -236,6 +288,7 @@ pub async fn insert_after_family_compromised_refused_identically<S: AuthStore>(s
         family_id: None,
         rotated_from: None,
         minted_by_family: Some(family),
+        client_id: None,
     };
     let err = store.insert_token(&row).await.unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -247,6 +300,26 @@ pub async fn insert_after_family_compromised_refused_identically<S: AuthStore>(s
             .is_none(),
         "a refused insert must not have persisted anything"
     );
+
+    let unknown_client = mint_secret();
+    let err = store
+        .insert_token(&AuthTokenRow {
+            id: new_ulid(),
+            kind: TokenKind::Access,
+            secret_hash: unknown_client.hash.clone(),
+            family_id: row.minted_by_family.clone(),
+            minted_by_family: None,
+            client_id: Some("tokens-never-registered-client".to_string()),
+            ..row.clone()
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Unauthorized { .. }));
+    assert!(store
+        .find_token_by_hash(&unknown_client.hash)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// A key minted on behalf of a session (`issue_api_key_minted_by`) is part
@@ -256,7 +329,10 @@ pub async fn insert_after_family_compromised_refused_identically<S: AuthStore>(s
 pub async fn session_derived_key_revoked_with_session<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store);
     let user = make_user(&svc, "tokens-session-ancestry").await;
-    let (_access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (_access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = refresh.row.family_id.clone().unwrap();
     let key = svc
         .issue_api_key_minted_by(&user.id, Some(family))
@@ -264,8 +340,13 @@ pub async fn session_derived_key_revoked_with_session<S: AuthStore>(store: Arc<S
         .unwrap();
     assert!(svc.authenticate(&key.secret).await.is_ok());
 
-    svc.rotate_refresh_token(&refresh.secret).await.unwrap();
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    svc.rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     assert!(
@@ -281,7 +362,10 @@ pub async fn session_derived_key_revoked_with_session<S: AuthStore>(store: Arc<S
 pub async fn logout_revokes_family_but_not_a_minted_key<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store);
     let user = make_user(&svc, "tokens-logout").await;
-    let (access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = refresh.row.family_id.clone().unwrap();
     let key = svc
         .issue_api_key_minted_by(&user.id, Some(family))
@@ -294,5 +378,42 @@ pub async fn logout_revokes_family_but_not_a_minted_key<S: AuthStore>(store: Arc
     assert!(
         svc.authenticate(&key.secret).await.is_ok(),
         "logout must not revoke a key minted under the session"
+    );
+}
+
+/// A refresh token revoked by `/revoke` or logout was never superseded by a
+/// rotation, so presenting it again is a stale credential, not reuse: a
+/// plain `Unauthorized` that leaves a key minted under the session alone
+/// and records no compromise marker for the family.
+pub async fn revoked_but_never_rotated_refresh_token_is_not_reuse<S: AuthStore>(store: Arc<S>) {
+    let svc = AuthService::new(store);
+    let user = make_user(&svc, "tokens-revoked-not-reuse").await;
+    let (_access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
+    let family = refresh.row.family_id.clone().unwrap();
+    let key = svc
+        .issue_api_key_minted_by(&user.id, Some(family.clone()))
+        .await
+        .unwrap();
+    assert!(svc.revoke_by_secret(&refresh.secret).await.unwrap());
+
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Unauthorized { .. }));
+
+    assert!(
+        svc.authenticate(&key.secret).await.is_ok(),
+        "presenting a revoked, never-rotated refresh token must not sweep its family"
+    );
+    // A compromise marker on the family would refuse this insert.
+    assert!(
+        svc.issue_api_key_minted_by(&user.id, Some(family))
+            .await
+            .is_ok(),
+        "presenting a revoked, never-rotated refresh token must not mark its family compromised"
     );
 }

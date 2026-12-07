@@ -12,7 +12,7 @@
 //! force past a running daemon.
 
 use localdb_core::{
-    auth::{AuthStore as _, InviteMode},
+    auth::{escape_control_chars, AuthStore as _, InviteMode, MAX_RFC3339_DELTA_SECS},
     Error,
 };
 use serde_json::json;
@@ -43,6 +43,15 @@ fn parse_invite_mode_arg(ctx: &CliContext, s: &str) -> InviteMode {
         ),
     }
 }
+
+/// Upper bound on a parsed expiry duration (`localdb invite create
+/// --expires`), in seconds — the same bound `core::auth::rfc3339_from_now`
+/// clamps to. Rejecting here with a clear error, rather than letting an
+/// absurd user-supplied value (or a server-supplied `expires_in` elsewhere
+/// in the CLI) silently saturate to this bound deep inside `chrono`
+/// arithmetic, keeps `invite create`'s behavior legible: an invite's
+/// `expires_at` either reflects what was asked for, or the command refuses.
+const MAX_EXPIRY_SECS: u64 = MAX_RFC3339_DELTA_SECS as u64;
 
 /// Parse a human-readable duration (`7d`, `24h`, `30m`, `3600s`, or a bare
 /// number of seconds) into seconds. Extends
@@ -81,15 +90,27 @@ pub(crate) fn parse_expiry_duration(s: &str) -> Result<u64, Error> {
                 "invalid expiry duration '{trimmed}': duration must be greater than zero"
             ),
         }),
+        Some(n) if n > MAX_EXPIRY_SECS => Err(Error::InvalidRequest {
+            message: format!(
+                "invalid expiry duration '{trimmed}': must not exceed 100 years \
+                 ({MAX_EXPIRY_SECS} seconds)"
+            ),
+        }),
         Some(n) => Ok(n),
     }
 }
 
-fn invite_row_json(row: &localdb_core::auth::InviteRow) -> serde_json::Value {
+/// The embedded-mode JSON for an invite: the same shape as the daemon's
+/// `InviteView`, its store ids resolved against `stores` to `{id, name}`
+/// refs.
+fn invite_row_json(
+    row: &localdb_core::auth::InviteRow,
+    stores: &[localdb_core::StoreRow],
+) -> serde_json::Value {
     json!({
         "id": row.id,
         "mode": invite_mode_to_str(row.mode),
-        "store_grants": row.store_grants,
+        "store_grants": localdb_core::auth::resolve_store_refs(&row.store_ids, stores),
         "max_uses": row.max_uses,
         "uses": row.uses,
         "expires_at": row.expires_at,
@@ -162,8 +183,11 @@ pub(crate) async fn run_invite_create_async(
             "max_uses": max_uses,
             "expires_at": expires_at,
         });
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, Some(body)).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, Some(body)).await {
             Ok(v) => {
+                if let Err(e) = crate::daemon_client::created_secret(&v, "token", "invite") {
+                    exit_err(&e, ctx.json);
+                }
                 print_created_invite(ctx, &v, true);
                 return;
             }
@@ -172,10 +196,10 @@ pub(crate) async fn run_invite_create_async(
     }
     let db = crate::app_db::open_app_db_or_exit(ctx, &config_loader).await;
 
-    let mut store_grants = Vec::with_capacity(stores.len());
+    let mut store_rows = Vec::with_capacity(stores.len());
     for name in stores {
-        let visibility = match db.backend().get_store_by_name(name).await {
-            Ok(Some(row)) => row.visibility,
+        match db.backend().get_store_by_name(name).await {
+            Ok(Some(row)) => store_rows.push(row),
             Ok(None) => exit_err(
                 &Error::StoreNotFound {
                     id: name.to_string(),
@@ -183,20 +207,19 @@ pub(crate) async fn run_invite_create_async(
                 ctx.json,
             ),
             Err(e) => exit_err(&e, ctx.json),
-        };
-        store_grants.push((name.clone(), visibility));
+        }
     }
 
     let issued = match db
         .auth_service()
-        .create_invite(mode_enum, &store_grants, max_uses, expires_at, "local")
+        .create_invite(mode_enum, &store_rows, max_uses, expires_at, "local")
         .await
     {
         Ok(issued) => issued,
         Err(e) => exit_err(&e, ctx.json),
     };
 
-    let mut rendered = invite_row_json(&issued.row);
+    let mut rendered = invite_row_json(&issued.row, &store_rows);
     if let Some(obj) = rendered.as_object_mut() {
         obj.insert("token".to_string(), json!(issued.secret));
     }
@@ -236,7 +259,7 @@ pub(crate) async fn run_invite_list_async(ctx: &CliContext) {
 
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let url = format!("{base_url}/v1/invites");
-        match daemon_request_async(ctx, reqwest::Method::GET, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::GET, &url, None).await {
             Ok(v) => {
                 print_invite_list(ctx, v.as_array().cloned().unwrap_or_default());
                 return;
@@ -250,7 +273,17 @@ pub(crate) async fn run_invite_list_async(ctx: &CliContext) {
         Ok(i) => i,
         Err(e) => exit_err(&e, ctx.json),
     };
-    print_invite_list(ctx, invites.iter().map(invite_row_json).collect());
+    let stores = match db.backend().list_stores().await {
+        Ok(s) => s,
+        Err(e) => exit_err(&e, ctx.json),
+    };
+    print_invite_list(
+        ctx,
+        invites
+            .iter()
+            .map(|row| invite_row_json(row, &stores))
+            .collect(),
+    );
 }
 
 fn print_invite_list(ctx: &CliContext, invites: Vec<serde_json::Value>) {
@@ -288,7 +321,7 @@ pub(crate) async fn run_invite_revoke_async(ctx: &CliContext, id: &str) {
 
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let url = format!("{base_url}/v1/invites/{id}", id = encode_path_segment(id));
-        match daemon_request_async(ctx, reqwest::Method::DELETE, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
             Ok(_) => {
                 if ctx.json {
                     print_json(&json!({ "status": "ok", "id": id }));
@@ -332,7 +365,7 @@ pub(crate) async fn run_invite_requests_async(ctx: &CliContext) {
 
     if let DaemonState::Running { base_url } = probe_daemon(data_dir, ctx.daemon_url.as_deref()) {
         let url = format!("{base_url}/v1/invites/requests");
-        match daemon_request_async(ctx, reqwest::Method::GET, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::GET, &url, None).await {
             Ok(v) => {
                 print_requests_list(ctx, v.as_array().cloned().unwrap_or_default());
                 return;
@@ -356,14 +389,23 @@ fn print_requests_list(ctx: &CliContext, requests: Vec<serde_json::Value>) {
         println!("No access requests.");
     } else {
         for r in &requests {
-            println!(
-                "{} '{}' [{}]",
-                r["id"].as_str().unwrap_or("?"),
-                r["requested_name"].as_str().unwrap_or("?"),
-                r["state"].as_str().unwrap_or("?"),
-            );
+            println!("{}", request_line(r));
         }
     }
+}
+
+/// One `invite requests` line. Every field goes through
+/// `escape_control_chars`: the requested name is chosen by whoever redeemed
+/// the invite, and a control character in it must not reach the admin's
+/// terminal raw, where it could rewrite or hide other lines.
+fn request_line(r: &serde_json::Value) -> String {
+    let field = |key: &str| escape_control_chars(r[key].as_str().unwrap_or("?"));
+    format!(
+        "{} '{}' [{}]",
+        field("id"),
+        field("requested_name"),
+        field("state")
+    )
 }
 
 /// `localdb invite approve <request-id>`
@@ -381,7 +423,7 @@ pub(crate) async fn run_invite_approve_async(ctx: &CliContext, request_id: &str)
             "{base_url}/v1/invites/requests/{request_id}/approve",
             request_id = encode_path_segment(request_id)
         );
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, None).await {
             Ok(v) => {
                 if ctx.json {
                     print_json(&v);
@@ -428,7 +470,7 @@ pub(crate) async fn run_invite_deny_async(ctx: &CliContext, request_id: &str) {
             "{base_url}/v1/invites/requests/{request_id}/deny",
             request_id = encode_path_segment(request_id)
         );
-        match daemon_request_async(ctx, reqwest::Method::POST, &url, None).await {
+        match daemon_request_async(ctx, &base_url, reqwest::Method::POST, &url, None).await {
             Ok(_) => {
                 if ctx.json {
                     print_json(&json!({ "status": "ok", "id": request_id }));

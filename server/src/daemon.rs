@@ -15,7 +15,7 @@ use tracing::{error, info, warn};
 use localdb_core::{
     config::{
         loader::ResolvedPaths,
-        schema::{RawConfig, ServerAuthMode},
+        schema::{RawConfig, ServerAuthMode, ServerConfig},
     },
     Embedder, Error,
 };
@@ -77,7 +77,7 @@ pub async fn start_daemon(
     let socket_guard = bind_socket_guard(&options)?;
     let (listener, bound_addr) = bind_tcp_listener(bind_addr, port).await?;
     warn_if_unspecified(bound_addr);
-    let auth_mode = resolve_auth_mode(bound_addr, options.config.server.auth)?;
+    let auth_mode = resolve_auth_mode(bound_addr, &options.config.server)?;
     let (state, url_scheduler) = build_daemon_state(&options, auth_mode).await?;
     let setup_code = auth::generate_setup_code_if_needed(&state).await?;
     let mcp_embedder = mcp_bridge::build_mcp_embedder(&state);
@@ -93,7 +93,7 @@ pub async fn start_daemon(
         state.clone(),
         std::sync::Arc::new(crate::mcp_bridge::AppStateStoreProvider::new(state.clone())),
         mcp_embedder,
-        mcp_allowed_hosts(bound_addr),
+        mcp_allowed_hosts(bound_addr, options.config.server.public_url.as_deref()),
     );
     let url_file_guard =
         UrlFileGuard::new(&options.paths.url_path(), &client_base_url(bound_addr))?;
@@ -189,7 +189,13 @@ fn spawn_url_scheduler(state: &AppState, url_scheduler: UrlRefreshScheduler) {
                         let interval_secs =
                             source.refresh.as_deref().and_then(parse_refresh_interval);
                         sched_for_url
-                            .register(source.id, store.name.clone(), url, interval_secs)
+                            .register(
+                                source.id,
+                                store.id.clone(),
+                                store.name.clone(),
+                                url,
+                                interval_secs,
+                            )
                             .await;
                     }
                 }
@@ -200,7 +206,15 @@ fn spawn_url_scheduler(state: &AppState, url_scheduler: UrlRefreshScheduler) {
 }
 
 async fn server_future(listener: TcpListener, router: Router) {
-    if let Err(e) = axum::serve(listener, router).await {
+    // `into_make_service_with_connect_info` rather than passing `router`
+    // straight to `axum::serve`: it's what makes the real TCP peer address
+    // available to extractors (`ConnectInfo<SocketAddr>`) at all — axum
+    // does not expose it otherwise (see `log_rejected_responses`'s doc
+    // comment, which explains why that function logs `Host` instead). The
+    // rate-limit middleware (`auth::rate_limit::limit_abuse`) is the only
+    // consumer.
+    let make_service = router.into_make_service_with_connect_info::<SocketAddr>();
+    if let Err(e) = axum::serve(listener, make_service).await {
         error!("server error: {}", e);
     }
 }
@@ -229,8 +243,17 @@ pub fn build_router(
     // `get_document`/`list_documents` tools see the same document registry
     // as every `/v1` route.
     let mcp_backend = state.backend_arc();
-    let default_principal =
-        (state.auth_mode() == AuthMode::Open).then(localdb_core::auth::Principal::local_trust);
+    let open = state.auth_mode() == AuthMode::Open;
+    let default_principal = open.then(localdb_core::auth::Principal::local_trust);
+    // Open mode's Host/Origin guard over every route (see
+    // `auth::local_origin`), built from the same allowlist `/mcp` gets. An
+    // empty list disables it, exactly as it disables rmcp's own check.
+    let local_origin_guard = (open && !mcp_allowed_hosts.is_empty()).then(|| {
+        Arc::new(auth::local_origin::LocalOriginGuard::new(
+            &mcp_allowed_hosts,
+            state.public_url(),
+        ))
+    });
     let protected = Router::new()
         .route(
             "/v1/stores",
@@ -270,9 +293,14 @@ pub fn build_router(
             "/v1/users/{id}",
             patch(handlers::patch_user).delete(handlers::delete_user),
         )
+        // The two management routes whose response carries a show-once
+        // secret get the same no-store/anti-framing headers as the public
+        // auth routes, so no cache keeps a copy of the key or invite.
         .route(
             "/v1/users/{id}/keys",
-            get(handlers::list_keys).post(handlers::create_key),
+            post(handlers::create_key)
+                .layer(middleware::from_fn(auth::middleware::protect_auth_response))
+                .get(handlers::list_keys),
         )
         .route("/v1/keys/{id}", delete(handlers::revoke_key))
         .route(
@@ -285,7 +313,9 @@ pub fn build_router(
         )
         .route(
             "/v1/invites",
-            get(handlers::list_invites).post(handlers::create_invite),
+            post(handlers::create_invite)
+                .layer(middleware::from_fn(auth::middleware::protect_auth_response))
+                .get(handlers::list_invites),
         )
         .route("/v1/invites/{id}", delete(handlers::revoke_invite))
         .route("/v1/invites/requests", get(handlers::list_access_requests))
@@ -318,15 +348,11 @@ pub fn build_router(
             state.clone(),
             auth::middleware::require_auth,
         ));
-    let public = Router::new()
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(handlers::oauth_protected_resource),
-        )
-        .route(
-            "/.well-known/oauth-authorization-server",
-            get(handlers::oauth_authorization_server),
-        )
+    // Rate-limited (specs/05-surfaces.md §3.1, `auth::rate_limit::limit_abuse`):
+    // every public route that *is* the auth flow or accepts a secret.
+    // `.well-known/*` is deliberately excluded from this sub-router — see
+    // the `discovery` router below for why.
+    let rate_limited_auth = Router::new()
         .route(
             "/authorize",
             get(auth::oauth::get_authorize).post(auth::oauth::post_authorize),
@@ -343,12 +369,42 @@ pub fn build_router(
             "/v1/invites/requests/{id}/poll",
             post(handlers::poll_access_request),
         )
+        // Inside the rate limiter, so a request it refuses never takes an
+        // in-flight slot.
+        .layer(middleware::from_fn_with_state(
+            auth::request_bounds::RequestBounds::public_auth(),
+            auth::request_bounds::bound_request,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::rate_limit::limit_abuse,
+        ));
+    // Never rate-limited: static, cheap to serve, and a client needs these
+    // to even discover the routes above.
+    let discovery = Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(handlers::oauth_protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(handlers::oauth_authorization_server),
+        );
+    let public = discovery
+        .merge(rate_limited_auth)
         .layer(middleware::from_fn(auth::middleware::protect_auth_response))
         .with_state(state);
 
-    public
-        .merge(protected)
-        .layer(middleware::from_fn(log_rejected_responses))
+    let router = public.merge(protected);
+    // Inside `log_rejected_responses`, so a refused request is still logged.
+    let router = match local_origin_guard {
+        Some(guard) => router.layer(middleware::from_fn_with_state(
+            guard,
+            auth::local_origin::guard_local_origin,
+        )),
+        None => router,
+    };
+    router.layer(middleware::from_fn(log_rejected_responses))
 }
 
 /// Log any response with status >= 400 at `warn`, so a rejected request —
@@ -363,8 +419,12 @@ pub fn build_router(
 /// actually drives rejection in the one case this was hardest to diagnose
 /// without it — rmcp's DNS-rebinding check on `/mcp` (see
 /// `mcp_allowed_hosts`'s doc comment) — and it's already present on every
-/// HTTP request at no extra cost, unlike the TCP peer address, which axum
-/// does not expose to middleware without opting into `into_make_service_with_connect_info`.
+/// HTTP request at no extra cost. `server_future` now opts into
+/// `into_make_service_with_connect_info` for the rate limiter
+/// (`auth::rate_limit::limit_abuse`), but logging the peer address here too
+/// would add little: it's meaningless behind a reverse proxy (every client
+/// shares the proxy's address) in exactly the deployment this log line is
+/// most useful for.
 async fn log_rejected_responses(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -392,10 +452,33 @@ async fn log_rejected_responses(request: Request, next: Next) -> Response {
 }
 
 /// Resolve authentication against the actual bound address.
-pub fn resolve_auth_mode(bound: SocketAddr, mode_cfg: ServerAuthMode) -> Result<AuthMode, Error> {
+///
+/// `auto` on a loopback bind would resolve to open auth, where every caller
+/// is the local-trust admin. That is refused when `server.public_url` or
+/// `server.abuse_limits.trusted_proxies` is set: both describe a reverse
+/// proxy, and a proxy on the same host forwards remote callers through
+/// loopback, so open auth would make every one of them admin. The operator
+/// must choose explicitly — `required`, or `off` to run without auth behind
+/// the proxy on purpose. The check lives here rather than in config
+/// validation because it depends on the actually-bound address, which a
+/// wildcard alias only resolves to once bound.
+pub fn resolve_auth_mode(bound: SocketAddr, server: &ServerConfig) -> Result<AuthMode, Error> {
     let loopback = bound.ip().is_loopback();
-    match mode_cfg {
+    let behind_proxy =
+        server.public_url.is_some() || !server.abuse_limits.trusted_proxies.is_empty();
+    match server.auth {
         ServerAuthMode::Required => Ok(AuthMode::Enforced),
+        ServerAuthMode::Auto if loopback && behind_proxy => Err(Error::InvalidConfig {
+            message: format!(
+                "server.auth is 'auto' and the daemon is bound to the loopback address {}, \
+                 which would run it without authentication, every caller an admin — but \
+                 server.public_url or server.abuse_limits.trusted_proxies is set, so a reverse \
+                 proxy may be forwarding remote callers through loopback. Set server.auth to \
+                 'required', or to 'off' to run without authentication behind the proxy on \
+                 purpose.",
+                bound.ip()
+            ),
+        }),
         ServerAuthMode::Auto if loopback => Ok(AuthMode::Open),
         ServerAuthMode::Auto => Ok(AuthMode::Enforced),
         ServerAuthMode::Off if loopback => Ok(AuthMode::Open),
@@ -422,7 +505,7 @@ pub fn resolve_auth_mode(bound: SocketAddr, mode_cfg: ServerAuthMode) -> Result<
 /// raw config string, for the same reason `warn_if_unspecified` and
 /// `client_base_url` do: wildcard aliases (`"0"`, `"[::]"`) only resolve to
 /// a concrete unspecified address once actually bound.
-fn mcp_allowed_hosts(bound_addr: SocketAddr) -> Vec<String> {
+pub(crate) fn mcp_allowed_hosts(bound_addr: SocketAddr, public_url: Option<&str>) -> Vec<String> {
     if bound_addr.ip().is_unspecified() {
         // Wildcard bind: `warn_if_unspecified` already warns this is
         // reachable from any network and accepts connections from anywhere.
@@ -438,12 +521,28 @@ fn mcp_allowed_hosts(bound_addr: SocketAddr) -> Vec<String> {
     // alongside the bind address — otherwise local access (e.g. `localdb
     // mcp` proxying to a daemon bound to a LAN IP, or a human curling it
     // locally) would break.
-    vec![
+    //
+    // A configured `public_url`'s authority is allowed too: a reverse proxy
+    // that preserves the client's `Host` header forwards it unchanged.
+    let mut hosts = vec![
         "localhost".to_string(),
         "127.0.0.1".to_string(),
         "::1".to_string(),
         bound_addr.ip().to_string(),
-    ]
+    ];
+    hosts.extend(public_url.and_then(public_url_authority));
+    hosts
+}
+
+/// `public_url`'s `host[:port]` — the port only when the URL names a
+/// non-default one, so an entry without a port matches the host on any port.
+fn public_url_authority(public_url: &str) -> Option<String> {
+    let url = url::Url::parse(public_url).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
 }
 
 /// The daemon's client-reachable base URL for a bound address.

@@ -5,11 +5,10 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-/// `fresh_bearer_for_url` matches the stored key against the full request
-/// URL by string prefix, with no URL reparsing on either side — a
-/// credential keyed by a bracketed IPv6 base URL (as `login` writes it,
-/// from `daemon.url`'s `SocketAddr` display) is found for a request built
-/// from that same base URL.
+/// `fresh_bearer_for_url` looks the daemon's base URL up as a plain string
+/// key, with no URL reparsing on either side — a credential keyed by a
+/// bracketed IPv6 base URL (as `login` writes it, from `daemon.url`'s
+/// `SocketAddr` display) is found again for that same base URL.
 #[tokio::test]
 async fn fresh_bearer_for_url_matches_credential_written_for_bracketed_ipv6_base_url() {
     let dir = TempDir::new().unwrap();
@@ -31,9 +30,8 @@ async fn fresh_bearer_for_url_matches_credential_written_for_bracketed_ipv6_base
     .unwrap();
 
     let ctx = ctx_with_config(&config_file);
-    let request_url = format!("{base_url}/v1/status");
     assert_eq!(
-        fresh_bearer_for_url(&ctx, &request_url).await.as_deref(),
+        fresh_bearer_for_url(&ctx, base_url).await.as_deref(),
         Some("ldb_ipv6_access"),
         "the credential written for the bracketed IPv6 base URL must be \
              found again when looked up via the same base URL derivation"
@@ -54,7 +52,9 @@ fn start_refresh_mock_daemon() -> u16 {
 }
 
 /// `POST {token_prefix}/token` with `grant_type=refresh_token&refresh_token=old_refresh`
-/// answers a fresh `new_access`/`new_refresh` pair, anything else `invalid_grant`.
+/// and `client_id=localdb-cli` answers a fresh `new_access`/`new_refresh`
+/// pair, anything else `invalid_grant` — the daemon refuses a refresh that
+/// does not name the client the session is bound to.
 ///
 /// Returns the bound port plus `(token_calls, unauthorized_calls)` counters
 /// so a proactive-refresh test can assert the stale/soon-to-expire token was
@@ -112,6 +112,7 @@ fn start_refresh_mock_daemon_with_prefix(
                 token_calls_for_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if body.contains("grant_type=refresh_token")
                     && body.contains("refresh_token=old_refresh")
+                    && body.contains("client_id=localdb-cli")
                 {
                     let json = r#"{"access_token":"new_access","refresh_token":"new_refresh","expires_in":3600,"token_type":"Bearer"}"#;
                     format!(
@@ -191,6 +192,7 @@ async fn rejected_access_token_is_retried_once_with_refreshed_token() {
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -210,7 +212,7 @@ async fn rejected_access_token_is_retried_once_with_refreshed_token() {
 
 /// A daemon served behind a path prefix: the credential is keyed by the
 /// prefixed base URL (`.../team`), not its bare origin. The first request's
-/// bearer lookup finds it by prefix match, the 401 retry's refresh grant
+/// bearer lookup finds it by that exact base URL, the 401 retry's refresh grant
 /// posts to `.../team/token`, and the rotated pair is written back under
 /// that same `.../team` key.
 #[tokio::test]
@@ -237,6 +239,7 @@ async fn path_prefixed_daemon_credential_is_found_and_refreshed_under_the_same_k
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -285,6 +288,7 @@ async fn daemon_request_proactively_refreshes_an_already_expired_cached_token() 
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -335,6 +339,7 @@ async fn daemon_request_proactively_refreshes_a_token_expiring_within_the_margin
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -384,6 +389,7 @@ async fn path_prefixed_daemon_credential_gets_the_same_proactive_refresh() {
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -416,6 +422,7 @@ async fn no_refresh_token_available_surfaces_unauthorized_with_login_guidance() 
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -454,6 +461,7 @@ async fn stale_refresh_token_that_the_daemon_rejects_surfaces_unauthorized() {
     let ctx = ctx_with_config(&config_file);
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -494,6 +502,7 @@ async fn env_api_key_skips_refresh_attempt_entirely() {
 
     let result = daemon_request_async(
         &ctx,
+        &base_url,
         reqwest::Method::GET,
         &format!("{base_url}/v1/status"),
         None,
@@ -710,6 +719,7 @@ fn refresh_process_worker() {
         } else {
             daemon_request_async(
                 &ctx,
+                &base,
                 reqwest::Method::GET,
                 &format!("{base}/v1/status"),
                 None,
@@ -897,8 +907,25 @@ async fn soon_expiring_credentials_fall_back_to_the_cached_bearer_when_the_lock_
     );
 
     assert_eq!(
-        refresh_cached_bearer(&ctx, base, Some("soon-expiring")).await,
+        refresh_cached_bearer(&ctx, base, Some("soon-expiring"))
+            .await
+            .ok()
+            .flatten(),
         None,
         "a bearer the daemon already rejected must never be reused, lock or no lock"
     );
+}
+
+#[test]
+fn cli_context_debug_redacts_the_api_key() {
+    let ctx = CliContext {
+        api_key: Some("ldb_SENTINEL-env-api-key".to_string()),
+        ..crate::tests::context()
+    };
+    let debug = format!("{ctx:?}");
+    assert!(
+        !debug.contains("SENTINEL"),
+        "Debug output carried the API key"
+    );
+    assert!(debug.contains("<redacted>"));
 }

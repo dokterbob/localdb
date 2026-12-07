@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use crate::auth::rfc3339_from_now;
 use crate::auth::{AuthService, AuthStore, InviteMode, RedeemOutcome};
-use crate::types::StoreVisibility;
 use crate::Error;
 
 pub async fn redeem_creates_user_grants_and_key_atomically<S: AuthStore>(store: Arc<S>) {
@@ -13,10 +12,7 @@ pub async fn redeem_creates_user_grants_and_key_atomically<S: AuthStore>(store: 
     let issued = svc
         .create_invite(
             InviteMode::Open,
-            &[(
-                super::SHARED_STORE_NAME.to_string(),
-                StoreVisibility::Shared,
-            )],
+            &[super::shared_store()],
             1,
             None,
             "admin-1",
@@ -37,7 +33,7 @@ pub async fn redeem_creates_user_grants_and_key_atomically<S: AuthStore>(store: 
         panic!("open-mode redemption must return RedeemOutcome::Open");
     };
     assert_eq!(user.name, "invites-open-happy");
-    assert_eq!(grants, vec![super::SHARED_STORE_NAME.to_string()]);
+    assert_eq!(grants, vec![super::SHARED_STORE_ID.to_string()]);
 
     let principal = svc.authenticate(&credential.secret).await.unwrap();
     assert_eq!(principal.user_id, user.id);
@@ -46,7 +42,7 @@ pub async fn redeem_creates_user_grants_and_key_atomically<S: AuthStore>(store: 
         .await
         .unwrap()
         .iter()
-        .any(|g| g.store_name == super::SHARED_STORE_NAME));
+        .any(|g| g.store_id == super::SHARED_STORE_ID));
 }
 
 pub async fn max_uses_enforced_sequentially<S: AuthStore>(store: Arc<S>) {

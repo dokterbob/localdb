@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use localdb_core::{IndexJob, IndexJobScope, IndexJobState, IndexJobStats};
 
 use super::common::{ok_job, wait_for_done};
+use crate::job_queue::registry::RegisteredJob;
 use crate::job_queue::{evict_oldest_terminal_jobs_over_cap, JobQueue, MAX_TERMINAL_JOBS};
 
 /// Build a sample terminal or non-terminal `IndexJob` for the pure eviction
@@ -67,12 +68,12 @@ const CUTOFF_EVICT_ALL: &str = "9999-01-01T00:00:00Z";
 
 #[test]
 fn is_a_no_op_when_terminal_count_is_at_or_under_cap() {
-    let mut registry: HashMap<String, IndexJob> = HashMap::new();
+    let mut registry: HashMap<String, RegisteredJob> = HashMap::new();
     for i in 0..3 {
         let id = format!("job-{i}");
         registry.insert(
             id.clone(),
-            terminal_job(&id, &format!("2020-01-0{}T00:00:00Z", i + 1)),
+            terminal_job(&id, &format!("2020-01-0{}T00:00:00Z", i + 1)).into(),
         );
     }
 
@@ -85,12 +86,12 @@ fn is_a_no_op_when_terminal_count_is_at_or_under_cap() {
 
 #[test]
 fn respects_the_cap() {
-    let mut registry: HashMap<String, IndexJob> = HashMap::new();
+    let mut registry: HashMap<String, RegisteredJob> = HashMap::new();
     for i in 0..10 {
         let id = format!("job-{i:02}");
         registry.insert(
             id.clone(),
-            terminal_job(&id, &format!("2020-01-{:02}T00:00:00Z", i + 1)),
+            terminal_job(&id, &format!("2020-01-{:02}T00:00:00Z", i + 1)).into(),
         );
     }
     assert_eq!(registry.len(), 10);
@@ -106,28 +107,28 @@ fn respects_the_cap() {
 
 #[test]
 fn removes_oldest_first_by_completed_at() {
-    let mut registry: HashMap<String, IndexJob> = HashMap::new();
+    let mut registry: HashMap<String, RegisteredJob> = HashMap::new();
     // Inserted out of chronological order on purpose — eviction must sort
     // by `completed_at`, not by insertion/iteration order.
     registry.insert(
         "newest".to_string(),
-        terminal_job("newest", "2020-01-05T00:00:00Z"),
+        terminal_job("newest", "2020-01-05T00:00:00Z").into(),
     );
     registry.insert(
         "oldest".to_string(),
-        terminal_job("oldest", "2020-01-01T00:00:00Z"),
+        terminal_job("oldest", "2020-01-01T00:00:00Z").into(),
     );
     registry.insert(
         "middle-2".to_string(),
-        terminal_job("middle-2", "2020-01-03T00:00:00Z"),
+        terminal_job("middle-2", "2020-01-03T00:00:00Z").into(),
     );
     registry.insert(
         "middle-1".to_string(),
-        terminal_job("middle-1", "2020-01-02T00:00:00Z"),
+        terminal_job("middle-1", "2020-01-02T00:00:00Z").into(),
     );
     registry.insert(
         "second-newest".to_string(),
-        terminal_job("second-newest", "2020-01-04T00:00:00Z"),
+        terminal_job("second-newest", "2020-01-04T00:00:00Z").into(),
     );
 
     evict_oldest_terminal_jobs_over_cap(&mut registry, 3, PROTECT_NONE, CUTOFF_EVICT_ALL);
@@ -148,21 +149,21 @@ fn removes_oldest_first_by_completed_at() {
 
 #[test]
 fn never_evicts_pending_or_running_even_when_they_push_the_total_past_the_cap() {
-    let mut registry: HashMap<String, IndexJob> = HashMap::new();
+    let mut registry: HashMap<String, RegisteredJob> = HashMap::new();
     for i in 0..5 {
         let id = format!("terminal-{i}");
         registry.insert(
             id.clone(),
-            terminal_job(&id, &format!("2020-01-0{}T00:00:00Z", i + 1)),
+            terminal_job(&id, &format!("2020-01-0{}T00:00:00Z", i + 1)).into(),
         );
     }
     registry.insert(
         "pending-job".to_string(),
-        sample_job("pending-job", IndexJobState::Pending, None),
+        sample_job("pending-job", IndexJobState::Pending, None).into(),
     );
     registry.insert(
         "running-job".to_string(),
-        sample_job("running-job", IndexJobState::Running, None),
+        sample_job("running-job", IndexJobState::Running, None).into(),
     );
     assert_eq!(registry.len(), 7);
 
@@ -182,7 +183,7 @@ fn never_evicts_pending_or_running_even_when_they_push_the_total_past_the_cap() 
     );
     let terminal_remaining = registry
         .values()
-        .filter(|j| matches!(j.state, IndexJobState::Done))
+        .filter(|entry| matches!(entry.job.state, IndexJobState::Done))
         .count();
     assert_eq!(
         terminal_remaining, 2,
@@ -203,9 +204,12 @@ fn ties_on_completed_at_break_deterministically_by_id() {
     // board and the id tie-break alone must decide, deterministically
     // (ULIDs sort lexicographically; these hand-picked ids stand in for
     // that ordering).
-    let mut registry: HashMap<String, IndexJob> = HashMap::new();
+    let mut registry: HashMap<String, RegisteredJob> = HashMap::new();
     for id in ["tie-e", "tie-a", "tie-c", "tie-b", "tie-d"] {
-        registry.insert(id.to_string(), terminal_job(id, "2020-01-01T00:00:00Z"));
+        registry.insert(
+            id.to_string(),
+            terminal_job(id, "2020-01-01T00:00:00Z").into(),
+        );
     }
 
     evict_oldest_terminal_jobs_over_cap(&mut registry, 3, PROTECT_NONE, CUTOFF_EVICT_ALL);
@@ -227,9 +231,12 @@ fn never_evicts_the_job_whose_transition_triggered_the_eviction() {
     // protection rule it would be evicted by its own terminal transition,
     // closing its progress channel while `get_job` on its id already 404s
     // (the attach-failure scenario ).
-    let mut registry: HashMap<String, IndexJob> = HashMap::new();
+    let mut registry: HashMap<String, RegisteredJob> = HashMap::new();
     for id in ["job-a", "job-b", "job-c", "job-d"] {
-        registry.insert(id.to_string(), terminal_job(id, "2020-01-01T00:00:00Z"));
+        registry.insert(
+            id.to_string(),
+            terminal_job(id, "2020-01-01T00:00:00Z").into(),
+        );
     }
 
     evict_oldest_terminal_jobs_over_cap(&mut registry, 3, "job-a", CUTOFF_EVICT_ALL);
@@ -253,7 +260,7 @@ fn never_evicts_the_job_whose_transition_triggered_the_eviction() {
 /// fresh ones survive.
 #[test]
 fn never_evicts_terminal_jobs_within_the_retention_grace() {
-    let mut registry: HashMap<String, IndexJob> = HashMap::new();
+    let mut registry: HashMap<String, RegisteredJob> = HashMap::new();
     // Three aged jobs (before the cutoff) and three fresh ones (at/after
     // the cutoff — a burst that just completed).
     for (id, at) in [
@@ -264,7 +271,7 @@ fn never_evicts_terminal_jobs_within_the_retention_grace() {
         ("fresh-b", "2020-06-01T00:00:01Z"),
         ("fresh-c", "2020-06-01T00:00:02Z"),
     ] {
-        registry.insert(id.to_string(), terminal_job(id, at));
+        registry.insert(id.to_string(), terminal_job(id, at).into());
     }
     let cutoff = "2020-06-01T00:00:00Z"; // fresh-* are >= cutoff → protected
 

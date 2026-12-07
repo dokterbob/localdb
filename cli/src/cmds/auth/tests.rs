@@ -50,7 +50,9 @@ async fn issue_key_for_unknown_user_is_invalid_request() {
     let dir = TempDir::new().unwrap();
     let db = tmp_app_db(&dir).await;
 
-    let err = issue_key_for_user(&db, "nobody").await.unwrap_err();
+    let Err(err) = issue_key_for_user(&db, "nobody").await else {
+        panic!("an unknown user must get no key");
+    };
 
     assert!(
         matches!(err, Error::InvalidRequest { ref message } if message.contains("nobody")),
@@ -79,4 +81,18 @@ async fn app_db_auth_tables_persist_across_reopen() {
         .unwrap()
         .expect("user must survive reopen of the on-disk database");
     assert_eq!(user.role, Role::Member);
+}
+
+#[test]
+fn a_user_name_with_control_characters_is_printed_escaped() {
+    let line = user_line(&serde_json::json!({
+        "name": "eve\u{1b}]0;owned\u{7}",
+        "role": "member",
+        "id": "01J0000000000000000000000",
+    }));
+    assert!(!line.chars().any(char::is_control), "{line:?}");
+    assert!(
+        line.starts_with(r"eve\u{1b}]0;owned\u{7} [member]"),
+        "{line:?}"
+    );
 }

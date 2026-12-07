@@ -4,6 +4,10 @@
 //! `token` and grant logic in `principal` — no direct I/O of its own.
 
 mod invites;
+mod outcomes;
+mod sessions;
+
+pub use outcomes::{AuthorizeInviteOutcome, PollOutcome, RedeemOutcome, RedeemedCode};
 
 use std::sync::Arc;
 
@@ -11,17 +15,20 @@ use crate::ids::new_ulid;
 use crate::ingestion::now_rfc3339;
 use crate::types::StoreVisibility;
 use crate::Error;
+use crate::StoreRow;
 
 use super::client;
 use super::principal::{Principal, Role, SessionOrigin, StoreAccess};
 use super::store::{
-    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, DemoteOutcome,
-    InviteMode, InviteRow, OAuthClientRow, RotateOutcome, StoreGrantRow, TokenKind, UserRow,
+    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, CollectOutcome,
+    DemoteOutcome, InviteMode, InviteRow, OAuthClientRow, RedeemAndIssueCodeOutcome,
+    RegisterClientOutcome, RotateOutcome, StoreGrantRow, TokenKind, UserRow,
 };
 use super::token::{
     hash_secret, is_expired, mint_secret, rfc3339_from_now, verify_pkce_s256, verify_secret,
     ACCESS_TOKEN_TTL_SECS, AUTH_CODE_TTL_SECS, REFRESH_TOKEN_TTL_SECS,
 };
+use super::user_name::validate_user_name;
 
 /// Hand-written `Debug` for a type shaped `{ row, secret: String }` that
 /// redacts `secret` — these types carry a show-once plaintext credential,
@@ -81,6 +88,11 @@ pub enum RegisterClientError {
     Validation(client::RegistrationError),
     /// A store-layer failure persisting the validated client.
     Store(Error),
+    /// `RegistrationPolicy::max_dynamic_clients` is still reached after
+    /// pruning unused, expired registrations and evicting the oldest unused
+    /// one — every slot is held by a client with a completed authorization
+    /// (specs/05-surfaces.md §3.1).
+    CapReached,
 }
 
 impl From<Error> for RegisterClientError {
@@ -94,6 +106,10 @@ impl std::fmt::Display for RegisterClientError {
         match self {
             Self::Validation(e) => write!(f, "{e}"),
             Self::Store(e) => write!(f, "{e}"),
+            Self::CapReached => write!(
+                f,
+                "the server is not accepting new client registrations right now; retry later"
+            ),
         }
     }
 }
@@ -137,8 +153,10 @@ impl<S: AuthStore> AuthService<S> {
     }
 
     /// Create a new user. No passwords (D1) — callers mint a token
-    /// (`issue_api_key` / `issue_access_token`) separately.
+    /// (`issue_api_key` / `issue_access_token`) separately. The name must
+    /// pass [`validate_user_name`] and is stored trimmed.
     pub async fn create_user(&self, name: &str, role: Role) -> Result<UserRow, Error> {
+        let name = validate_user_name(name)?;
         if self.store.get_user_by_name(name).await?.is_some() {
             return Err(Error::InvalidRequest {
                 message: format!("user '{name}' already exists"),
@@ -200,69 +218,24 @@ impl<S: AuthStore> AuthService<S> {
         .await
     }
 
-    /// Mint a 30-day refresh token (D1), starting a new rotation family, not
-    /// tied to an access token. Use `issue_session` for the normal login
-    /// path.
-    pub async fn issue_refresh_token(&self, user_id: &str) -> Result<IssuedToken, Error> {
-        let family = new_ulid();
-        self.issue_token(
+    /// Mint a 30-day refresh token (D1) bound to `client_id`, starting a
+    /// new rotation family, not tied to an access token. Use
+    /// `issue_session` for the normal login path.
+    pub async fn issue_refresh_token(
+        &self,
+        user_id: &str,
+        client_id: &str,
+    ) -> Result<IssuedToken, Error> {
+        let issued = Self::prepare_token(
             user_id,
             TokenKind::Refresh,
             Some(rfc3339_from_now(REFRESH_TOKEN_TTL_SECS)),
-            Some(family),
+            Some(new_ulid()),
             None,
             None,
-        )
-        .await
-    }
-
-    /// Mint a fresh login session (D1): a 1-hour access token and a 30-day
-    /// refresh token sharing one new rotation family, so reuse detection on
-    /// the refresh token (`rotate_refresh_token`) revokes the access token
-    /// minted alongside it too — not just later-rotated replacements. The
-    /// OAuth2 token endpoint (`server::auth::oauth::issue_token_pair`) calls
-    /// this for the authorization-code grant; every access token a caller
-    /// can present either comes from here or from a later
-    /// `rotate_refresh_token` call, both of which carry a `family_id`.
-    ///
-    /// `minted_by_family` is this session's own ancestry: the family of the
-    /// credential that authorized the OAuth exchange creating it (the auth
-    /// code's own `minted_by_family`, carried by
-    /// `server::auth::oauth::handle_auth_code_grant` from
-    /// `redeem_auth_code`), or `None` for a login with no session ancestry
-    /// (the setup code, an invite redemption, or a plain API key). Both new
-    /// tokens carry it, so reuse detection on the ancestor family revokes
-    /// this entire descendant session too (`AuthStore::revoke_compromised_family`'s
-    /// closure) — and `AuthStore::insert_token` refuses to mint this session
-    /// at all if that ancestor was already compromised before the exchange
-    /// completed.
-    pub async fn issue_session(
-        &self,
-        user_id: &str,
-        minted_by_family: Option<String>,
-    ) -> Result<(IssuedToken, IssuedToken), Error> {
-        let family = new_ulid();
-        let access = self
-            .issue_token(
-                user_id,
-                TokenKind::Access,
-                Some(rfc3339_from_now(ACCESS_TOKEN_TTL_SECS)),
-                Some(family.clone()),
-                None,
-                minted_by_family.clone(),
-            )
-            .await?;
-        let refresh = self
-            .issue_token(
-                user_id,
-                TokenKind::Refresh,
-                Some(rfc3339_from_now(REFRESH_TOKEN_TTL_SECS)),
-                Some(family),
-                None,
-                minted_by_family,
-            )
-            .await?;
-        Ok((access, refresh))
+            Some(client_id.to_string()),
+        );
+        self.insert_prepared(issued).await
     }
 
     async fn issue_token(
@@ -281,7 +254,14 @@ impl<S: AuthStore> AuthService<S> {
             family_id,
             rotated_from,
             minted_by_family,
+            None,
         );
+        self.insert_prepared(issued).await
+    }
+
+    /// Persist a token built by [`Self::prepare_token`], handing it back
+    /// once the store has accepted it.
+    async fn insert_prepared(&self, issued: IssuedToken) -> Result<IssuedToken, Error> {
         self.store.insert_token(&issued.row).await?;
         Ok(issued)
     }
@@ -293,6 +273,7 @@ impl<S: AuthStore> AuthService<S> {
         family_id: Option<String>,
         rotated_from: Option<String>,
         minted_by_family: Option<String>,
+        client_id: Option<String>,
     ) -> IssuedToken {
         let minted = mint_secret();
         let row = AuthTokenRow {
@@ -307,6 +288,7 @@ impl<S: AuthStore> AuthService<S> {
             family_id,
             rotated_from,
             minted_by_family,
+            client_id,
         };
         IssuedToken {
             row,
@@ -413,148 +395,10 @@ impl<S: AuthStore> AuthService<S> {
             Role::Member => {
                 let grants = self.store.list_grants_for_user(&user.id).await?;
                 Ok(StoreAccess::Granted(
-                    grants.into_iter().map(|g| g.store_name).collect(),
+                    grants.into_iter().map(|g| g.store_id).collect(),
                 ))
             }
         }
-    }
-
-    /// Redeem a refresh token for a new access + refresh pair, rotating the
-    /// refresh token (D1). Reuse of an already-rotated (revoked) refresh
-    /// token revokes its entire family and returns `Unauthorized` — the
-    /// standard mitigation for refresh-token theft.
-    pub async fn rotate_refresh_token(
-        &self,
-        presented_secret: &str,
-    ) -> Result<(IssuedToken, IssuedToken), Error> {
-        let hash = hash_secret(presented_secret);
-        let token =
-            self.store
-                .find_token_by_hash(&hash)
-                .await?
-                .ok_or_else(|| Error::Unauthorized {
-                    message: "invalid refresh token".to_string(),
-                })?;
-
-        if token.kind != TokenKind::Refresh {
-            return Err(Error::Unauthorized {
-                message: "not a refresh token".to_string(),
-            });
-        }
-
-        // Expiry is checked before revocation: only a refresh token that is
-        // both already rotated away *and* still unexpired is evidence of
-        // reuse. An expired token presented after it has also been rotated
-        // away is just a plain stale credential — no family revocation,
-        // since nothing could still be replaying it.
-        if let Some(expires_at) = &token.expires_at {
-            if is_expired(expires_at) {
-                return Err(Error::Unauthorized {
-                    message: "refresh token has expired".to_string(),
-                });
-            }
-        }
-
-        if token.revoked_at.is_some() {
-            // Someone presented a refresh token that was already rotated
-            // away (or explicitly revoked) — treat as theft and burn the
-            // whole family, plus any API key minted under it, so a
-            // stolen session can't be replayed indefinitely or escalated
-            // into a permanent key.
-            if let Some(family) = &token.family_id {
-                self.store.revoke_compromised_family(family).await?;
-            }
-            return Err(Error::Unauthorized {
-                message: "refresh token reuse detected; session revoked".to_string(),
-            });
-        }
-
-        let family = token.family_id.clone().unwrap_or_else(new_ulid);
-        // Both replacements inherit the rotated-away token's own ancestry
-        // (`minted_by_family`), so every row of a session created by
-        // authorizing with another session's credential keeps carrying that
-        // ancestor forward through every rotation — reuse detection on the
-        // ancestor's family still reaches this session's current tokens,
-        // however many times it has rotated since.
-        let new_refresh = Self::prepare_token(
-            &token.user_id,
-            TokenKind::Refresh,
-            Some(rfc3339_from_now(REFRESH_TOKEN_TTL_SECS)),
-            Some(family.clone()),
-            Some(token.id.clone()),
-            token.minted_by_family.clone(),
-        );
-        // The rotated access token joins the same family as the refresh
-        // token it was minted alongside, so reuse detection below (and any
-        // later rotation in this chain) revokes it too — not just the
-        // refresh token and later replacements.
-        let new_access = Self::prepare_token(
-            &token.user_id,
-            TokenKind::Access,
-            Some(rfc3339_from_now(ACCESS_TOKEN_TTL_SECS)),
-            Some(family.clone()),
-            None,
-            token.minted_by_family.clone(),
-        );
-        match self
-            .store
-            .rotate_tokens(&token.id, &new_access.row, &new_refresh.row)
-            .await?
-        {
-            RotateOutcome::Rotated => Ok((new_access, new_refresh)),
-            RotateOutcome::AlreadyRotated => {
-                self.store.revoke_compromised_family(&family).await?;
-                Err(Error::Unauthorized {
-                    message: "refresh token reuse detected; session revoked".into(),
-                })
-            }
-            RotateOutcome::Ineligible => Err(Error::Unauthorized {
-                message: "refresh token is not eligible for rotation".into(),
-            }),
-        }
-    }
-
-    /// Mint a single-use OAuth2 authorization code (RFC 6749 §4.1), bound to
-    /// `client_id` + `redirect_uri` + PKCE `code_challenge` at issue time
-    /// and expiring in [`AUTH_CODE_TTL_SECS`] (specs/05-surfaces.md
-    /// §3.1 R5). Redirect-uri validation policy is the caller's
-    /// responsibility (`core::auth::validate_redirect_uri`, checked by
-    /// `server/src/auth/oauth.rs` before calling this).
-    ///
-    /// `minted_by_family` is the session family (if any) of the credential
-    /// that authorized this `/authorize` request — `server::auth::oauth`
-    /// resolves it via `authenticate_with_origin` for the setup-code/API-key
-    /// branch, and passes `None` for the setup-code branch itself and for an
-    /// invite redemption, both of which have no session ancestry. Carried
-    /// on the code so `redeem_auth_code` can hand it to the session this
-    /// code ultimately mints.
-    pub async fn issue_auth_code(
-        &self,
-        client_id: &str,
-        user_id: &str,
-        redirect_uri: &str,
-        code_challenge: &str,
-        minted_by_family: Option<String>,
-    ) -> Result<IssuedAuthCode, Error> {
-        let minted = mint_secret();
-        let row = AuthCodeRow {
-            id: new_ulid(),
-            client_id: client_id.to_string(),
-            user_id: user_id.to_string(),
-            code_hash: minted.hash,
-            code_challenge: code_challenge.to_string(),
-            code_challenge_method: "S256".to_string(),
-            redirect_uri: redirect_uri.to_string(),
-            expires_at: rfc3339_from_now(AUTH_CODE_TTL_SECS),
-            consumed_at: None,
-            created_at: now_rfc3339(),
-            minted_by_family,
-        };
-        self.store.create_auth_code(&row).await?;
-        Ok(IssuedAuthCode {
-            row,
-            secret: minted.secret,
-        })
     }
 
     /// Whether `client_id` is recognized: the built-in `localdb-cli` public
@@ -566,6 +410,22 @@ impl<S: AuthStore> AuthService<S> {
             return Ok(true);
         }
         Ok(self.store.find_oauth_client(client_id).await?.is_some())
+    }
+
+    /// The `client_name` a dynamically registered client gave itself at
+    /// `POST /register`, if any. Self-reported and unverified — shown on the
+    /// consent page only as a label the registrant chose. `None` for the
+    /// built-in `localdb-cli` client, an unknown client, or a client that
+    /// registered without a name.
+    pub async fn registered_client_name(&self, client_id: &str) -> Result<Option<String>, Error> {
+        if client::is_known_client(client_id) {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .find_oauth_client(client_id)
+            .await?
+            .and_then(|row| row.client_name))
     }
 
     /// Validate `redirect_uri` for `client_id`, extending
@@ -614,6 +474,18 @@ impl<S: AuthStore> AuthService<S> {
     /// post_register` performs no validation of its own, only mapping each
     /// [`client::RegistrationError`] variant onto its RFC 7591 §3.2.2 error
     /// code.
+    ///
+    /// `policy: RegistrationPolicy::Limited` prunes dynamically registered
+    /// clients older than `unused_client_ttl_secs` that have never
+    /// completed an authorization before inserting; if
+    /// `max_dynamic_clients` is still reached, evicts the single oldest
+    /// remaining unused client to make room, and only refuses with
+    /// [`RegisterClientError::CapReached`] if every slot is held by a
+    /// client with a completed authorization — see [`AuthStore::
+    /// prune_and_create_oauth_client`] for why this runs as one transaction
+    /// with the insert. `policy: RegistrationPolicy::Disabled` (used when
+    /// `server.abuse_limits.enable` is `false`) skips all of that: a plain
+    /// insert that can never prune, evict, or refuse.
     pub async fn register_client(
         &self,
         redirect_uris: Vec<String>,
@@ -621,6 +493,7 @@ impl<S: AuthStore> AuthService<S> {
         token_endpoint_auth_method: Option<&str>,
         grant_types: Option<&[String]>,
         response_types: Option<&[String]>,
+        policy: &client::RegistrationPolicy,
     ) -> Result<OAuthClientRow, RegisterClientError> {
         client::validate_registration_request(
             &redirect_uris,
@@ -630,123 +503,66 @@ impl<S: AuthStore> AuthService<S> {
             response_types,
         )
         .map_err(RegisterClientError::Validation)?;
+        // `rfc3339_from_now(0)`, not `now_rfc3339()`: the latter is frozen
+        // under `#[cfg(test)]` (deterministic document/resource fixtures),
+        // which would make this row's `created_at` incomparable against
+        // `unused_before` below — both must come from the same clock so the
+        // string comparison `prune_and_create_oauth_client` does stays
+        // meaningful in tests, not just in production (where the two
+        // functions agree anyway).
         let row = OAuthClientRow {
             id: new_ulid(),
             client_name,
             redirect_uris,
-            created_at: now_rfc3339(),
+            created_at: rfc3339_from_now(0),
         };
-        self.store.create_oauth_client(&row).await?;
-        Ok(row)
-    }
-
-    /// Redeem an authorization code for the user it was issued to (RFC 6749
-    /// §4.1.3 + RFC 7636 §4.6 PKCE verification).
-    ///
-    /// Checks, in order: the code is known, unconsumed, unexpired, and that
-    /// `client_id` + `redirect_uri` exactly match what was bound at issue
-    /// time, that the redirect still passes the client's redirect policy
-    /// ([`Self::validate_client_redirect_uri`] — a code persisted under an
-    /// older, looser policy, such as one bound to the out-of-band sentinel,
-    /// is not redeemable), then verifies `code_verifier` against the stored
-    /// S256 challenge. On success the code is atomically marked consumed
-    /// (`AuthStore::consume_auth_code` is a single "consume iff unconsumed"
-    /// UPDATE, so a concurrent second redemption attempt always loses the
-    /// race and fails here even if it passed every earlier check) and the
-    /// associated user is returned.
-    ///
-    /// Every failure returns `Error::Unauthorized` with a distinct message;
-    /// the HTTP surface (`server/src/auth/oauth.rs`) maps all of them
-    /// uniformly to the RFC 6749 §5.2 `invalid_grant` JSON error — none of
-    /// these messages are meant to leak which specific check failed to an
-    /// untrusted caller.
-    ///
-    /// Returns the code's own `minted_by_family` alongside the user, so the
-    /// caller (`server::auth::oauth::handle_auth_code_grant`) can pass it to
-    /// `issue_session`, carrying the authorizing credential's session
-    /// ancestry forward onto the new session.
-    pub async fn redeem_auth_code(
-        &self,
-        code: &str,
-        client_id: &str,
-        redirect_uri: &str,
-        code_verifier: &str,
-    ) -> Result<(UserRow, Option<String>), Error> {
-        let hash = hash_secret(code);
-        let row = self
-            .store
-            .find_auth_code_by_hash(&hash)
-            .await?
-            .ok_or_else(|| Error::Unauthorized {
-                message: "invalid or unknown authorization code".to_string(),
-            })?;
-
-        if row.consumed_at.is_some() {
-            return Err(Error::Unauthorized {
-                message: "authorization code already used".to_string(),
-            });
+        match policy {
+            client::RegistrationPolicy::Disabled => {
+                self.store.create_oauth_client(&row).await?;
+                Ok(row)
+            }
+            client::RegistrationPolicy::Limited {
+                max_dynamic_clients,
+                unused_client_ttl_secs,
+            } => {
+                let unused_before = rfc3339_from_now(-unused_client_ttl_secs);
+                match self
+                    .store
+                    .prune_and_create_oauth_client(
+                        &row,
+                        client::LOCALDB_CLI_CLIENT_ID,
+                        &unused_before,
+                        *max_dynamic_clients,
+                    )
+                    .await?
+                {
+                    RegisterClientOutcome::Created => Ok(row),
+                    RegisterClientOutcome::CapReached => Err(RegisterClientError::CapReached),
+                }
+            }
         }
-        if is_expired(&row.expires_at) {
-            return Err(Error::Unauthorized {
-                message: "authorization code expired".to_string(),
-            });
-        }
-        if row.client_id != client_id {
-            return Err(Error::Unauthorized {
-                message: "client_id does not match the authorization code".to_string(),
-            });
-        }
-        if row.redirect_uri != redirect_uri {
-            return Err(Error::Unauthorized {
-                message: "redirect_uri does not match the authorization code".to_string(),
-            });
-        }
-        if !self
-            .validate_client_redirect_uri(&row.client_id, &row.redirect_uri)
-            .await?
-        {
-            return Err(Error::Unauthorized {
-                message: "the authorization code's redirect_uri is not allowed".to_string(),
-            });
-        }
-        if !verify_pkce_s256(code_verifier, &row.code_challenge) {
-            return Err(Error::Unauthorized {
-                message: "PKCE verification failed".to_string(),
-            });
-        }
-
-        let consumed = self
-            .store
-            .consume_auth_code(&row.id, &now_rfc3339())
-            .await?;
-        if !consumed {
-            return Err(Error::Unauthorized {
-                message: "authorization code already used".to_string(),
-            });
-        }
-
-        let user = self
-            .store
-            .get_user(&row.user_id)
-            .await?
-            .ok_or_else(|| Error::Unauthorized {
-                message: "authorization code's user no longer exists".to_string(),
-            })?;
-        Ok((user, row.minted_by_family))
     }
 
     /// RFC 7009 token revocation: revoke whatever bearer secret `secret`
     /// refers to (an access token, a refresh token — which revokes its
     /// whole rotation family, matching reuse-detection semantics — or an
     /// API key). Returns `true` if something was revoked, `false` if the
-    /// secret was unknown or already revoked. Callers (`POST /revoke`)
-    /// return HTTP 200 either way per RFC 7009 §2.2, which deliberately
-    /// never leaks whether a presented token existed.
+    /// secret was unknown, already revoked, or expired. Callers
+    /// (`POST /revoke`) return HTTP 200 either way per RFC 7009 §2.2, which
+    /// deliberately never leaks whether a presented token existed.
+    ///
+    /// An expired token is no longer a credential (RFC 7009 §2.2 treats it
+    /// as invalid), so it revokes nothing — in particular an expired
+    /// refresh token cannot end the live session its family has since
+    /// rotated into.
     pub async fn revoke_by_secret(&self, secret: &str) -> Result<bool, Error> {
         let hash = hash_secret(secret);
         let Some(token) = self.store.find_token_by_hash(&hash).await? else {
             return Ok(false);
         };
+        if token.expires_at.as_deref().is_some_and(is_expired) {
+            return Ok(false);
+        }
         if token.kind == TokenKind::Refresh {
             if let Some(family) = &token.family_id {
                 let revoked = self.store.revoke_token_family(family).await?;
@@ -756,28 +572,58 @@ impl<S: AuthStore> AuthService<S> {
         self.store.revoke_token(&token.id).await
     }
 
+    /// Resolve a user identifier that may be either a name or an ID — how
+    /// every surface names the user of a store grant or revoke
+    /// (specs/05-surfaces.md §3.1).
+    ///
+    /// A name can never have the shape of an ID (`validate_user_name`), but
+    /// a row written before that rule may. When the identifier is one
+    /// user's name and a *different* user's ID, it is refused as ambiguous
+    /// rather than silently picking one — granting to, or revoking from,
+    /// the wrong user is worse than asking the admin to say which. An
+    /// identifier naming no user is `InvalidRequest` too.
+    pub async fn resolve_user(&self, ident: &str) -> Result<UserRow, Error> {
+        let by_name = self.store.get_user_by_name(ident).await?;
+        let by_id = self.store.get_user(ident).await?;
+        match (by_name, by_id) {
+            (Some(named), Some(identified)) if named.id != identified.id => {
+                Err(Error::InvalidRequest {
+                    message: format!(
+                        "'{ident}' is both one user's name and another user's id; \
+                         address that user by the other identifier"
+                    ),
+                })
+            }
+            (Some(user), _) | (None, Some(user)) => Ok(user),
+            (None, None) => Err(Error::InvalidRequest {
+                message: format!("no user named or with id '{ident}'"),
+            }),
+        }
+    }
+
     /// Grant a member access to a `shared`-visibility store (D7).
     ///
-    /// Grants on `private` stores are rejected — `store_visibility` is
-    /// passed in by the caller (server/cli), which looks it up via
-    /// `StoreBackend`; `core` itself does not do I/O to fetch it.
+    /// The caller (server/cli) resolves the store to its row through
+    /// `StoreBackend` — `core` itself does no I/O to fetch it. The grant is
+    /// keyed on `store.id`; `store.name` only appears in the refusal.
+    /// Grants on `private` stores are rejected.
     pub async fn grant_store(
         &self,
-        store_name: &str,
-        store_visibility: StoreVisibility,
+        store: &StoreRow,
         user_id: &str,
         granted_by: &str,
     ) -> Result<(), Error> {
-        if store_visibility == StoreVisibility::Private {
+        if store.visibility == StoreVisibility::Private {
             return Err(Error::Forbidden {
                 message: format!(
-                    "store '{store_name}' is private; private stores are admin-only \
-                     and cannot be granted"
+                    "store '{}' is private; private stores are admin-only \
+                     and cannot be granted",
+                    store.name
                 ),
             });
         }
         let grant = StoreGrantRow {
-            store_name: store_name.to_string(),
+            store_id: store.id.clone(),
             user_id: user_id.to_string(),
             granted_by: granted_by.to_string(),
             created_at: now_rfc3339(),
@@ -787,8 +633,8 @@ impl<S: AuthStore> AuthService<S> {
 
     /// Revoke a previously granted store access. Returns `true` if a grant
     /// was removed, `false` if none existed.
-    pub async fn revoke_store(&self, store_name: &str, user_id: &str) -> Result<bool, Error> {
-        self.store.revoke_store_grant(store_name, user_id).await
+    pub async fn revoke_store(&self, store_id: &str, user_id: &str) -> Result<bool, Error> {
+        self.store.revoke_store_grant(store_id, user_id).await
     }
 
     /// `true` iff `user_id` names an admin and is the *only* remaining admin
@@ -865,49 +711,11 @@ impl<S: AuthStore> AuthService<S> {
     pub fn can_read_store(
         &self,
         principal: &Principal,
-        store_name: &str,
+        store_id: &str,
         visibility: StoreVisibility,
     ) -> bool {
-        principal.can_read_store(store_name, visibility)
+        principal.can_read_store(store_id, visibility)
     }
-}
-
-/// Outcome of `AuthService::redeem_invite`.
-#[derive(Debug, Clone)]
-pub enum RedeemOutcome {
-    /// `open`-mode invite: the user, its store grants (echoed back for
-    /// display), and a show-once API-key credential, all created
-    /// immediately.
-    Open {
-        user: UserRow,
-        grants: Vec<String>,
-        credential: Box<IssuedToken>,
-    },
-    /// `closed`-mode invite: a pending access request was filed. The
-    /// requester polls `AuthService::poll_request` with `request_secret`
-    /// until an admin decides.
-    Closed {
-        request_id: String,
-        request_secret: String,
-    },
-}
-
-/// Outcome of `AuthService::poll_request`: invites redeem without a bearer
-/// token, and a `closed`-mode invite resolves through this request/poll
-/// flow rather than completing immediately.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PollOutcome {
-    Pending,
-    /// The credential is handed back exactly once, on the poll that
-    /// observes the `Approved` transition (see `poll_request`'s doc
-    /// comment).
-    Approved {
-        credential: String,
-    },
-    Denied,
-    /// The request was approved, but its credential was already collected
-    /// by an earlier successful poll — terminal state.
-    AlreadyCollected,
 }
 
 #[cfg(test)]

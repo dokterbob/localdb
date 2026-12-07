@@ -238,6 +238,7 @@ async fn token_rejects_a_stored_oob_authorization_code() {
         consumed_at: None,
         created_at: localdb_core::auth::rfc3339_from_now(-10),
         minted_by_family: None,
+        issued_family_id: None,
     };
     state.auth_store().create_auth_code(&row).await.unwrap();
 

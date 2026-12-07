@@ -56,8 +56,7 @@ async fn member_status_and_document_listing_follow_live_grants() {
     state
         .auth()
         .grant_store(
-            "shared",
-            localdb_core::StoreVisibility::Shared,
+            &state.store_row("shared").await.unwrap(),
             &principal.user_id,
             &admin.id,
         )
@@ -85,7 +84,10 @@ async fn member_status_and_document_listing_follow_live_grants() {
         .any(|v| v == "refetch"));
     state
         .auth()
-        .revoke_store("shared", &principal.user_id)
+        .revoke_store(
+            &state.store_row("shared").await.unwrap().id,
+            &principal.user_id,
+        )
         .await
         .unwrap();
     let denied = request_with_bearer(

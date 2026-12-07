@@ -4,7 +4,9 @@ use std::sync::Arc;
 use fetch::HttpUrlFetcher;
 use tokio::sync::RwLock;
 
+use crate::auth::rate_limit::AbuseLimiter;
 use crate::auth::{AuthMode, ServerAuthService};
+use localdb_core::auth::{resolve_store_refs, StoreRef};
 use localdb_core::{
     config::{
         policy::compute_policy_version,
@@ -12,9 +14,9 @@ use localdb_core::{
     },
     get_document_detail_scoped,
     ingestion::now_rfc3339,
-    resolve_named_stores, store_factory, DeletionPolicy, DocumentDetail, DocumentInfo, Embedder,
-    Error, IndexJobScope, IndexJobStats, ProgressSink, SourceRow, Store, StoreBackend,
-    StoreBackendConfig, StoreRow, StoreVisibility,
+    store_factory, DeletionPolicy, DocumentDetail, DocumentInfo, Embedder, Error, IndexJobScope,
+    IndexJobStats, ProgressSink, SourceRow, Store, StoreBackend, StoreBackendConfig, StoreRow,
+    StoreVisibility,
 };
 use store_libsql::{LibsqlAuthStore, SqliteBackend};
 
@@ -102,6 +104,12 @@ struct Inner {
     default_policy_version: String,
     job_queue: JobQueue,
     url_scheduler: UrlRefreshScheduler,
+    /// Per-client-IP rate limiter for the public auth routes
+    /// (specs/05-surfaces.md §3.1), built once from `yaml_config.server.
+    /// abuse_limits` at construction time (there is no config hot-reload,
+    /// §3-config §5, so this never needs rebuilding for the process's
+    /// lifetime).
+    abuse_limiter: AbuseLimiter,
     /// Shared embedder keyed by model policy, providers, and HTTP settings.
     embedder_cache: RwLock<Option<EmbedderCacheEntry>>,
     /// Shared HTTP fetchers keep per-host pacing and cooldowns process-wide.
@@ -196,6 +204,7 @@ impl AppState {
     ) -> Self {
         let default_indexing_policy = yaml_config.defaults.indexing.clone();
         let default_policy_version = compute_policy_version(&default_indexing_policy);
+        let abuse_limiter = AbuseLimiter::new(&yaml_config.server.abuse_limits);
 
         Self {
             inner: Arc::new(Inner {
@@ -208,6 +217,7 @@ impl AppState {
                 default_policy_version,
                 job_queue,
                 url_scheduler,
+                abuse_limiter,
                 embedder_cache: RwLock::new(None),
                 fetcher_cache: RwLock::new(None),
                 #[cfg(test)]
@@ -291,6 +301,11 @@ impl AppState {
     /// The auth enforcement mode resolved at startup.
     pub fn auth_mode(&self) -> AuthMode {
         self.inner.auth_context.mode
+    }
+
+    /// The per-client-IP rate limiter for the public auth routes.
+    pub fn abuse_limiter(&self) -> &AbuseLimiter {
+        &self.inner.abuse_limiter
     }
 
     /// Record the blake3 hash of the one-time setup code (D3b). Called once
@@ -573,7 +588,14 @@ impl AppState {
     /// Remove a runtime-owned store by name.
     ///
     /// Returns `Error::StoreNotFound` if the store doesn't exist.
+    /// Returns `Error::Internal` when polled outside a Tokio runtime, before
+    /// touching anything: the removal runs on a spawned task (below), and
+    /// spawning needs a runtime to spawn onto.
     pub async fn remove_store(&self, name: &str) -> Result<(), Error> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|e| Error::Internal {
+            message: format!("store removal needs a Tokio runtime: {e}"),
+            correlation_id: "server_remove_store_task".to_string(),
+        })?;
         let row = self
             .inner
             .backend
@@ -582,18 +604,41 @@ impl AppState {
             .ok_or_else(|| Error::StoreNotFound {
                 id: name.to_string(),
             })?;
-        // Unregister all sources before cascade delete.
-        let src_rows = self.inner.backend.list_sources(&row.id).await?;
-        for src in &src_rows {
-            self.inner.url_scheduler.unregister(&src.id).await;
-        }
-        let deleted = self.inner.backend.delete_store(&row.id).await?;
+        // The delete and the unregister after it run on a task of their own,
+        // so a caller dropped part-way (an HTTP client disconnecting from
+        // `DELETE /v1/stores/{name}`) cannot leave the store deleted with its
+        // sources still scheduled — a retry would answer 404 before reaching
+        // them, and every tick would keep submitting refreshes for them.
+        let state = self.clone();
+        let deleted = runtime
+            .spawn(async move { state.delete_store_row(&row.id).await })
+            .await
+            .map_err(|e| Error::Internal {
+                message: format!("store removal task did not complete: {e}"),
+                correlation_id: "server_remove_store_task".to_string(),
+            })??;
         if !deleted {
             return Err(Error::StoreNotFound {
                 id: name.to_string(),
             });
         }
         Ok(())
+    }
+
+    /// Delete store row `row_id`, then unregister its sources from the
+    /// refresh scheduler. Returns whether the row was still there to delete.
+    ///
+    /// The sources are unregistered only once the delete has succeeded (or
+    /// found the row already gone): a failed delete leaves the store and its
+    /// sources in place, and they keep refreshing.
+    async fn delete_store_row(&self, row_id: &str) -> Result<bool, Error> {
+        let src_rows = self.inner.backend.list_sources(row_id).await?;
+        let deleted = self.inner.backend.delete_store(row_id).await?;
+        self.inner
+            .url_scheduler
+            .unregister_all(src_rows.iter().map(|src| src.id.as_str()))
+            .await;
+        Ok(deleted)
     }
 
     /// Get a store by name.
@@ -690,7 +735,13 @@ impl AppState {
             if let Some(u) = url {
                 self.inner
                     .url_scheduler
-                    .register(id.clone(), store_name.to_string(), u, interval_secs)
+                    .register(
+                        id.clone(),
+                        store_id.clone(),
+                        store_name.to_string(),
+                        u,
+                        interval_secs,
+                    )
                     .await;
             }
         }
@@ -701,16 +752,35 @@ impl AppState {
         source_row_to_record(source_row)
     }
 
-    /// List sources for a store.
-    pub async fn list_sources(&self, store_name: &str) -> Result<Vec<SourceRecord>, Error> {
-        let store = self
-            .inner
+    /// Look up a store's row by name.
+    ///
+    /// Returns `Error::StoreNotFound` if no store has that name. Handlers
+    /// resolve the name once through this (or `list_stores`) and hand the
+    /// row to the data calls below, so an authorization check and the data
+    /// it guards always concern the same store id.
+    pub async fn store_row(&self, name: &str) -> Result<StoreRow, Error> {
+        self.inner
             .backend
-            .get_store_by_name(store_name)
+            .get_store_by_name(name)
             .await?
             .ok_or_else(|| Error::StoreNotFound {
-                id: store_name.to_string(),
-            })?;
+                id: name.to_string(),
+            })
+    }
+
+    /// Resolve persisted store ids to `{id, name}` refs for output: one
+    /// `list_stores` read, then `resolve_store_refs` (sorted by name; an id
+    /// whose store no longer exists is dropped).
+    pub async fn store_refs(&self, ids: &[String]) -> Result<Vec<StoreRef>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stores = self.inner.backend.list_stores().await?;
+        Ok(resolve_store_refs(ids, &stores))
+    }
+
+    /// List the sources of an already-resolved store, by its id.
+    pub async fn list_sources(&self, store: &StoreRow) -> Result<Vec<SourceRecord>, Error> {
         self.inner
             .backend
             .list_sources(&store.id)
@@ -720,29 +790,22 @@ impl AppState {
             .collect()
     }
 
-    /// List a page of documents in a store, ordered by `uri`, optionally
-    /// filtered to a single source, plus the un-paginated total.
+    /// List a page of documents in an already-resolved store, ordered by
+    /// `uri`, optionally filtered to a single source, plus the un-paginated
+    /// total.
     ///
-    /// Returns `Error::StoreNotFound` if the store doesn't exist. An unknown
-    /// `source_id` is a pure filter, not an error — see
-    /// `StoreBackend::list_documents`'s doc comment. `limit`/`offset` are
-    /// forwarded to the backend, which performs the pagination in its own
-    /// query rather than this loading every document in the store.
+    /// Only `store.id` is consulted. An unknown `source_id` is a pure filter,
+    /// not an error — see `StoreBackend::list_documents`'s doc comment.
+    /// `limit`/`offset` are forwarded to the backend, which performs the
+    /// pagination in its own query rather than this loading every document
+    /// in the store.
     pub async fn list_documents(
         &self,
-        store_name: &str,
+        store: &StoreRow,
         source_id: Option<&str>,
         limit: Option<usize>,
         offset: usize,
     ) -> Result<(Vec<DocumentInfo>, u64), Error> {
-        let store = self
-            .inner
-            .backend
-            .get_store_by_name(store_name)
-            .await?
-            .ok_or_else(|| Error::StoreNotFound {
-                id: store_name.to_string(),
-            })?;
         let items = self
             .inner
             .backend
@@ -756,24 +819,21 @@ impl AppState {
         Ok((items, total))
     }
 
-    /// Look up a single document by id, optionally scoped to a caller-visible
-    /// set of store names.
+    /// Look up a single document by id among `store_ids`, the caller's
+    /// selected readable stores, already resolved.
     ///
-    /// `store_names` resolves through the same `resolve_named_stores` helper
-    /// `?store=` scoping uses elsewhere (`resolve_status_scope`) — an unknown
-    /// name is `Error::StoreNotFound` (→ 404). The resolved store ids are
-    /// then handed to `get_document_detail_scoped`, which applies its own
-    /// 0/1/many semantics: an empty list preserves the existing cross-store
-    /// ambiguity error, one id SQL-scopes the lookup, and more than one id
-    /// resolves unscoped followed by a membership check.
+    /// Only those stores are searched: one id SQL-scopes the lookup, and
+    /// several are searched one by one, so the ambiguity error means two or
+    /// more of the *selected* stores hold the id, and a document held only
+    /// elsewhere is `ResourceNotFound`. Callers pass a non-empty list —
+    /// `get_document_detail_scoped` treats an empty one as an unscoped,
+    /// every-store lookup, which no caller-scoped read may make.
     pub async fn get_document(
         &self,
         doc_id: &str,
-        store_names: &[String],
+        store_ids: &[String],
     ) -> Result<DocumentDetail, Error> {
-        let stores = resolve_named_stores(self.backend(), store_names).await?;
-        let store_ids: Vec<String> = stores.into_iter().map(|s| s.id).collect();
-        get_document_detail_scoped(self.backend(), doc_id, &store_ids, true).await
+        get_document_detail_scoped(self.backend(), doc_id, store_ids, true).await
     }
 
     /// Remove a source by ID.

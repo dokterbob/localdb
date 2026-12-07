@@ -4,11 +4,12 @@
 //! `store-libsql/src/auth/tests.rs`'s own `make_store` helper does
 //! (`SqliteBackend::open` + `SqliteBackend::auth_store()`).
 //!
-//! `store_grants.store_name` has a `REFERENCES stores(name)` FK, so every
-//! factory call also provisions one real `stores` row named
-//! [`localdb_core::auth::contract::SHARED_STORE_NAME`] before handing the
-//! store to the suite — the `FakeAuthStore` instantiation in `core` needs
-//! no equivalent step, since the fake has no FK enforcement.
+//! `store_grants.store_id` and `invite_store_grants.store_id` reference
+//! `stores(id)`, so every factory call also provisions one real `stores`
+//! row — [`localdb_core::auth::contract::shared_store`], whose id is
+//! [`localdb_core::auth::contract::SHARED_STORE_ID`] — before handing the
+//! store to the suite. The `FakeAuthStore` instantiation in `core` needs no
+//! equivalent step, since the fake never checks a store id.
 //!
 //! The factory returns the store paired with its own `TempDir`: the
 //! generated test destructures the pair, passes only the store into the
@@ -21,9 +22,8 @@
 
 use std::sync::Arc;
 
-use localdb_core::auth::contract::SHARED_STORE_NAME;
-use localdb_core::types::StoreVisibility;
-use localdb_core::{StoreBackend, StoreBackendConfig, StoreRow, VectorEncoding};
+use localdb_core::auth::contract::shared_store;
+use localdb_core::{StoreBackend, StoreBackendConfig, VectorEncoding};
 use tempfile::TempDir;
 
 use super::LibsqlAuthStore;
@@ -39,18 +39,7 @@ async fn make_contract_store() -> (Arc<LibsqlAuthStore>, TempDir) {
     ))
     .await
     .unwrap();
-    backend
-        .upsert_store(&StoreRow {
-            id: format!("store-{SHARED_STORE_NAME}"),
-            name: SHARED_STORE_NAME.to_string(),
-            visibility: StoreVisibility::Shared,
-            backend: "libsql".to_string(),
-            indexing_policy: "{}".to_string(),
-            policy_version: "v1".to_string(),
-            created_at: "2026-06-10T12:00:00Z".to_string(),
-        })
-        .await
-        .unwrap();
+    backend.upsert_store(&shared_store()).await.unwrap();
     let auth_store = Arc::new(backend.auth_store());
     // `LibsqlAuthStore` holds its own clone of the underlying `Arc<LibsqlDb>`
     // (`SqliteBackend::auth_store`), so dropping `backend` here is safe.

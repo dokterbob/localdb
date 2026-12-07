@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::auth::{
     mint_secret, rfc3339_from_now, AuthService, AuthStore, AuthTokenRow, Role, TokenKind,
+    LOCALDB_CLI_CLIENT_ID,
 };
 use crate::ids::new_ulid;
 use crate::Error;
@@ -28,7 +29,10 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
     let svc = AuthService::new(store.clone());
     let user = make_user(&svc, "compromise-transitive-user").await;
 
-    let (root_access, root_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (root_access, root_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let root_family = root_refresh.row.family_id.clone().unwrap();
     let k1 = svc
         .issue_api_key_minted_by(&user.id, Some(root_family.clone()))
@@ -39,7 +43,7 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
     // `/authorize` + `/token` would record for an authorization performed
     // with K1 as the bearer credential.
     let (child_access, child_refresh) = svc
-        .issue_session(&user.id, Some(root_family.clone()))
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, Some(root_family.clone()))
         .await
         .unwrap();
     let child_family = child_refresh.row.family_id.clone().unwrap();
@@ -51,7 +55,10 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
     // Negative control: an entirely unrelated user's session and key must
     // survive the compromise sweep below untouched.
     let other = make_user(&svc, "compromise-transitive-unrelated").await;
-    let (other_access, _other_refresh) = svc.issue_session(&other.id, None).await.unwrap();
+    let (other_access, _other_refresh) = svc
+        .issue_session(&other.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let other_key = svc.issue_api_key(&other.id).await.unwrap();
 
     // Negative control scoped to FAMILY rather than USER: an unrelated
@@ -62,7 +69,10 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
     // still pass every assertion above, since those only ever touch
     // `user`'s own rows — these three must survive the sweep even though
     // they belong to the same account the sweep targets.
-    let (unrelated_access, unrelated_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (unrelated_access, unrelated_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let unrelated_family = unrelated_refresh.row.family_id.clone().unwrap();
     let unrelated_key = svc
         .issue_api_key_minted_by(&user.id, Some(unrelated_family))
@@ -86,14 +96,14 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
     // "known" (e.g. to an attacker who captured it earlier) but no longer
     // valid for ordinary use.
     let (new_root_access, new_root_refresh) = svc
-        .rotate_refresh_token(&root_refresh.secret)
+        .rotate_refresh_token(&root_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .unwrap();
 
     // Reuse of the now-stale root refresh secret is theft: the whole
     // closure must be revoked.
     let err = svc
-        .rotate_refresh_token(&root_refresh.secret)
+        .rotate_refresh_token(&root_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -101,7 +111,7 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
     assert!(svc.authenticate(&root_access.secret).await.is_err());
     assert!(svc.authenticate(&new_root_access.secret).await.is_err());
     assert!(svc
-        .rotate_refresh_token(&new_root_refresh.secret)
+        .rotate_refresh_token(&new_root_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_err());
     assert!(
@@ -113,7 +123,7 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
         "a session started by authorizing with a revoked key must be revoked too"
     );
     assert!(svc
-        .rotate_refresh_token(&child_refresh.secret)
+        .rotate_refresh_token(&child_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_err());
     assert!(
@@ -136,6 +146,7 @@ pub async fn reuse_on_root_revokes_two_levels_of_descendants<S: AuthStore>(store
         family_id: None,
         rotated_from: None,
         minted_by_family: Some(child_family),
+        client_id: None,
     };
     let err = store.insert_token(&fresh).await.unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -204,6 +215,7 @@ pub async fn revoke_compromised_family_direct_reaches_closure_regardless_of_row_
         family_id: Some(family.to_string()),
         rotated_from: None,
         minted_by_family: Some(minted_by.to_string()),
+        client_id: None,
     };
     let root = AuthTokenRow {
         id: new_ulid(),
@@ -217,6 +229,7 @@ pub async fn revoke_compromised_family_direct_reaches_closure_regardless_of_row_
         family_id: Some(root_family.clone()),
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     let mid = link(&mid_family, &root_family);
     let leaf = link(&leaf_family, &mid_family);
@@ -239,6 +252,7 @@ pub async fn revoke_compromised_family_direct_reaches_closure_regardless_of_row_
         family_id: Some(unrelated_family),
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
 
     // Deliberately adversarial order: each row before the one it depends

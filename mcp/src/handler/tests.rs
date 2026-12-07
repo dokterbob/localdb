@@ -265,7 +265,7 @@ async fn member_sees_only_granted_shared_stores() {
         user_id: "u1".into(),
         name: "member-with-grant".into(),
         role: Role::Member,
-        access: StoreAccess::Granted(["granted-shared".to_string()].into_iter().collect()),
+        access: StoreAccess::Granted(["id-granted-shared".to_string()].into_iter().collect()),
     };
     let result = handler
         .list_stores_inner(&http_extensions_with_principal(principal))
@@ -327,7 +327,7 @@ async fn member_search_naming_a_truly_unknown_store_is_store_not_found() {
         user_id: "u1".into(),
         name: "member-with-grant".into(),
         role: Role::Member,
-        access: StoreAccess::Granted(["granted-shared".to_string()].into_iter().collect()),
+        access: StoreAccess::Granted(["id-granted-shared".to_string()].into_iter().collect()),
     };
     let args = SearchArgs {
         query: "hello".to_string(),

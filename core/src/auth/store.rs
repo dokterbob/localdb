@@ -63,6 +63,20 @@ pub enum DemoteOutcome {
     NotFound,
 }
 
+/// Outcome of `AuthStore::collect_access_request`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectOutcome {
+    /// The request was marked collected and the credential inserted.
+    Collected,
+    /// The request is unknown, not approved, or already collected. Nothing
+    /// was written.
+    NotCollectable,
+    /// The request is approved and uncollected, but the user the credential
+    /// is minted for no longer exists — an admin deleted it after the caller
+    /// read the request, withdrawing the access. Nothing was written.
+    UserDeleted,
+}
+
 /// Outcome of `AuthStore::rotate_tokens`.
 ///
 /// `AuthService::rotate_refresh_token` already rejects a wrong-kind,
@@ -70,8 +84,8 @@ pub enum DemoteOutcome {
 /// calling `rotate_tokens` — so in the ordinary path the store only sees a
 /// genuinely eligible row and reports `Rotated`. A non-`Rotated` result
 /// means the row changed between that check and this call: concurrently
-/// rotated (reuse — the caller must revoke the family) or concurrently
-/// expired (not reuse — no revocation). The split matters because the two
+/// rotated (reuse — the caller must revoke the family), or concurrently
+/// expired or revoked without a successor (not reuse — no revocation). The split matters because the two
 /// layers must agree on the expiry boundary: a token expiring in the exact
 /// same second as "now" stays eligible, matching `core::auth::is_expired`'s
 /// own boundary (`expires_at < now`); only a strictly earlier `expires_at`
@@ -80,11 +94,14 @@ pub enum DemoteOutcome {
 pub enum RotateOutcome {
     /// The old refresh token was revoked and both replacements inserted.
     Rotated,
-    /// `old_id` is unknown, not a refresh token, or expired — not evidence
-    /// of reuse; the caller must not revoke anything.
+    /// `old_id` is unknown, not a refresh token, expired, or revoked
+    /// without ever having been rotated (no row names it as
+    /// `rotated_from`) — not evidence of reuse; the caller must not revoke
+    /// anything.
     Ineligible,
-    /// `old_id` names a refresh token that is not expired but is already
-    /// revoked — reuse; the caller must revoke the whole family.
+    /// `old_id` names a refresh token that is not expired, is already
+    /// revoked, and has a rotation successor — reuse of a superseded token;
+    /// the caller must revoke the whole family.
     AlreadyRotated,
 }
 
@@ -119,6 +136,14 @@ pub struct AuthTokenRow {
     /// `None` for keys minted with no session in scope (e.g.
     /// `issue_api_key`, invite redemption).
     pub minted_by_family: Option<String>,
+    /// The OAuth client whose authorization-code exchange started this
+    /// token's session, carried unchanged through every rotation. A refresh
+    /// is honored only when it presents this same `client_id`
+    /// (`AuthService::rotate_refresh_token`), so a refresh token lifted from
+    /// one client cannot be redeemed as another. `None` for API keys, which
+    /// no OAuth client obtains. References `oauth_clients(id)`: deleting the
+    /// client deletes its tokens.
+    pub client_id: Option<String>,
 }
 
 /// A persisted OAuth2 authorization code (RFC 6749 §4.1).
@@ -145,10 +170,18 @@ pub struct AuthCodeRow {
     /// code (`AuthService::issue_auth_code`), i.e. its parent — `None` for
     /// the setup-code/bootstrap branch, which has no session ancestry.
     /// `AuthService::redeem_auth_code` hands this back so the session it
-    /// creates (`AuthService::issue_session`) carries it forward as its own
-    /// `minted_by_family`, letting reuse detection on the authorizing
-    /// credential's family revoke this descendant session too.
+    /// creates (`AuthService::issue_session_for_code`) carries it forward
+    /// as its own `minted_by_family`, letting reuse detection on the
+    /// authorizing credential's family revoke this descendant session too.
     pub minted_by_family: Option<String>,
+    /// The `family_id` of the session this code was redeemed into, recorded
+    /// together with `consumed_at` (`AuthStore::consume_auth_code`) before
+    /// that session's tokens are minted. Presenting the code again while it
+    /// is still unexpired revokes that session's compromise closure
+    /// (`AuthService::redeem_auth_code`): a replayed code means it leaked,
+    /// and whoever redeemed it first may not be its rightful owner. `None`
+    /// until consumed.
+    pub issued_family_id: Option<String>,
 }
 
 /// A dynamically registered OAuth2 client (RFC 7591).
@@ -171,10 +204,45 @@ pub struct OAuthClientRow {
     pub created_at: String,
 }
 
-/// A store-name/user-id grant (D7). Normalized: one row per grant.
+/// Outcome of `AuthStore::prune_and_create_oauth_client`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisterClientOutcome {
+    /// Room was found — by TTL pruning, by evicting the oldest unused
+    /// dynamically registered client, or because there was already room —
+    /// and `client` was inserted.
+    Created,
+    /// Every slot is held by a client with a completed authorization (or
+    /// the built-in client, which never counts); nothing was inserted. Any
+    /// pruning/eviction that did run still committed.
+    CapReached,
+}
+
+/// Outcome of `AuthStore::redeem_open_invite_and_issue_code`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedeemAndIssueCodeOutcome {
+    /// The invite's use was reserved, the user/grants/credential were
+    /// created, `client_id` was confirmed to still exist, and `auth_code`
+    /// was inserted — all in the same transaction.
+    Issued,
+    /// The invite was not eligible (exhausted, revoked, or expired as of
+    /// this call) — mirrors `redeem_open_invite`'s `None`. Nothing
+    /// committed.
+    NotEligible,
+    /// `client_id` is not `builtin_client_id` and has no row in
+    /// `oauth_clients` — evicted, or never registered. Nothing committed:
+    /// not even the invite's use.
+    UnknownClient,
+}
+
+/// A store-id/user-id grant (D7). Normalized: one row per (store, user)
+/// pair.
+///
+/// Keyed on the store's id, never its name: a store's id is minted once and
+/// never reused, so deleting a store takes its grants with it and a store
+/// later created under the same name is unreachable through them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreGrantRow {
-    pub store_name: String,
+    pub store_id: String,
     pub user_id: String,
     pub granted_by: String,
     pub created_at: String,
@@ -199,14 +267,48 @@ pub struct InviteRow {
     pub id: String,
     pub token_hash: String,
     pub mode: InviteMode,
-    /// Store names granted to the resulting user on redemption.
-    pub store_grants: Vec<String>,
+    /// Ids of the stores granted to the resulting user on redemption,
+    /// deduplicated and sorted. A store deleted after the invite was
+    /// created drops out of this list; an invite whose stores are all gone
+    /// still redeems, granting nothing.
+    pub store_ids: Vec<String>,
     pub max_uses: u32,
     pub uses: u32,
     pub expires_at: Option<String>,
     pub revoked_at: Option<String>,
     pub created_by: String,
     pub created_at: String,
+}
+
+/// A store as reported in an output that lists stores — a grant, an
+/// invite, a redemption, `/v1/auth/me`: its persisted id plus its current
+/// name for display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// Pair each of `ids` with its store's current name from `stores`, sorted
+/// by name (then id), one ref per distinct store id — `stores` may name
+/// the same row more than once (a caller resolving a request's repeated
+/// store names), and a persisted grant or invite entry never does. An id
+/// with no matching store — deleted between the read that produced `ids`
+/// and the one that produced `stores` — is dropped rather than reported
+/// under a name it no longer has. Pure, so `AuthService` stays free of
+/// store I/O: callers fetch `stores` themselves.
+pub fn resolve_store_refs(ids: &[String], stores: &[crate::backend::StoreRow]) -> Vec<StoreRef> {
+    let mut refs: Vec<StoreRef> = stores
+        .iter()
+        .filter(|s| ids.contains(&s.id))
+        .map(|s| StoreRef {
+            id: s.id.clone(),
+            name: s.name.clone(),
+        })
+        .collect();
+    refs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    refs.dedup_by(|a, b| a.id == b.id);
+    refs
 }
 
 /// State of a pending access request against a `closed`-mode invite.
@@ -305,13 +407,19 @@ pub trait AuthStore: Send + Sync + 'static {
     // Tokens
     // ------------------------------------------------------------------
     /// Insert `token`. Refuses with `Error::Unauthorized` — persisting
-    /// nothing — if `token.minted_by_family` is `Some` and that family has
-    /// already been recorded as compromised (by a concurrent or prior
-    /// `revoke_compromised_family` call): the atomic guard against minting a
-    /// key or session from a credential whose session is revoked between an
-    /// OAuth authorization and the token exchange that redeems it, or
-    /// concurrently with a reuse-detected revocation racing the same insert.
-    /// A `None` `minted_by_family` is never refused.
+    /// nothing — if `token.family_id` or `token.minted_by_family` names a
+    /// family already recorded as compromised (by a concurrent or prior
+    /// `revoke_compromised_family` call). On `minted_by_family`, it is the
+    /// atomic guard against minting a key or session from a credential
+    /// whose session is revoked between an OAuth authorization and the
+    /// token exchange that redeems it, or concurrently with a
+    /// reuse-detected revocation racing the same insert. On `family_id`, it
+    /// keeps a session from being minted at all once its own family was
+    /// swept — the replay of an authorization code can sweep the family the
+    /// code was consumed into before the exchange that consumed it inserts
+    /// its tokens. `None` never matches. A `Some(client_id)`
+    /// must name the built-in client or a row in `oauth_clients` (a foreign
+    /// key in the real schema).
     async fn insert_token(&self, token: &AuthTokenRow) -> Result<(), Error>;
     /// Consume the old refresh token and insert both replacements atomically;
     /// errors leave all three rows unchanged. See [`RotateOutcome`] for what
@@ -329,6 +437,12 @@ pub trait AuthStore: Send + Sync + 'static {
     /// "self or admin" (specs/05-surfaces.md §3.1), where the caller only
     /// has the token's ID, never its secret.
     async fn find_token(&self, id: &str) -> Result<Option<AuthTokenRow>, Error>;
+    /// Whether any token names `id` as its `rotated_from` — i.e. the refresh
+    /// token `id` was consumed by a rotation. Distinguishes reuse of a
+    /// superseded refresh token (a successor exists) from presentation of
+    /// one that was merely revoked (`/revoke`, logout, a family revoke),
+    /// which never creates a successor.
+    async fn has_rotation_successor(&self, id: &str) -> Result<bool, Error>;
     async fn revoke_token(&self, id: &str) -> Result<bool, Error>;
     /// Revoke every token sharing `family_id`. Called on explicit
     /// revocation (`AuthService::revoke_by_secret`'s refresh-token branch,
@@ -356,66 +470,142 @@ pub trait AuthStore: Send + Sync + 'static {
     // ------------------------------------------------------------------
     async fn create_auth_code(&self, code: &AuthCodeRow) -> Result<(), Error>;
     async fn find_auth_code_by_hash(&self, code_hash: &str) -> Result<Option<AuthCodeRow>, Error>;
-    /// Mark the code consumed iff it is not already consumed. Returns
-    /// `true` if this call consumed it, `false` if it was already consumed
-    /// (or unknown) — this is the atomic "consume-once" guard against a
-    /// concurrent-redemption race (see `AuthService::redeem_auth_code`).
-    async fn consume_auth_code(&self, id: &str, consumed_at: &str) -> Result<bool, Error>;
+    /// Mark the code consumed iff it is not already consumed and has not
+    /// expired (`expires_at >= now`, the same boundary as
+    /// `token::is_expired`), recording `now` as its `consumed_at` and
+    /// `family_id` as its `issued_family_id` in the same write. Returns
+    /// `true` if this call consumed it, `false` if it was already consumed,
+    /// expired, or unknown — this is the atomic "consume-once" guard against
+    /// a concurrent-redemption race (see `AuthService::redeem_auth_code`).
+    /// Implementations read `now` only once they hold the write (the
+    /// writer, a write lock), so a code that expires while the caller waits
+    /// for it is never redeemed.
+    async fn consume_auth_code(&self, id: &str, family_id: &str) -> Result<bool, Error>;
 
     // ------------------------------------------------------------------
     // OAuth2 dynamic client registration (RFC 7591)
     // ------------------------------------------------------------------
     async fn create_oauth_client(&self, client: &OAuthClientRow) -> Result<(), Error>;
     async fn find_oauth_client(&self, id: &str) -> Result<Option<OAuthClientRow>, Error>;
+    /// Make room for `client` and insert it, in one transaction so
+    /// concurrent registrations can never together exceed
+    /// `max_dynamic_clients` (specs/05-surfaces.md §3.1):
+    ///
+    /// 1. Prune dynamically registered clients that have never completed an
+    ///    authorization — no row in `auth_codes` names them as `client_id`,
+    ///    the earliest point in the OAuth2 flow this schema records client
+    ///    activity at, earlier than a token ever being minted — and were
+    ///    registered before `unused_before` (RFC 3339).
+    /// 2. If the number of dynamically registered clients (every
+    ///    `oauth_clients` row except `builtin_client_id`) is still at or
+    ///    past `max_dynamic_clients`, evict exactly as many of the oldest
+    ///    dynamically registered clients that have never completed an
+    ///    authorization (ties broken by `id`) as it takes for the table to
+    ///    land at `max_dynamic_clients` once the insert below adds one back
+    ///    — regardless of their age. An unauthenticated caller that fills
+    ///    every slot with fresh registrations must not be able to lock out
+    ///    every other registration attempt until those rows age past
+    ///    `unused_before` on their own. A client that registered but has
+    ///    not yet started authorization can be evicted this way and must
+    ///    register again.
+    /// 3. If fewer unused dynamically registered clients exist than the
+    ///    number needed, every remaining slot is held by a client with a
+    ///    completed authorization (or the built-in client, which never
+    ///    counts and is never pruned or evicted) — refusing after
+    ///    destroying some of those registrations would be worse than
+    ///    refusing outright, so this evicts nothing at all and returns
+    ///    [`RegisterClientOutcome::CapReached`] without inserting anything.
+    ///
+    /// Steps 1-3 commit as one transaction. Pruning and eviction commit even
+    /// when the outcome is still `CapReached`.
+    async fn prune_and_create_oauth_client(
+        &self,
+        client: &OAuthClientRow,
+        builtin_client_id: &str,
+        unused_before: &str,
+        max_dynamic_clients: u64,
+    ) -> Result<RegisterClientOutcome, Error>;
 
     // ------------------------------------------------------------------
     // Grants
     // ------------------------------------------------------------------
     async fn grant_store(&self, grant: &StoreGrantRow) -> Result<(), Error>;
-    async fn revoke_store_grant(&self, store_name: &str, user_id: &str) -> Result<bool, Error>;
+    async fn revoke_store_grant(&self, store_id: &str, user_id: &str) -> Result<bool, Error>;
     async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<StoreGrantRow>, Error>;
-    async fn list_grants_for_store(&self, store_name: &str) -> Result<Vec<StoreGrantRow>, Error>;
+    async fn list_grants_for_store(&self, store_id: &str) -> Result<Vec<StoreGrantRow>, Error>;
 
     // ------------------------------------------------------------------
     // Invites + access requests
     // ------------------------------------------------------------------
+    /// Persist `invite` together with one store entry per distinct id in
+    /// `invite.store_ids`, as one write. Reads return those ids
+    /// deduplicated and sorted.
     async fn create_invite(&self, invite: &InviteRow) -> Result<(), Error>;
     async fn find_invite_by_hash(&self, token_hash: &str) -> Result<Option<InviteRow>, Error>;
     async fn find_invite(&self, id: &str) -> Result<Option<InviteRow>, Error>;
     async fn list_invites(&self) -> Result<Vec<InviteRow>, Error>;
     async fn revoke_invite(&self, id: &str) -> Result<bool, Error>;
     /// Atomically reserve one use against `max_uses` (D9) and commit an
-    /// `open`-mode redemption's entire mint — creating `user`, applying its
-    /// `grants`, and inserting the freshly minted API-key `credential` — as
-    /// one transaction, modelled on `approve_access_request`. Returns
-    /// `false` if the invite is no longer eligible (exhausted, revoked, or
-    /// expired as of this call); any other failure (most commonly `user`'s
-    /// name colliding with `create_user`'s UNIQUE constraint) rolls the
-    /// whole transaction back, so a redemption that doesn't commit never
-    /// burns a use either way — there is nothing to release.
+    /// `open`-mode redemption's entire mint — creating `user`, granting it
+    /// every store the invite still names (`granted_by` the invite's
+    /// creator, `created_at` the user's own), and inserting the freshly
+    /// minted API-key `credential` — as one transaction. The grants are
+    /// copied from the invite's own store entries inside that transaction,
+    /// so a store deleted since the caller read the invite simply drops out
+    /// instead of failing the write. Modelled on `approve_access_request`.
+    /// Returns the ids of the stores granted, sorted, as read inside that
+    /// transaction — so a caller holding the show-once credential needs no
+    /// further read after the commit, where a failure would lose the key
+    /// while the invite's use stays spent. `None` if the invite is no
+    /// longer eligible (exhausted, revoked, or expired as of this call); any
+    /// other failure (most commonly `user`'s name colliding with
+    /// `create_user`'s UNIQUE constraint) rolls the whole transaction back,
+    /// so a redemption that doesn't commit never burns a use either way —
+    /// there is nothing to release.
     async fn redeem_open_invite(
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error>;
+    ) -> Result<Option<Vec<String>>, Error>;
+    /// Like `redeem_open_invite`, but for the OAuth consent page's invite
+    /// branch (`server::auth::oauth::handle_invite_authorize`) only:
+    /// additionally confirms `client_id` still names a row in
+    /// `oauth_clients` (exempting `builtin_client_id`, which never has one)
+    /// and inserts `auth_code` — all as one transaction with the mint.
+    ///
+    /// This closes a race a separate `redeem_open_invite` call followed by
+    /// a separate authorization-code insert cannot: a concurrent
+    /// registration at the dynamic-client cap
+    /// (`prune_and_create_oauth_client`'s eviction) can remove `client_id`
+    /// between those two calls, after the mint already committed — burning
+    /// the invite's use and creating the user for an authorization that can
+    /// never complete, since the code insert then fails its own foreign
+    /// key. Checking the client's existence inside the same transaction as
+    /// the mint closes that window: either both commit together or neither
+    /// does.
+    async fn redeem_open_invite_and_issue_code(
+        &self,
+        invite_id: &str,
+        user: &UserRow,
+        credential: &AuthTokenRow,
+        builtin_client_id: &str,
+        auth_code: &AuthCodeRow,
+    ) -> Result<RedeemAndIssueCodeOutcome, Error>;
     /// The `closed`-mode counterpart to `redeem_open_invite`: atomically
     /// reserves a use and files `request` together. Returns `false` under
-    /// the same eligibility conditions.
+    /// the same eligibility conditions `redeem_open_invite` returns `None`
+    /// under.
     async fn redeem_closed_invite(
         &self,
         invite_id: &str,
         request: &AccessRequestRow,
     ) -> Result<bool, Error>;
 
-    /// Create the user, apply grants, and approve a still-pending request in one transaction.
-    async fn approve_access_request(
-        &self,
-        id: &str,
-        user: &UserRow,
-        grants: &[StoreGrantRow],
-    ) -> Result<bool, Error>;
+    /// Create the user, grant it every store the request's invite still
+    /// names (the same rows `redeem_open_invite` writes), and approve a
+    /// still-pending request, in one transaction.
+    async fn approve_access_request(&self, id: &str, user: &UserRow) -> Result<bool, Error>;
     async fn create_access_request(&self, req: &AccessRequestRow) -> Result<(), Error>;
     async fn find_access_request(&self, id: &str) -> Result<Option<AccessRequestRow>, Error>;
     async fn list_access_requests_for_invite(
@@ -447,19 +637,22 @@ pub trait AuthStore: Send + Sync + 'static {
     /// collected, iff it hasn't been already (the "handed out exactly once"
     /// contract — mirrors `consume_auth_code`'s single-use guard), and
     /// insert the freshly minted `credential` together as one transaction —
-    /// modelled on `approve_access_request`. Returns `true` only if this
-    /// call performed the transition and the insert; `false` if the request
-    /// is unknown, not yet approved, or already collected, in which case
-    /// `credential` was never persisted — `AuthService::poll_request` treats
-    /// every `false` outcome as `PollOutcome::AlreadyCollected` rather than
-    /// distinguishing further, since by the time this is called the caller
-    /// has already proven knowledge of the request secret.
+    /// modelled on `approve_access_request`. Returns `Collected` only if
+    /// this call performed the transition and the insert;
+    /// `NotCollectable` if the request is unknown, not yet approved, or
+    /// already collected; `UserDeleted` if it is collectable but its
+    /// `resulting_user_id` is NULL (the approved user was deleted), read
+    /// inside the same transaction so a user deleted after the caller read
+    /// the request never fails the insert half-way. A `credential.user_id`
+    /// other than the request's `resulting_user_id` is an `Internal` error.
+    /// On any refusal `credential` was never persisted and the request is
+    /// untouched.
     async fn collect_access_request(
         &self,
         id: &str,
         collected_at: &str,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error>;
+    ) -> Result<CollectOutcome, Error>;
 }
 
 // ---------------------------------------------------------------------------

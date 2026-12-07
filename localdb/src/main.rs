@@ -77,6 +77,7 @@ pub struct Cli {
     /// absent). `source remove <path|url>` requires it (exit 2 without it).
     /// It is rejected outright (exit 2) by `init`, `serve`, `store add`,
     /// `store remove` and the `db` subcommands, which are not store-scoped.
+    /// For `invite create` it names the stores the invite grants.
     /// An explicit name is always validated: unknown is exit 3. See `--help`
     /// on the specific subcommand for its exact rule.
     #[arg(long = "store", short = 's', global = true, value_name = "NAME")]
@@ -291,14 +292,18 @@ pub enum Command {
         /// Redeem an invite token instead of an interactive login
         /// (specs/05-surfaces.md §2): `open`-mode invites complete
         /// immediately; `closed`-mode invites wait and poll until an admin
-        /// approves or denies. Mutually exclusive with `--no-browser` — no
-        /// browser is involved at all.
-        #[arg(long, conflicts_with = "no_browser")]
+        /// approves or denies. `-` reads the token from stdin, which keeps it
+        /// out of argv, where other local users can see it. Mutually
+        /// exclusive with `--no-browser` — no browser is involved at all.
+        #[arg(long, conflicts_with = "no_browser", value_name = "TOKEN|-")]
         invite: Option<String>,
 
         /// The requested user name for `--invite` (default: the OS login
-        /// name).
-        #[arg(long)]
+        /// name). Requires `--invite`.
+        // `requires` alone is waived when its target conflicts with an arg
+        // present (here `--invite` with `--no-browser`), so the conflict is
+        // repeated on `--name` to keep `--name --no-browser` an error.
+        #[arg(long, requires = "invite", conflicts_with = "no_browser")]
         name: Option<String>,
     },
 
@@ -336,15 +341,15 @@ pub enum Command {
 pub enum InviteCommand {
     /// Create an invite. Prints a show-once token and a ready-made consent
     /// URL.
+    ///
+    /// The global `--store`/`-s` (repeatable) names the stores to grant the
+    /// resulting user read access to; they must be `shared` stores —
+    /// `private` stores are rejected.
     Create {
         /// `open` (redeem creates the user immediately) or `closed` (redeem
         /// files a pending access request for admin approval).
         #[arg(long, default_value = "open")]
         mode: String,
-        /// Store(s) to grant the resulting user read access to (repeatable;
-        /// must be `shared` stores — `private` stores are rejected).
-        #[arg(long = "store")]
-        stores: Vec<String>,
         /// Expiry as a human-readable duration (e.g. "7d", "24h", "30m");
         /// omit for no expiry.
         #[arg(long)]
@@ -922,10 +927,9 @@ fn main() {
         Command::Invite(cmd) => match cmd {
             InviteCommand::Create {
                 mode,
-                stores,
                 expires,
                 max_uses,
-            } => cli::run_invite_create(&ctx, mode, stores, expires.as_deref(), *max_uses),
+            } => cli::run_invite_create(&ctx, mode, &ctx.stores, expires.as_deref(), *max_uses),
             InviteCommand::List => cli::run_invite_list(&ctx),
             InviteCommand::Revoke { id } => cli::run_invite_revoke(&ctx, id),
             InviteCommand::Requests => cli::run_invite_requests(&ctx),

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::auth::{AuthService, AuthStore, LOCALDB_CLI_CLIENT_ID};
+use crate::auth::{AuthService, AuthStore, RegistrationPolicy, LOCALDB_CLI_CLIENT_ID};
 
 pub async fn register_and_lookup<S: AuthStore>(store: Arc<S>) {
     let svc = AuthService::new(store);
@@ -14,6 +14,13 @@ pub async fn register_and_lookup<S: AuthStore>(store: Arc<S>) {
             None,
             None,
             None,
+            // Permissive enough that this one registration never prunes,
+            // evicts, or hits the cap — the registration-policy path every
+            // `server.abuse_limits.enable: true` daemon takes.
+            &RegistrationPolicy::Limited {
+                max_dynamic_clients: 1000,
+                unused_client_ttl_secs: 86400,
+            },
         )
         .await
         .unwrap();

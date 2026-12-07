@@ -8,11 +8,18 @@
 
 pub mod base_url;
 pub mod join;
+pub mod local_origin;
 pub mod middleware;
 pub mod oauth;
+pub mod rate_limit;
 pub mod register;
+pub mod request_bounds;
+pub mod trusted_proxy;
 
-use axum::response::Html;
+use axum::{
+    http::StatusCode,
+    response::{Html, IntoResponse, Response},
+};
 
 use localdb_core::{auth::mint_secret, Error};
 
@@ -58,6 +65,26 @@ pub(crate) fn page_shell(title: &str, body: &str) -> Html<String> {
 </body>
 </html>"#
     ))
+}
+
+/// The page an unauthenticated auth-flow HTML page (consent, join) answers
+/// with when the failure is an internal-class fault
+/// ([`is_internal_class_error`]): `500` and a fixed message. The error itself
+/// is logged, never rendered — its text can carry storage detail (a raw SQL
+/// error) that must not reach a public page, and a user cannot act on it.
+pub(crate) fn internal_error_page(title: &str, err: &Error) -> Response {
+    tracing::error!(error = %err, page = title, "internal error on a public auth page");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        page_shell(
+            title,
+            &format!(
+                "<h1>{title}</h1><p class=\"error\">Something went wrong on the server. \
+                 Try again in a moment; if it keeps happening, contact the administrator.</p>"
+            ),
+        ),
+    )
+        .into_response()
 }
 
 /// Whether `err` is an internal/server-side fault — a bug, a write-lock or

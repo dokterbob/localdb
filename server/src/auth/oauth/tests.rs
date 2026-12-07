@@ -1,6 +1,16 @@
+use super::token::internal_token_error;
 use super::*;
-use localdb_core::auth::{AuthService, FakeAuthStore};
+use localdb_core::auth::{AuthService, FakeAuthStore, RegistrationPolicy};
 use std::sync::Arc;
+
+/// A permissive policy for tests that aren't exercising the registration
+/// cap/TTL behavior themselves.
+fn test_registration_policy() -> RegistrationPolicy {
+    RegistrationPolicy::Limited {
+        max_dynamic_clients: 1000,
+        unused_client_ttl_secs: 86400,
+    }
+}
 
 /// A fresh in-memory `AuthService` — recognizes the built-in
 /// `localdb-cli` client purely (no DB row needed) plus whatever
@@ -350,6 +360,7 @@ async fn validate_authorize_params_accepts_registered_client_exact_redirect() {
             None,
             None,
             None,
+            &test_registration_policy(),
         )
         .await
         .unwrap();
@@ -377,6 +388,7 @@ async fn validate_authorize_params_rejects_registered_client_mismatched_redirect
             None,
             None,
             None,
+            &test_registration_policy(),
         )
         .await
         .unwrap();
@@ -406,6 +418,7 @@ fn consent_page_has_a_viewport_meta_tag() {
         redirect_uri: "http://127.0.0.1:1/cb".to_string(),
         state: "xyz".to_string(),
         code_challenge: "c".to_string(),
+        client_name: None,
     };
     let html = render_consent_page(&params, None, None).0;
     assert!(
@@ -420,11 +433,91 @@ fn consent_page_escapes_hostile_state_and_client_id() {
         redirect_uri: "http://127.0.0.1:1/cb".to_string(),
         state: "\"><script>alert(2)</script>".to_string(),
         code_challenge: "c".to_string(),
+        client_name: None,
     };
     let html = render_consent_page(&params, None, None).0;
     assert!(
         !html.contains("<script>"),
         "raw script tag must never appear: {html}"
+    );
+}
+
+fn registered_client_params(redirect_uri: &str, client_name: Option<&str>) -> ValidParams {
+    ValidParams {
+        client_id: "01JCLIENTULID0000000000000".to_string(),
+        redirect_uri: redirect_uri.to_string(),
+        state: "xyz".to_string(),
+        code_challenge: "c".to_string(),
+        client_name: client_name.map(str::to_string),
+    }
+}
+
+#[test]
+fn consent_page_shows_the_unverified_client_name_and_redirect_origin() {
+    let params = registered_client_params("https://app.example:8443/cb?x=1", Some("Notes & Co"));
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        html.contains("self-reported by the application, not verified"),
+        "the client name must be labelled unverified: {html}"
+    );
+    assert!(html.contains("<strong>Notes &amp; Co</strong>"), "{html}");
+    assert!(
+        html.contains("<strong>https://app.example:8443</strong>"),
+        "the redirect origin must be shown: {html}"
+    );
+}
+
+#[test]
+fn consent_page_warns_about_an_external_redirect() {
+    let params = registered_client_params("https://app.example/cb", None);
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        html.contains("will be sent to the external site"),
+        "a non-loopback redirect must carry the warning: {html}"
+    );
+    assert!(html.contains("<em>none given</em>"), "{html}");
+}
+
+#[test]
+fn consent_page_does_not_warn_about_a_loopback_redirect() {
+    let params = registered_client_params("http://127.0.0.1:4711/cb", Some("Desktop app"));
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        html.contains("<strong>http://127.0.0.1:4711</strong>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("external site"),
+        "a loopback redirect must not carry the warning: {html}"
+    );
+}
+
+#[test]
+fn consent_page_for_the_builtin_cli_client_stays_simple() {
+    let params = ValidParams {
+        client_id: "localdb-cli".to_string(),
+        redirect_uri: "http://127.0.0.1:4711/cb".to_string(),
+        state: "xyz".to_string(),
+        code_challenge: "c".to_string(),
+        client_name: None,
+    };
+    let html = render_consent_page(&params, None, None).0;
+    assert!(!html.contains("self-reported"), "{html}");
+    assert!(!html.contains("external site"), "{html}");
+}
+
+#[test]
+fn consent_page_escapes_a_hostile_client_name() {
+    let params =
+        registered_client_params("https://app.example/cb", Some("<script>alert(1)</script>"));
+    let html = render_consent_page(&params, None, None).0;
+    assert!(
+        !html.contains("<script>"),
+        "raw script tag must never appear: {html}"
+    );
+    assert!(
+        html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{html}"
     );
 }
 
@@ -437,4 +530,181 @@ fn append_query_preserves_existing_query_string() {
     assert!(out.contains("foo=bar"));
     assert!(out.contains("code=abc"));
     assert!(out.contains("state=xyz"));
+}
+
+// -----------------------------------------------------------------
+// A "Continue sign-in" submission whose client a concurrent
+// registration evicts after the first lookup gets the expired-client
+// page, whichever later step fails. `FakeAuthStore::
+// evict_oauth_client_after_finds` removes the client at a chosen
+// lookup; each test then runs the step that would fail and hands its
+// real error to `authorize_error_page`, as `post_authorize` does.
+// -----------------------------------------------------------------
+
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const REGISTERED_REDIRECT: &str = "https://app.example.com/cb";
+
+async fn register_test_client(auth: &AuthService<FakeAuthStore>) -> String {
+    auth.register_client(
+        vec![REGISTERED_REDIRECT.to_string()],
+        None,
+        None,
+        None,
+        None,
+        &test_registration_policy(),
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn validate_for(
+    auth: &AuthService<FakeAuthStore>,
+    client_id: &str,
+    redirect_uri: &str,
+) -> Result<ValidParams, OAuthError> {
+    validate_authorize_params(
+        auth,
+        Some("code"),
+        Some(client_id),
+        Some(redirect_uri),
+        Some("xyz"),
+        Some(CHALLENGE),
+        Some("S256"),
+    )
+    .await
+}
+
+async fn response_body_text(resp: Response) -> String {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// The response is the expired-client page, never a redirect.
+async fn assert_expired_client_page(resp: Response) {
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(resp.headers().get("location").is_none());
+    let html = response_body_text(resp).await;
+    assert!(html.contains("Your app's sign-in expired"), "{html}");
+}
+
+/// The response is the ordinary OAuth error page for `code`.
+async fn assert_oauth_error_page(resp: Response, code: &str) {
+    let html = response_body_text(resp).await;
+    assert!(html.contains("Authorization error"), "{html}");
+    assert!(html.contains(&format!("<code>{code}</code>")), "{html}");
+}
+
+#[tokio::test]
+async fn continued_sign_in_evicted_before_redirect_validation_gets_the_expired_page() {
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 1).await;
+
+    let err = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_request");
+
+    assert_expired_client_page(authorize_error_page(&auth, Some(&client_id), true, err).await)
+        .await;
+}
+
+#[tokio::test]
+async fn continued_sign_in_evicted_before_code_issuance_gets_the_expired_page() {
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 2).await;
+
+    let params = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap();
+    let Err(err) = issue_code_and_continue(&auth, &params, "user-1", None).await else {
+        panic!("issuing a code for an evicted client must fail");
+    };
+    assert_eq!(err.code, "server_error");
+
+    assert_expired_client_page(authorize_error_page(&auth, Some(&client_id), true, err).await)
+        .await;
+}
+
+#[tokio::test]
+async fn an_unmarked_submission_keeps_the_error_when_its_client_is_evicted() {
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 1).await;
+    let err = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap_err();
+    assert_oauth_error_page(
+        authorize_error_page(&auth, Some(&client_id), false, err).await,
+        "invalid_request",
+    )
+    .await;
+
+    let (auth, store) = fake_auth_with_store();
+    let client_id = register_test_client(&auth).await;
+    store.evict_oauth_client_after_finds(&client_id, 2).await;
+    let params = validate_for(&auth, &client_id, REGISTERED_REDIRECT)
+        .await
+        .unwrap();
+    let Err(err) = issue_code_and_continue(&auth, &params, "user-1", None).await else {
+        panic!("issuing a code for an evicted client must fail");
+    };
+    assert_oauth_error_page(
+        authorize_error_page(&auth, Some(&client_id), false, err).await,
+        "server_error",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_continued_sign_in_whose_client_still_exists_keeps_the_error() {
+    let auth = fake_auth();
+    let client_id = register_test_client(&auth).await;
+    let err = validate_for(&auth, &client_id, "https://app.example.com/other")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_request");
+
+    assert_oauth_error_page(
+        authorize_error_page(&auth, Some(&client_id), true, err).await,
+        "invalid_request",
+    )
+    .await;
+}
+
+#[test]
+fn a_storage_failure_issuing_a_code_is_a_generic_500_server_error() {
+    let err = issue_code_error(CoreError::Internal {
+        message: "unified DB error: SECRET-SQL-DETAIL".to_string(),
+        correlation_id: "test".to_string(),
+    });
+    assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(err.code, "server_error");
+    assert!(!err.description.contains("SECRET-SQL-DETAIL"));
+
+    let refused = issue_code_error(CoreError::Unauthorized {
+        message: "ancestry refused".to_string(),
+    });
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.code, "access_denied");
+}
+
+#[test]
+fn a_storage_failure_resolving_a_credential_is_internal_not_a_wrong_credential() {
+    let internal = CredentialError::classify(CoreError::RuntimeStateLocked, |_| {
+        "invalid setup code or API key".to_string()
+    });
+    assert!(matches!(internal, CredentialError::Internal(_)));
+
+    let wrong = CredentialError::classify(
+        CoreError::Unauthorized {
+            message: "unknown token".to_string(),
+        },
+        |_| "invalid setup code or API key".to_string(),
+    );
+    assert!(matches!(wrong, CredentialError::Rejected(m) if m == "invalid setup code or API key"));
 }

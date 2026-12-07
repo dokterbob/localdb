@@ -26,6 +26,7 @@ async fn expired_token_rejected() {
         family_id: None,
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     svc.store.insert_token(&row).await.unwrap();
     let err = svc.authenticate(&minted.secret).await.unwrap_err();
@@ -79,9 +80,15 @@ async fn access_token_last_used_not_touched() {
 async fn refresh_rotation_happy_path() {
     let svc = service();
     let user = svc.create_user("frank", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
-    let (new_access, new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let (new_access, new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     assert_eq!(new_refresh.row.family_id, refresh.row.family_id);
     assert_eq!(new_refresh.row.rotated_from, Some(refresh.row.id.clone()));
@@ -104,12 +111,21 @@ async fn refresh_rotation_happy_path() {
 async fn reused_rotated_refresh_token_revokes_family_and_fails() {
     let svc = service();
     let user = svc.create_user("gina", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
-    let (_new_access, new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let (_new_access, new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     // Reuse the OLD (now-revoked) refresh secret — theft scenario.
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     // The whole family — including the freshly rotated replacement —
@@ -139,7 +155,10 @@ async fn expired_and_revoked_refresh_token_is_plain_401_and_does_not_revoke_the_
     // touched.
     let svc = service();
     let user = svc.create_user("yara", Role::Admin).await.unwrap();
-    let (live_access, live_refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (live_access, live_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = live_refresh.row.family_id.clone().unwrap();
 
     let minted = mint_secret();
@@ -155,16 +174,23 @@ async fn expired_and_revoked_refresh_token_is_plain_401_and_does_not_revoke_the_
         family_id: Some(family),
         rotated_from: None,
         minted_by_family: None,
+        client_id: None,
     };
     svc.store.insert_token(&stale).await.unwrap();
 
-    let err = svc.rotate_refresh_token(&minted.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&minted.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     // Neither the family's live access token nor its live refresh token was
     // touched by the stale token's rejection.
     assert!(svc.authenticate(&live_access.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&live_refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&live_refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -174,14 +200,22 @@ async fn reuse_revokes_initial_and_rotated_access_tokens() {
     // just later-rotated replacements.
     let svc = service();
     let user = svc.create_user("quentin", Role::Admin).await.unwrap();
-    let (initial_access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (initial_access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     assert_eq!(initial_access.row.family_id, refresh.row.family_id);
 
-    let (rotated_access, rotated_refresh) =
-        svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let (rotated_access, rotated_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     // Reuse the old (now-rotated-away) refresh secret — theft.
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     assert!(
@@ -190,7 +224,7 @@ async fn reuse_revokes_initial_and_rotated_access_tokens() {
     );
     assert!(svc.authenticate(&rotated_access.secret).await.is_err());
     assert!(svc
-        .rotate_refresh_token(&rotated_refresh.secret)
+        .rotate_refresh_token(&rotated_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_err());
 }
@@ -199,7 +233,10 @@ async fn reuse_revokes_initial_and_rotated_access_tokens() {
 async fn reuse_revokes_tainted_api_keys_transitively_but_not_untainted_ones() {
     let svc = service();
     let user = svc.create_user("rosa", Role::Admin).await.unwrap();
-    let (_access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (_access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = refresh.row.family_id.clone().unwrap();
 
     // A key minted directly under the session family.
@@ -217,8 +254,14 @@ async fn reuse_revokes_tainted_api_keys_transitively_but_not_untainted_ones() {
     // An untainted key, minted with no session in scope.
     let untainted = svc.issue_api_key(&user.id).await.unwrap();
 
-    let (_new_access, _new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let (_new_access, _new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     assert!(svc.authenticate(&tainted.secret).await.is_err());
@@ -236,7 +279,10 @@ async fn revoke_by_secret_on_refresh_revokes_access_but_not_a_tainted_key() {
     // session. `revoke_compromised_family` is reuse-detection-only.
     let svc = service();
     let user = svc.create_user("sam", Role::Admin).await.unwrap();
-    let (access, refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = refresh.row.family_id.clone().unwrap();
     let tainted = svc
         .issue_api_key_minted_by(&user.id, Some(family))
@@ -253,7 +299,10 @@ async fn revoke_by_secret_on_refresh_revokes_access_but_not_a_tainted_key() {
 async fn authenticate_with_origin_resolves_origin_per_token_kind() {
     let svc = service();
     let user = svc.create_user("tina", Role::Admin).await.unwrap();
-    let (access, _refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, _refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = access.row.family_id.clone().unwrap();
 
     let (_principal, origin) = svc.authenticate_with_origin(&access.secret).await.unwrap();
@@ -288,11 +337,17 @@ async fn rotate_refresh_token_lost_race_burns_family_and_mints_nothing() {
     // +access pair into the same family.
     let svc = service();
     let user = svc.create_user("river", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     svc.store.poison_next_revoke(&refresh.row.id).await;
 
-    let err = svc.rotate_refresh_token(&refresh.secret).await.unwrap_err();
+    let err = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
 
     // The family-revoke fallback must still have caught the original
@@ -323,7 +378,10 @@ async fn rotate_refresh_token_lost_race_burns_family_and_mints_nothing() {
 async fn authenticate_rejects_refresh_token_as_bearer_credential() {
     let svc = service();
     let user = svc.create_user("sasha", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     let err = svc.authenticate(&refresh.secret).await.unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -347,205 +405,6 @@ async fn authenticate_still_accepts_access_token_and_api_key() {
 }
 
 #[tokio::test]
-async fn issue_and_redeem_auth_code_happy_path() {
-    let svc = service();
-    let user = svc.create_user("ivy", Role::Admin).await.unwrap();
-    let (verifier, challenge) = crate::auth::generate_pkce_pair();
-
-    let issued = svc
-        .issue_auth_code(
-            "localdb-cli",
-            &user.id,
-            "http://127.0.0.1:1234/cb",
-            &challenge,
-            None,
-        )
-        .await
-        .unwrap();
-
-    let (redeemed, origin) = svc
-        .redeem_auth_code(
-            &issued.secret,
-            "localdb-cli",
-            "http://127.0.0.1:1234/cb",
-            &verifier,
-        )
-        .await
-        .unwrap();
-    assert_eq!(redeemed.id, user.id);
-    assert_eq!(origin, None, "a code issued with no ancestry redeems none");
-}
-
-#[tokio::test]
-async fn redeem_auth_code_wrong_verifier_fails() {
-    let svc = service();
-    let user = svc.create_user("jack", Role::Admin).await.unwrap();
-    let (_verifier, challenge) = crate::auth::generate_pkce_pair();
-    let issued = svc
-        .issue_auth_code(
-            "localdb-cli",
-            &user.id,
-            "http://127.0.0.1:1/cb",
-            &challenge,
-            None,
-        )
-        .await
-        .unwrap();
-
-    let err = svc
-        .redeem_auth_code(
-            &issued.secret,
-            "localdb-cli",
-            "http://127.0.0.1:1/cb",
-            "wrong-verifier",
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Unauthorized { .. }));
-}
-
-#[tokio::test]
-async fn redeem_auth_code_is_single_use() {
-    let svc = service();
-    let user = svc.create_user("kim", Role::Admin).await.unwrap();
-    let (verifier, challenge) = crate::auth::generate_pkce_pair();
-    let issued = svc
-        .issue_auth_code(
-            "localdb-cli",
-            &user.id,
-            "http://127.0.0.1:1/cb",
-            &challenge,
-            None,
-        )
-        .await
-        .unwrap();
-
-    svc.redeem_auth_code(
-        &issued.secret,
-        "localdb-cli",
-        "http://127.0.0.1:1/cb",
-        &verifier,
-    )
-    .await
-    .unwrap();
-
-    let err = svc
-        .redeem_auth_code(
-            &issued.secret,
-            "localdb-cli",
-            "http://127.0.0.1:1/cb",
-            &verifier,
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Unauthorized { .. }));
-}
-
-#[tokio::test]
-async fn redeem_auth_code_expired_fails() {
-    let svc = service();
-    let user = svc.create_user("liam", Role::Admin).await.unwrap();
-    let (verifier, challenge) = crate::auth::generate_pkce_pair();
-    let minted = mint_secret();
-    let row = AuthCodeRow {
-        id: new_ulid(),
-        client_id: "localdb-cli".to_string(),
-        user_id: user.id.clone(),
-        code_hash: minted.hash.clone(),
-        code_challenge: challenge,
-        code_challenge_method: "S256".to_string(),
-        redirect_uri: "http://127.0.0.1:1/cb".to_string(),
-        expires_at: rfc3339_from_now(-10),
-        consumed_at: None,
-        created_at: now_rfc3339(),
-        minted_by_family: None,
-    };
-    svc.store.create_auth_code(&row).await.unwrap();
-
-    let err = svc
-        .redeem_auth_code(
-            &minted.secret,
-            "localdb-cli",
-            "http://127.0.0.1:1/cb",
-            &verifier,
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Unauthorized { .. }));
-}
-
-#[tokio::test]
-async fn redeem_auth_code_client_id_mismatch_fails() {
-    let svc = service();
-    let user = svc.create_user("mona", Role::Admin).await.unwrap();
-    let (verifier, challenge) = crate::auth::generate_pkce_pair();
-    let issued = svc
-        .issue_auth_code(
-            "localdb-cli",
-            &user.id,
-            "http://127.0.0.1:1/cb",
-            &challenge,
-            None,
-        )
-        .await
-        .unwrap();
-
-    let err = svc
-        .redeem_auth_code(
-            &issued.secret,
-            "some-other-client",
-            "http://127.0.0.1:1/cb",
-            &verifier,
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Unauthorized { .. }));
-}
-
-#[tokio::test]
-async fn redeem_auth_code_redirect_uri_mismatch_fails() {
-    let svc = service();
-    let user = svc.create_user("nora", Role::Admin).await.unwrap();
-    let (verifier, challenge) = crate::auth::generate_pkce_pair();
-    let issued = svc
-        .issue_auth_code(
-            "localdb-cli",
-            &user.id,
-            "http://127.0.0.1:1/cb",
-            &challenge,
-            None,
-        )
-        .await
-        .unwrap();
-
-    let err = svc
-        .redeem_auth_code(
-            &issued.secret,
-            "localdb-cli",
-            "http://127.0.0.1:9999/cb",
-            &verifier,
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Unauthorized { .. }));
-}
-
-#[tokio::test]
-async fn redeem_auth_code_unknown_code_fails() {
-    let svc = service();
-    let err = svc
-        .redeem_auth_code(
-            "ldb_not-a-real-code",
-            "localdb-cli",
-            "http://127.0.0.1:1/cb",
-            "v",
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Unauthorized { .. }));
-}
-
-#[tokio::test]
 async fn revoke_by_secret_revokes_api_key() {
     let svc = service();
     let user = svc.create_user("oscar", Role::Admin).await.unwrap();
@@ -560,16 +419,58 @@ async fn revoke_by_secret_revokes_api_key() {
 async fn revoke_by_secret_revokes_whole_refresh_family() {
     let svc = service();
     let user = svc.create_user("pia", Role::Admin).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
-    let (_new_access, new_refresh) = svc.rotate_refresh_token(&refresh.secret).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
+    let (_new_access, new_refresh) = svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
 
     assert!(svc.revoke_by_secret(&new_refresh.secret).await.unwrap());
 
     let err = svc
-        .rotate_refresh_token(&new_refresh.secret)
+        .rotate_refresh_token(&new_refresh.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
+}
+
+#[tokio::test]
+async fn revoke_by_secret_with_an_expired_refresh_token_leaves_the_family_live() {
+    let svc = service();
+    let user = svc.create_user("ezra", Role::Admin).await.unwrap();
+    let (live_access, live_refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
+    let minted = mint_secret();
+    svc.store
+        .insert_token(&AuthTokenRow {
+            id: new_ulid(),
+            user_id: user.id.clone(),
+            kind: TokenKind::Refresh,
+            secret_hash: minted.hash.clone(),
+            expires_at: Some(rfc3339_from_now(-10)),
+            last_used_at: None,
+            revoked_at: None,
+            created_at: now_rfc3339(),
+            family_id: live_refresh.row.family_id.clone(),
+            rotated_from: None,
+            minted_by_family: None,
+            client_id: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(!svc.revoke_by_secret(&minted.secret).await.unwrap());
+
+    assert!(svc.authenticate(&live_access.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&live_refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -588,131 +489,18 @@ async fn revoke_by_secret_already_revoked_returns_false() {
 }
 
 #[tokio::test]
-async fn is_known_client_recognizes_builtin_and_registered() {
-    let svc = service();
-    assert!(svc.is_known_client(LOCALDB_CLI_CLIENT_ID).await.unwrap());
-    assert!(!svc.is_known_client("nonexistent").await.unwrap());
-
-    let registered = svc
-        .register_client(
-            vec!["http://127.0.0.1:4000/cb".to_string()],
-            Some("Test Client".to_string()),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(svc.is_known_client(&registered.id).await.unwrap());
-}
-
-#[tokio::test]
-async fn register_client_rejects_empty_redirect_uris() {
-    let svc = service();
-    let err = svc
-        .register_client(vec![], None, None, None, None)
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        RegisterClientError::Validation(RegistrationError::EmptyRedirectUris)
-    ));
-}
-
-#[tokio::test]
-async fn register_client_rejects_invalid_redirect_uri() {
-    let svc = service();
-    let err = svc
-        .register_client(
-            vec!["http://evil.com/cb".to_string()],
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        RegisterClientError::Validation(RegistrationError::InvalidRedirectUri(_))
-    ));
-}
-
-#[tokio::test]
-async fn register_client_accepts_https_and_loopback() {
-    let svc = service();
-    let row = svc
-        .register_client(
-            vec![
-                "https://app.example.com/cb".to_string(),
-                "http://127.0.0.1:9999/cb".to_string(),
-            ],
-            Some("Multi Redirect Client".to_string()),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(row.redirect_uris.len(), 2);
-    assert!(!row.id.is_empty());
-}
-
-#[tokio::test]
-async fn validate_client_redirect_uri_registered_client_exact_match_only() {
-    let svc = service();
-    let row = svc
-        .register_client(
-            vec!["https://app.example.com/cb".to_string()],
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-
-    assert!(svc
-        .validate_client_redirect_uri(&row.id, "https://app.example.com/cb")
-        .await
-        .unwrap());
-    // A different path is a different registered URI — rejected, no
-    // loopback-style leniency for registered clients.
-    assert!(!svc
-        .validate_client_redirect_uri(&row.id, "https://app.example.com/other")
-        .await
-        .unwrap());
-}
-
-#[tokio::test]
-async fn validate_client_redirect_uri_unknown_client_is_false_not_error() {
-    let svc = service();
-    assert!(!svc
-        .validate_client_redirect_uri("unknown-client", "https://app.example.com/cb")
-        .await
-        .unwrap());
-}
-
-#[tokio::test]
-async fn validate_client_redirect_uri_builtin_keeps_loopback_any_port() {
-    let svc = service();
-    assert!(svc
-        .validate_client_redirect_uri(LOCALDB_CLI_CLIENT_ID, "http://127.0.0.1:1/cb")
-        .await
-        .unwrap());
-    assert!(svc
-        .validate_client_redirect_uri(LOCALDB_CLI_CLIENT_ID, "http://127.0.0.1:65535/cb")
-        .await
-        .unwrap());
-}
-
-#[tokio::test]
 async fn failed_rotation_keeps_original_refresh_usable() {
     let svc = service();
     let user = svc.create_user("rotation", Role::Member).await.unwrap();
-    let refresh = svc.issue_refresh_token(&user.id).await.unwrap();
+    let refresh = svc
+        .issue_refresh_token(&user.id, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
     svc.store.poison_next_insert_token().await;
-    assert!(svc.rotate_refresh_token(&refresh.secret).await.is_err());
+    assert!(svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_err());
     assert_eq!(
         svc.store
             .list_tokens_for_user(&user.id)
@@ -721,7 +509,10 @@ async fn failed_rotation_keeps_original_refresh_usable() {
             .len(),
         1
     );
-    assert!(svc.rotate_refresh_token(&refresh.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&refresh.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 }
 
 // -----------------------------------------------------------------
@@ -735,7 +526,10 @@ async fn failed_rotation_keeps_original_refresh_usable() {
 async fn compromised_family_refuses_a_new_key_mint_after_the_sweep() {
     let svc = service();
     let user = svc.create_user("uma", Role::Admin).await.unwrap();
-    let (access, _refresh) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access, _refresh) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family = access.row.family_id.clone().unwrap();
 
     svc.store.revoke_compromised_family(&family).await.unwrap();
@@ -765,7 +559,10 @@ async fn compromised_family_refuses_a_new_key_mint_after_the_sweep() {
 async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
     let svc = service();
     let user = svc.create_user("victor", Role::Admin).await.unwrap();
-    let (access_a, refresh_a) = svc.issue_session(&user.id, None).await.unwrap();
+    let (access_a, refresh_a) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family_a = access_a.row.family_id.clone().unwrap();
 
     // Authorize with A's access token: the auth code inherits A's family as
@@ -782,7 +579,7 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         )
         .await
         .unwrap();
-    let (_redeemed_user, origin) = svc
+    let redeemed = svc
         .redeem_auth_code(
             &issued_code.secret,
             "localdb-cli",
@@ -791,9 +588,9 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         )
         .await
         .unwrap();
-    assert_eq!(origin, Some(family_a.clone()));
+    assert_eq!(redeemed.minted_by_family, Some(family_a.clone()));
 
-    let (access_b, refresh_b) = svc.issue_session(&user.id, origin).await.unwrap();
+    let (access_b, refresh_b) = svc.issue_session_for_code(&redeemed).await.unwrap();
     let family_b = access_b.row.family_id.clone().unwrap();
     assert_ne!(family_a, family_b, "B is its own, distinct session");
 
@@ -803,10 +600,12 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         .unwrap();
 
     // Reuse detection on A's own refresh token.
-    let (rotated_access_a, rotated_refresh_a) =
-        svc.rotate_refresh_token(&refresh_a.secret).await.unwrap();
+    let (rotated_access_a, rotated_refresh_a) = svc
+        .rotate_refresh_token(&refresh_a.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
     let err = svc
-        .rotate_refresh_token(&refresh_a.secret)
+        .rotate_refresh_token(&refresh_a.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }));
@@ -816,10 +615,13 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
         "A's own rotated access token must die too"
     );
     assert!(svc.authenticate(&access_b.secret).await.is_err());
-    assert!(svc.rotate_refresh_token(&refresh_b.secret).await.is_err());
+    assert!(svc
+        .rotate_refresh_token(&refresh_b.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_err());
     assert!(svc.authenticate(&key_under_b.secret).await.is_err());
     assert!(svc
-        .rotate_refresh_token(&rotated_refresh_a.secret)
+        .rotate_refresh_token(&rotated_refresh_a.secret, LOCALDB_CLI_CLIENT_ID)
         .await
         .is_err());
 }
@@ -828,11 +630,14 @@ async fn reuse_detection_on_a_revokes_a_descendant_session_and_its_keys() {
 async fn logout_of_a_leaves_b_and_its_keys_working_and_later_mints_under_a_still_succeed() {
     let svc = service();
     let user = svc.create_user("wendy", Role::Admin).await.unwrap();
-    let (_access_a, refresh_a) = svc.issue_session(&user.id, None).await.unwrap();
+    let (_access_a, refresh_a) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family_a = refresh_a.row.family_id.clone().unwrap();
 
     let (access_b, refresh_b) = svc
-        .issue_session(&user.id, Some(family_a.clone()))
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, Some(family_a.clone()))
         .await
         .unwrap();
     let key_under_b = svc
@@ -845,7 +650,10 @@ async fn logout_of_a_leaves_b_and_its_keys_working_and_later_mints_under_a_still
 
     assert!(svc.authenticate(&access_b.secret).await.is_ok());
     assert!(svc.authenticate(&key_under_b.secret).await.is_ok());
-    assert!(svc.rotate_refresh_token(&refresh_b.secret).await.is_ok());
+    assert!(svc
+        .rotate_refresh_token(&refresh_b.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .is_ok());
 
     // A's family was never marked compromised by an ordinary logout, so a
     // later mint under it still succeeds.
@@ -860,94 +668,24 @@ async fn logout_of_a_leaves_b_and_its_keys_working_and_later_mints_under_a_still
 async fn a_rotated_descendant_token_still_carries_the_ancestor_family() {
     let svc = service();
     let user = svc.create_user("xena", Role::Admin).await.unwrap();
-    let (_access_a, refresh_a) = svc.issue_session(&user.id, None).await.unwrap();
+    let (_access_a, refresh_a) = svc
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, None)
+        .await
+        .unwrap();
     let family_a = refresh_a.row.family_id.clone().unwrap();
 
     let (_access_b, refresh_b) = svc
-        .issue_session(&user.id, Some(family_a.clone()))
+        .issue_session(&user.id, LOCALDB_CLI_CLIENT_ID, Some(family_a.clone()))
         .await
         .unwrap();
 
-    let (rotated_access_b, rotated_refresh_b) =
-        svc.rotate_refresh_token(&refresh_b.secret).await.unwrap();
+    let (rotated_access_b, rotated_refresh_b) = svc
+        .rotate_refresh_token(&refresh_b.secret, LOCALDB_CLI_CLIENT_ID)
+        .await
+        .unwrap();
     assert_eq!(
         rotated_access_b.row.minted_by_family,
         Some(family_a.clone())
     );
     assert_eq!(rotated_refresh_b.row.minted_by_family, Some(family_a));
-}
-
-const OOB_REDIRECT: &str = "urn:ietf:wg:oauth:2.0:oob";
-
-/// A registered client row persisted under an older, looser policy (one
-/// holding the out-of-band sentinel) authorizes nothing: the stored redirect
-/// must still pass the registration policy, not just match.
-#[tokio::test]
-async fn validate_client_redirect_uri_rejects_a_stored_oob_redirect() {
-    let svc = service();
-    let row = OAuthClientRow {
-        id: "legacy-oob-client".to_string(),
-        client_name: None,
-        redirect_uris: vec![
-            OOB_REDIRECT.to_string(),
-            "https://app.example.com/cb".to_string(),
-        ],
-        created_at: crate::auth::rfc3339_from_now(0),
-    };
-    svc.store.create_oauth_client(&row).await.unwrap();
-
-    assert!(!svc
-        .validate_client_redirect_uri(&row.id, OOB_REDIRECT)
-        .await
-        .unwrap());
-    assert!(svc
-        .validate_client_redirect_uri(&row.id, "https://app.example.com/cb")
-        .await
-        .unwrap());
-}
-
-/// An unexpired code bound to the out-of-band sentinel, persisted before
-/// that redirect was removed, cannot be redeemed: redemption re-checks the
-/// redirect policy, not only that the presented redirect matches.
-#[tokio::test]
-async fn redeem_auth_code_rejects_a_stored_oob_code() {
-    let svc = service();
-    let user = svc.create_user("oob", Role::Admin).await.unwrap();
-    let (verifier, challenge) = crate::auth::generate_pkce_pair();
-    let minted = crate::auth::mint_secret();
-    let row = AuthCodeRow {
-        id: "legacy-oob-code".to_string(),
-        client_id: LOCALDB_CLI_CLIENT_ID.to_string(),
-        user_id: user.id.clone(),
-        code_hash: minted.hash.clone(),
-        code_challenge: challenge,
-        code_challenge_method: "S256".to_string(),
-        redirect_uri: OOB_REDIRECT.to_string(),
-        expires_at: crate::auth::rfc3339_from_now(300),
-        consumed_at: None,
-        created_at: crate::auth::rfc3339_from_now(0),
-        minted_by_family: None,
-    };
-    svc.store.create_auth_code(&row).await.unwrap();
-
-    let error = svc
-        .redeem_auth_code(
-            &minted.secret,
-            LOCALDB_CLI_CLIENT_ID,
-            OOB_REDIRECT,
-            &verifier,
-        )
-        .await
-        .expect_err("a code bound to the OOB sentinel must not redeem");
-    assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
-    let stored = svc
-        .store
-        .find_auth_code_by_hash(&minted.hash)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        stored.consumed_at.is_none(),
-        "a refused redemption consumes nothing"
-    );
 }

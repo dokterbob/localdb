@@ -50,6 +50,33 @@ fn probe_daemon_env_var_bypasses_socket_check() {
     );
 }
 
+/// A trailing `/` on the override is dropped once, here, so the credentials
+/// key and every endpoint built from the base URL agree.
+#[test]
+fn probe_daemon_drops_a_trailing_slash_from_the_override() {
+    let dir = TempDir::new().unwrap();
+    let state = probe_daemon(dir.path(), Some("https://gateway.example/team/"));
+    assert!(
+        matches!(state, DaemonState::Running { base_url } if base_url == "https://gateway.example/team")
+    );
+}
+
+#[test]
+fn probe_running_drops_a_trailing_slash_from_the_discovery_file() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("daemon.sock"), b"").unwrap();
+    std::fs::write(dir.path().join("daemon.url"), format!("{base_url}/\n")).unwrap();
+
+    let state = probe_daemon(dir.path(), None);
+    assert!(
+        matches!(state, DaemonState::Running { base_url: found } if found == base_url),
+        "expected the discovery URL without its trailing slash"
+    );
+}
+
 #[test]
 fn probe_running_reads_base_url_from_discovery_file() {
     // Simulate a daemon bound to a non-default port: `daemon.sock` marks a
@@ -180,6 +207,50 @@ fn encode_path_segment_escapes_query_and_path_delimiters() {
     assert_eq!(encode_path_segment("a/b"), "a%2Fb");
 }
 
+/// A name encoded with `encode_path_segment` travels as exactly one path
+/// segment and decodes back to itself on the daemon's side (axum's `Path`
+/// extractor, as the grant routes use), whatever URL delimiters it holds.
+#[tokio::test]
+async fn encode_path_segment_round_trips_through_a_path_extractor() {
+    use axum::extract::Path;
+    use axum::routing::delete;
+
+    let router = Router::new().route(
+        "/v1/stores/{store}/grants/{user}",
+        delete(|Path((store, user)): Path<(String, String)>| async move {
+            axum::Json(serde_json::json!({ "store": store, "user": user }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    for (store, user) in [
+        ("my docs#1", "a/b?c#d%e f"),
+        ("%2E%2E", "..%2F"),
+        ("é", "~.-_"),
+    ] {
+        let url = format!(
+            "http://{addr}/v1/stores/{}/grants/{}",
+            encode_path_segment(store),
+            encode_path_segment(user)
+        );
+        let echoed: serde_json::Value = client
+            .delete(&url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(echoed["store"], store);
+        assert_eq!(echoed["user"], user);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // walk_daemon_pages: cursor separator
 // ---------------------------------------------------------------------------
@@ -280,4 +351,51 @@ async fn walk_daemon_pages_joins_cursor_with_question_mark_when_path_has_no_quer
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0], "/v1/things");
     assert_eq!(requests[1], "/v1/things?cursor=page2");
+}
+
+// -----------------------------------------------------------------
+// created_secret: a 2xx that created a credential but did not return it
+// -----------------------------------------------------------------
+
+#[test]
+fn created_secret_returns_the_non_empty_secret() {
+    let v = serde_json::json!({"id": "01JKEY", "secret": "ldb_shown-once"});
+    let secret = crate::daemon_client::created_secret(&v, "secret", "key")
+        .expect("a non-empty secret is returned");
+    assert!(
+        secret == "ldb_shown-once",
+        "the returned secret is the body's"
+    );
+}
+
+#[test]
+fn created_secret_rejects_a_missing_or_empty_secret_naming_the_id_to_revoke() {
+    for v in [
+        serde_json::json!({"id": "01JKEY"}),
+        serde_json::json!({"id": "01JKEY", "secret": ""}),
+        serde_json::json!({"id": "01JKEY", "secret": null}),
+    ] {
+        // `let ... else`, not `expect_err`: a wrongly accepted secret must
+        // not be printed in the failure message.
+        let Err(error) = crate::daemon_client::created_secret(&v, "secret", "key") else {
+            panic!("a missing or empty secret must be refused");
+        };
+        assert_eq!(error.exit_code(), 1);
+        assert!(
+            error.to_string().contains("localdb key revoke 01JKEY"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn created_secret_rejects_a_body_that_was_not_json() {
+    // `send_once` turns an undecodable 2xx body into `Null`.
+    let Err(error) =
+        crate::daemon_client::created_secret(&serde_json::Value::Null, "token", "invite")
+    else {
+        panic!("a body that was not JSON must be refused");
+    };
+    assert_eq!(error.exit_code(), 1);
+    assert!(error.to_string().contains("localdb invite list"), "{error}");
 }

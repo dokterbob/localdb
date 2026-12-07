@@ -770,13 +770,11 @@ async fn get_document_explicit_unreadable_store_still_returns_403() {
 /// decide between "not found" and "ambiguous", so a hidden-but-ambiguous id
 /// surfaced as `400 invalid_request` instead, and its message named the
 /// document as existing elsewhere. This is the two-or-more-readable-stores
-/// case (`readable_store_names` returns 2 names, no `?store=` param); the
+/// case (`readable_stores` returns 2 stores, no `?store=` param); the
 /// zero-readable-stores case is already covered by
 /// `get_document_without_store_grant_and_no_store_param_returns_404_not_403`.
 #[tokio::test]
 async fn get_document_hidden_ambiguity_in_unreadable_stores_returns_404_not_400() {
-    use localdb_core::types::StoreVisibility;
-
     let (_dir, state) = make_state_with_auth_mode(crate::auth::AuthMode::Enforced).await;
 
     // Two stores the member CAN read, neither holding the id in question.
@@ -845,7 +843,7 @@ async fn get_document_hidden_ambiguity_in_unreadable_stores_returns_404_not_400(
         state.update_store(name, Some("shared")).await.unwrap();
         state
             .auth()
-            .grant_store(name, StoreVisibility::Shared, &member.id, &admin.id)
+            .grant_store(&state.store_row(name).await.unwrap(), &member.id, &admin.id)
             .await
             .unwrap();
     }
@@ -886,8 +884,6 @@ async fn get_document_hidden_ambiguity_in_unreadable_stores_returns_404_not_400(
 /// `shared` store gets the document back, status `200`.
 #[tokio::test]
 async fn get_document_with_store_grant_returns_200() {
-    use localdb_core::types::StoreVisibility;
-
     let (_dir, state) = make_state_with_auth_mode(crate::auth::AuthMode::Enforced).await;
 
     seed_chunk_in_store(
@@ -913,22 +909,21 @@ async fn get_document_with_store_grant_returns_200() {
         .create_user("member-with-grant", localdb_core::auth::Role::Member)
         .await
         .unwrap();
+    // Only a shared store is grantable, so share it first.
+    state
+        .update_store("store-shared", Some("shared"))
+        .await
+        .unwrap();
     state
         .auth()
         .grant_store(
-            "store-shared",
-            StoreVisibility::Shared,
+            &state.store_row("store-shared").await.unwrap(),
             &member.id,
             &admin.id,
         )
         .await
         .unwrap();
     let bearer = state.auth().issue_api_key(&member.id).await.unwrap().secret;
-
-    state
-        .update_store("store-shared", Some("shared"))
-        .await
-        .unwrap();
     let app = crate::daemon::build_router(
         state.clone(),
         std::sync::Arc::new(crate::mcp_bridge::AppStateStoreProvider::new(state)),

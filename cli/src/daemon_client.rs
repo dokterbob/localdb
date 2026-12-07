@@ -5,7 +5,7 @@ use localdb_core::Error;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
 /// Parsed global CLI flags, forwarded to every command handler.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CliContext {
     /// Path to config file (if --config was given).
     pub config: Option<PathBuf>,
@@ -23,6 +23,22 @@ pub struct CliContext {
     /// any `credentials.json` entry for daemon-attached requests
     /// (specs/03-config.md §6).
     pub api_key: Option<String>,
+}
+
+/// Redacts `api_key`: a derived `Debug` would print the bearer secret into
+/// logs and test failure output.
+impl std::fmt::Debug for CliContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CliContext")
+            .field("config", &self.config)
+            .field("json", &self.json)
+            .field("stores", &self.stores)
+            .field("yes", &self.yes)
+            .field("daemon_url", &self.daemon_url)
+            .field("config_env", &self.config_env)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Result of probing the daemon socket.
@@ -92,10 +108,16 @@ pub(crate) fn probe_daemon_health_inner(base_url: &str) -> Option<bool> {
 ///
 /// Returns `DaemonState::NotRunning` if neither the override is set nor the
 /// socket file exists.
+///
+/// The returned `base_url` has no trailing `/`, whichever source it came
+/// from: it is both the credentials key and the prefix every endpoint path
+/// is appended to, so `https://gateway.example/team/` must yield
+/// `https://gateway.example/team` — the key `login` stored — and
+/// `…/team/token`, not `…/team//token`.
 pub fn probe_daemon(data_dir: &Path, daemon_url_override: Option<&str>) -> DaemonState {
     if let Some(url) = daemon_url_override {
         return DaemonState::Running {
-            base_url: url.to_string(),
+            base_url: crate::credentials::normalize_base_url(url).to_string(),
         };
     }
 
@@ -107,7 +129,7 @@ pub fn probe_daemon(data_dir: &Path, daemon_url_override: Option<&str>) -> Daemo
         // discovery works for non-default binds/ports, not just 127.0.0.1:7700.
         let base_url = std::fs::read_to_string(&url_path)
             .ok()
-            .map(|s| s.trim().to_string())
+            .map(|s| crate::credentials::normalize_base_url(s.trim()).to_string())
             .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
             .unwrap_or_else(|| "http://127.0.0.1:7700".to_string());
 
@@ -155,11 +177,18 @@ pub(crate) fn resolved_config_file(ctx: &CliContext) -> Option<std::path::PathBu
 
 /// Build a `reqwest::Client` with a fixed request timeout. The one place
 /// every daemon-bound HTTP exchange in `cli` builds its client, so a change
-/// to client defaults (timeout policy, redirect policy, ...) only has to
-/// happen here instead of at each call site.
+/// to client defaults only has to happen here instead of at each call site.
+///
+/// Redirects are never followed: the daemon's API never redirects, so a
+/// `3xx` comes from something in front of it — an SSO gateway, say — and is
+/// returned to the caller as the unsuccessful response it is. Followed, a
+/// `302` on `/revoke` would turn into a `GET` of the gateway's sign-in page,
+/// whose `200` would read as a successful revocation and let logout delete
+/// tokens that are still live.
 pub(crate) fn build_http_client(timeout: std::time::Duration) -> Result<reqwest::Client, Error> {
     reqwest::Client::builder()
         .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| Error::Internal {
             message: format!("cannot build HTTP client: {}", e),
@@ -190,33 +219,83 @@ async fn send_once(
     Ok((status, json))
 }
 
+/// Parse a response's `Retry-After` header in either form RFC 9110 allows:
+/// delay-seconds (`"7"`) or an HTTP-date (`"Wed, 21 Oct 2026 07:28:00
+/// GMT"`), a date in the past reading as a zero wait. `None` for a missing
+/// or unparseable header, so a caller can fall back to its own interval
+/// rather than fail on a header it cannot read. The result is not clamped
+/// to anything a caller needs — callers apply their own bound (see
+/// `cmds::login`'s `MAX_RATE_LIMIT_WAIT`).
+pub(crate) fn retry_after_duration(
+    headers: &reqwest::header::HeaderMap,
+) -> Option<std::time::Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(fetch::http::retry::parse_retry_after)
+}
+
+/// Whether the daemon turned a request away before its handler ran: a `429`
+/// from the per-address rate limiter, or a `503` carrying a readable
+/// `Retry-After` from the public auth routes' in-flight cap. Either way the
+/// request had no effect and the identical request may be sent again later.
+/// A `503` without `Retry-After` is an ordinary failure.
+pub(crate) fn response_was_throttled(
+    status: reqwest::StatusCode,
+    retry_after: Option<std::time::Duration>,
+) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
+}
+
+/// Why [`redeem_refresh_token`] produced no new token.
+enum RedeemFailure {
+    /// `/token` was throttled ([`response_was_throttled`]): the daemon
+    /// refused the request before the refresh token was looked at, so it is
+    /// unspent and the session is not over — only this attempt is.
+    RateLimited,
+    /// Anything else: the daemon unreachable, the refresh token rejected
+    /// (expired or revoked), or an unusable answer.
+    Failed,
+}
+
 /// Redeem `refresh_token` against `base_url`'s `/token` endpoint, returning
-/// the new access token and the rotated `CredentialEntry` to persist, or
-/// `None` if the request failed outright or the daemon rejected it (expired
-/// or revoked refresh token). Pure HTTP exchange — callers own the
-/// credentials-file lookup and write so this can be shared by both the
-/// retry-on-401 path (`try_refresh_and_persist`) and the proactive
-/// pre-connect path (`fresh_bearer_for_url`).
+/// the new access token and the rotated `CredentialEntry` to persist. Pure
+/// HTTP exchange — callers own the credentials-file lookup and write so
+/// this can be shared by both the retry-on-401 path
+/// (`try_refresh_and_persist`) and the proactive pre-connect path
+/// (`fresh_bearer_for_url`).
 async fn redeem_refresh_token(
     base_url: &str,
     refresh_token: &str,
-) -> Option<(String, crate::credentials::CredentialEntry)> {
-    let client = build_http_client(std::time::Duration::from_secs(30)).ok()?;
+) -> Result<(String, crate::credentials::CredentialEntry), RedeemFailure> {
+    let client =
+        build_http_client(std::time::Duration::from_secs(30)).map_err(|_| RedeemFailure::Failed)?;
     let token_url = format!("{base_url}/token");
     let resp = client
         .post(&token_url)
         .form(&[
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
+            // The daemon binds every session to the client that logged
+            // in, and `localdb login` always logs in as this one.
+            ("client_id", localdb_core::auth::LOCALDB_CLI_CLIENT_ID),
         ])
         .send()
         .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+        .map_err(|_| RedeemFailure::Failed)?;
+    if response_was_throttled(resp.status(), retry_after_duration(resp.headers())) {
+        return Err(RedeemFailure::RateLimited);
     }
-    let json: serde_json::Value = resp.json().await.ok()?;
-    let access_token = json.get("access_token")?.as_str()?.to_string();
+    if !resp.status().is_success() {
+        return Err(RedeemFailure::Failed);
+    }
+    let json: serde_json::Value = resp.json().await.map_err(|_| RedeemFailure::Failed)?;
+    let access_token = json
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .ok_or(RedeemFailure::Failed)?
+        .to_string();
     let new_refresh_token = json
         .get("refresh_token")
         .and_then(|v| v.as_str())
@@ -232,33 +311,40 @@ async fn redeem_refresh_token(
         refresh_token: new_refresh_token.or_else(|| Some(refresh_token.to_string())),
         access_expires_at: Some(localdb_core::auth::rfc3339_from_now(expires_in)),
     };
-    Some((access_token, new_entry))
+    Ok((access_token, new_entry))
 }
 
-/// Attempt a refresh-grant exchange for the stored refresh token (if any)
-/// against the matching credentials-file key's `/token` endpoint,
-/// persisting the rotated pair on success. The key is resolved from `url`
-/// by the same longest-path-segment-prefix match `fresh_bearer_for_url`
-/// uses, so a path-prefixed daemon refreshes under the key its credential
-/// was written under rather than a re-derived origin. Returns the new
-/// access token to retry with, or `None` if there was nothing to refresh,
-/// no stored key matched `url`, or the refresh itself failed — either way
+/// A reactive refresh the daemon throttled (rate limiter or in-flight cap):
+/// the session may well be fine, so this is "retry later" (exit 5), not
+/// "log in again".
+fn refresh_rate_limited() -> Error {
+    Error::RateLimited {
+        message: "the daemon is rate-limiting or too busy to refresh tokens; retry later"
+            .to_string(),
+    }
+}
+
+/// Attempt a refresh-grant exchange for the refresh token stored (if any)
+/// under exactly `base_url` — the daemon's base URL, never a request URL —
+/// against that daemon's `/token` endpoint, persisting the rotated pair on
+/// success. Returns the new access token to retry with, or `None` if there
+/// was nothing to refresh, no entry is stored for `base_url`, or the
+/// refresh itself failed — either way
 /// the caller falls through to surfacing the original rejection (a 401 for
 /// `daemon_request_async`, the presented bearer for
-/// `cmds::surface::CliBearerSource::refresh`).
+/// `cmds::surface::CliBearerSource::refresh`). `Err` is
+/// `Error::RateLimited`: `/token` was throttled (a `429`, or a `503` with
+/// `Retry-After`), so the session was not judged at all.
 ///
 /// Skipped entirely when `ctx.api_key` (`LOCALDB_API_KEY`) is set: a
 /// statically configured bearer isn't part of the login token-pair rotation
 /// model, so there is nothing to refresh.
 pub(crate) async fn try_refresh_and_persist(
     ctx: &CliContext,
-    url: &str,
+    base_url: &str,
     rejected: Option<&str>,
-) -> Option<String> {
-    let config_file = resolved_config_file(ctx)?;
-    let path = crate::credentials::credentials_path(&config_file);
-    let (key, _) = crate::credentials::lookup_entry_for_url(&path, url)?;
-    refresh_cached_bearer(ctx, &key, rejected).await
+) -> Result<Option<String>, Error> {
+    refresh_cached_bearer(ctx, base_url, rejected).await
 }
 
 /// Test-only rendezvous between two concurrent callers of
@@ -295,23 +381,22 @@ fn rendezvous_before_credential_lock() {
 
 /// One serialized path for reactive HTTP refresh and proactive refresh
 /// alike. `rejected` is the bearer sent by the failed request, not a new
-/// cache lookup. `base_url` is the exact credentials-file key, not a
-/// request URL — callers that only have a request URL resolve the key
-/// first (`try_refresh_and_persist`'s `lookup_entry_for_url` call, and
-/// `fresh_bearer_for_url`'s own).
+/// cache lookup. `base_url` is the daemon's base URL, looked up as an exact
+/// credentials-file key (modulo a trailing slash), never a request URL.
+///
+/// `Err` only for a reactive refresh (`rejected` set) that `/token`
+/// rate-limited; a proactive one keeps the current token instead.
 pub(crate) async fn refresh_cached_bearer(
     ctx: &CliContext,
     base_url: &str,
     rejected: Option<&str>,
-) -> Option<String> {
+) -> Result<Option<String>, Error> {
     if let Some(key) = ctx.api_key.as_deref().filter(|key| !key.is_empty()) {
-        return if rejected.is_none() {
-            Some(key.to_string())
-        } else {
-            None
-        };
+        return Ok(rejected.is_none().then(|| key.to_string()));
     }
-    let config_file = resolved_config_file(ctx)?;
+    let Some(config_file) = resolved_config_file(ctx) else {
+        return Ok(None);
+    };
     let path = crate::credentials::credentials_path(&config_file);
     let needs_refresh = |entry: &crate::credentials::CredentialEntry| {
         let current = entry.access_token.as_deref().or(entry.secret.as_deref());
@@ -323,9 +408,11 @@ pub(crate) async fn refresh_cached_bearer(
         due || rejected.is_some_and(|old| current == Some(old))
     };
     // Ordinary reads need no writable directory or lock: rename makes them atomic.
-    let entry = crate::credentials::lookup_entry(&path, base_url)?;
+    let Some(entry) = crate::credentials::lookup_entry(&path, base_url) else {
+        return Ok(None);
+    };
     if !needs_refresh(&entry) {
-        return entry.access_token.or(entry.secret);
+        return Ok(entry.access_token.or(entry.secret));
     }
     let current = entry.access_token.clone().or_else(|| entry.secret.clone());
     #[cfg(test)]
@@ -338,21 +425,28 @@ pub(crate) async fn refresh_cached_bearer(
         // refresh can't take the lock (read-only credentials dir, or
         // something else occupying the lock path) — only a bearer the
         // daemon already rejected must never be reused.
-        return if rejected.is_none() { current } else { None };
+        return Ok(if rejected.is_none() { current } else { None });
     };
-    let entry = lock.lookup(base_url)?;
+    let Some(entry) = lock.lookup(base_url) else {
+        return Ok(None);
+    };
     let current = entry.access_token.clone().or_else(|| entry.secret.clone());
     // A process that waited for the lock must recheck the replacement entry.
     if needs_refresh(&entry) {
         if let Some(refresh) = entry.refresh_token {
-            if let Some((access, updated)) = redeem_refresh_token(base_url, &refresh).await {
-                lock.write(base_url, updated).ok()?;
-                return Some(access);
+            match redeem_refresh_token(base_url, &refresh).await {
+                Ok((access, updated)) => {
+                    return Ok(lock.write(base_url, updated).ok().map(|()| access));
+                }
+                Err(RedeemFailure::RateLimited) if rejected.is_some() => {
+                    return Err(refresh_rate_limited());
+                }
+                Err(_) => {}
             }
         }
-        return if rejected.is_none() { current } else { None };
+        return Ok(if rejected.is_none() { current } else { None });
     }
-    current
+    Ok(current)
 }
 
 /// Resolve a fresh bearer for a request to `url`, refreshing an expired or
@@ -362,11 +456,13 @@ pub(crate) async fn refresh_cached_bearer(
 /// 1. A non-empty `ctx.api_key` (`LOCALDB_API_KEY`/`--api-key`) wins
 ///    unchanged, with no refresh — a statically configured bearer isn't
 ///    part of the login token-pair rotation model.
-/// 2. Otherwise, the `credentials.json` entry whose key is the longest
-///    path-segment prefix of `url` is looked up — covering both a
-///    bare-origin daemon and one served behind a path (e.g.
-///    `https://example.com/team`). No matching entry means no bearer at
-///    all (fine against an open-mode daemon).
+/// 2. Otherwise, the `credentials.json` entry stored under exactly
+///    `base_url` — the daemon's base URL, not the request URL — is looked
+///    up. A credential is only ever sent to the daemon it was issued for:
+///    an entry for `https://example.com` is not used for a daemon served
+///    at `https://example.com/team`, which may be a different daemon with
+///    different users. No entry means no bearer at all (fine against an
+///    open-mode daemon).
 /// 3. The matched entry is then run through `refresh_cached_bearer`'s
 ///    proactive-refresh check, so a token that is expired or due to expire
 ///    within `REFRESH_MARGIN_SECS` is redeemed before use.
@@ -375,24 +471,31 @@ pub(crate) async fn refresh_cached_bearer(
 /// keeps its own 401 retry as a backstop for a token that expires mid-flight
 /// or is revoked out of band), the job-attach SSE path, and the MCP
 /// daemon-proxy's `current()` bearer.
-pub(crate) async fn fresh_bearer_for_url(ctx: &CliContext, url: &str) -> Option<String> {
+pub(crate) async fn fresh_bearer_for_url(ctx: &CliContext, base_url: &str) -> Option<String> {
     if let Some(key) = ctx.api_key.as_deref().filter(|key| !key.is_empty()) {
         return Some(key.to_string());
     }
-    let config_file = resolved_config_file(ctx)?;
-    let path = crate::credentials::credentials_path(&config_file);
-    let (key, _) = crate::credentials::lookup_entry_for_url(&path, url)?;
-    refresh_cached_bearer(ctx, &key, None).await
+    // A proactive refresh never fails: it falls back to the current token.
+    refresh_cached_bearer(ctx, base_url, None)
+        .await
+        .ok()
+        .flatten()
 }
 
+/// Send one request to `url` on the daemon at `base_url` (`url` is built
+/// from `base_url`; the credential is selected by `base_url` alone, see
+/// [`fresh_bearer_for_url`]), retrying once with a refreshed token on a
+/// `401`.
 pub(crate) async fn daemon_request_async(
     ctx: &CliContext,
+    base_url: &str,
     method: reqwest::Method,
     url: &str,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, Error> {
+    debug_assert!(url.starts_with(base_url), "request URL outside the daemon");
     let client = build_http_client(std::time::Duration::from_secs(30))?;
-    let bearer = fresh_bearer_for_url(ctx, url).await;
+    let bearer = fresh_bearer_for_url(ctx, base_url).await;
     let (status, json) = send_once(
         &client,
         method.clone(),
@@ -403,7 +506,7 @@ pub(crate) async fn daemon_request_async(
     .await?;
 
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        if let Some(new_access) = try_refresh_and_persist(ctx, url, bearer.as_deref()).await {
+        if let Some(new_access) = try_refresh_and_persist(ctx, base_url, bearer.as_deref()).await? {
             let (status2, json2) =
                 send_once(&client, method, url, body.as_ref(), Some(&new_access)).await?;
             return if status2.is_success() {
@@ -423,6 +526,44 @@ pub(crate) async fn daemon_request_async(
     } else {
         Err(daemon_response_error(status, &json))
     }
+}
+
+/// The show-once secret in the `2xx` response to a request that created it
+/// (`key create`'s `secret`, `invite create`'s `token`), from the field
+/// `field`. A response without a non-empty one — a body that is not JSON
+/// at all (a gateway's page, a truncated read), or one lacking the field —
+/// is an error rather than a success with an empty secret: the daemon may
+/// well have created the credential, so the error says how to revoke it
+/// (`localdb {command} revoke <id>`, naming the id when the response
+/// carries one). Never retried: a retry would create a second one.
+pub(crate) fn created_secret(
+    response: &serde_json::Value,
+    field: &str,
+    command: &str,
+) -> Result<String, Error> {
+    if let Some(secret) = response
+        .get(field)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(secret.to_string());
+    }
+    let id = response
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(localdb_core::auth::escape_control_chars);
+    let hint = match id {
+        Some(id) => format!("revoke {command} {id} with `localdb {command} revoke {id}`"),
+        None => {
+            format!("check `localdb {command} list` and revoke any {command} you do not expect")
+        }
+    };
+    Err(Error::Internal {
+        message: format!(
+            "the daemon created the {command} but its response was incomplete (no {field}); {hint}"
+        ),
+        correlation_id: "daemon_incomplete_secret".to_string(),
+    })
 }
 
 /// Map a daemon HTTP error body's stable `code` string (see
@@ -546,7 +687,7 @@ pub(crate) async fn walk_daemon_pages(
             }
             None => format!("{base_url}{path}"),
         };
-        let resp = daemon_request_async(ctx, reqwest::Method::GET, &url, None).await?;
+        let resp = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
         let items = resp
             .get("items")
             .and_then(|v| v.as_array())

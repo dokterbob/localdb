@@ -252,7 +252,7 @@ impl DaemonAwareCommand for StatusCmd {
                 .join("&");
             format!("{base_url}/v1/status?{query}")
         };
-        let v = daemon_request_async(ctx, reqwest::Method::GET, &url, None).await?;
+        let v = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
 
         let daemon_stores: Vec<StoreStatusEntry> = v
             .get("stores")
@@ -315,6 +315,7 @@ impl DaemonAwareCommand for StatusCmd {
 
         let mut identity = daemon_request_async(
             ctx,
+            base_url,
             reqwest::Method::GET,
             &format!("{base_url}/v1/auth/me"),
             None,

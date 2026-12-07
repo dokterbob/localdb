@@ -60,6 +60,10 @@ The daemon binds `127.0.0.1` by default. Whether requests need a bearer token is
 | `required`       | Enforced                            | Enforced                                                                                                            |
 | `off`            | Open                                | **Hard error at startup** (`invalid_config`) — the daemon refuses to expose an unauthenticated surface to a network |
 
+`auto` on a loopback bind is also a hard error at startup when a reverse proxy is configured
+(`server.public_url` or `server.abuse_limits.trusted_proxies` set) — see
+[Base URL resolution](#oauth-discovery--dynamic-client-registration) below.
+
 Binding to a specific non-loopback address is a deliberate trust decision and is accepted (auth
 enforced automatically under the default `auto`). Binding to `0.0.0.0`/`::` (all interfaces)
 additionally logs a startup warning, since that's reachable from every network the machine is on.
@@ -68,7 +72,11 @@ for the full binding and auth-mode decision matrix.
 
 **When auth is Open:** every request runs as an implicit admin principal
 (`Principal::local_trust()`) — the same trust boundary as the CLI and embedded MCP: anything that
-can reach the bind address is as trusted as the files themselves.
+can reach the bind address is as trusted as the files themselves. To keep browser pages out of that
+boundary, every route in open mode refuses (`403 forbidden`) a request whose `Host` is not
+`localhost`, `127.0.0.1`, `::1`, the bound address or `server.public_url`'s host (DNS rebinding),
+and a request whose `Origin` header is not the daemon's own origin or `public_url`'s (a cross-site
+form post). The CLI and curl send no `Origin` and are unaffected.
 
 **When auth is Enforced:** a request with a missing or invalid bearer token gets `401` with
 `WWW-Authenticate: Bearer` (plus, since the discovery routes below exist, a
@@ -111,9 +119,18 @@ code; an established admin never reopens setup merely because credentials were l
 A `POST /v1/invites` response's `consent_url` points at `GET /join?invite=<token>`, a standalone
 page for a browser invitee with no OAuth client and no CLI — it ends in a show-once API key (`open`
 mode) or a waiting page (`closed` mode). Closed-invite onboarding, from either `/join` or the OAuth
-consent page (`GET /authorize?invite=<token>`), waits for approval, collects the credential, and
-either displays it (`/join`) or resumes the original OAuth flow (`/authorize`). It requires
-JavaScript; no CLI operation is needed by the invited user. OAuth and invite responses use
+consent page (`GET /authorize?invite=<token>`), waits for approval (polling every 3 seconds),
+collects the new API key once and shows it, with a Copy button. On `/join` that is the end. On
+`/authorize` the page also offers to finish the original sign-in, but never by itself: approval can
+take hours, and by then the requesting app's sign-in may have expired (its local listener closed, or
+its registered client evicted or pruned, see the abuse limits below), so the key is the fallback —
+start sign-in again in the app and paste the key on the consent page. Ticking "I've saved this key"
+enables **Continue sign-in**, which submits the original authorization with the key. If the app's
+client is gone by then, `/authorize` answers with a page saying the app's sign-in expired or was
+removed and to start sign-in again in the app and paste the saved key, rather than an
+`unauthorized_client` error; it never redirects to the unknown client's `redirect_uri`. The pages
+require JavaScript; no CLI operation is needed by the invited user. `localdb login --invite` never
+sees these pages: it redeems and polls the JSON endpoints directly. OAuth and invite responses use
 `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 **Route table:**
@@ -130,6 +147,38 @@ Job listing, cancellation, status, and progress streams (`/v1/jobs` and its subr
 admin. Members can read only granted shared stores through all retrieval routes, including document
 listing. Their `/v1/status` response omits shared database diagnostics and counts only readable
 stores and their jobs.
+
+**Abuse limits on the public auth routes** (`server.abuse_limits`, defaults on): every route in the
+first table row above _except_ the two `GET /.well-known/*` discovery documents shares a
+per-client-address token bucket (default 5 requests/second, burst 20) — **only a direct loopback
+peer that is not itself a configured trusted proxy is exempt.** The limiter keys on the real TCP
+peer address unless that peer is listed in `server.abuse_limits.trusted_proxies` (default empty), in
+which case it instead honors `X-Forwarded-For` (walked right to left, trusting only entries that
+aren't themselves a configured proxy) — but an address the header names is rate-limited like any
+other client even if it is itself loopback, and a trusted proxy whose header resolves to nothing
+usable is rate-limited under the proxy's own address rather than treated as exempt; a hop that
+doesn't parse as a bare IP address ends resolution outright rather than being skipped past (no
+`ip:port`/`[ipv6]:port` normalization is attempted). Without a configured trusted proxy, every
+client behind a reverse proxy shares the proxy's address, same as always. A genuine IPv6 address is
+keyed on its /64 network prefix, not the full address. Over the limit: `429` with `Retry-After`
+(seconds); `/token` and `/register` both keep their existing OAuth-style
+`{"error", "error_description"}` body with `error: "temporarily_unavailable"`, every other route
+uses the standard `{"code": "rate_limited", "message": "..."}` shape below. A limited request never
+reaches its route, so a `429` from `/token` leaves the authorization code unredeemed:
+`localdb login` resends the same exchange after `Retry-After` (at least 1 second, at most 60) while
+its sign-in deadline allows. The waiting pages above likewise wait `Retry-After` (between 3 and 60
+seconds) and keep polling. Everyone behind one address (NAT) shares a bucket: at the defaults, five
+`localdb login --invite` polls (one a second each) use the whole sustained rate, while fifteen
+browser waiting pages fit. `POST /register` also enforces a separate cap on how many dynamically
+registered clients may exist at once (default 1000, the built-in `localdb-cli` client never counts
+toward it) — once that cap is still reached after pruning clients that are both unused and past
+`unused_client_ttl_secs` (default 24h, must be between 1 second and 10 years), the oldest remaining
+unused client is evicted to make room; only once every slot is held by a client with a completed
+authorization does registration get refused the same way: `429`, `Retry-After`,
+`{"error": "temporarily_unavailable", ...}`. See
+[specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §3.1 and
+[specs/03-config.md](https://github.com/dokterbob/localdb/blob/main/specs/03-config.md) §1 for the
+full behavior and config keys.
 
 ### OAuth discovery + Dynamic Client Registration
 
@@ -193,10 +242,32 @@ manually-typed client ID:
    returned. Unlike the built-in `localdb-cli` client (which gets an RFC 8252 §7.3
    loopback-_any-port_ exception, since the CLI binds a fresh ephemeral port per login), a
    registered client's redirect_uri is matched **exactly** against what it registered — no loopback
-   leniency.
+   leniency. `POST /register` is also subject to the registration cap and per-IP rate limit
+   described above — a `429` here means retry after the delay in `Retry-After`, not a malformed
+   request.
 
 5. It runs the ordinary code+PKCE flow (`GET/POST /authorize` → `POST /token`) using the `client_id`
-   from step 4.
+   from step 4. The consent page shows the `client_name` from step 4, labelled as self-reported and
+   unverified (anyone can register any name), and the origin of the redirect URI the authorization
+   code will be sent to. For a non-loopback redirect it also warns that the code goes to that
+   external site: continue only if you started the sign-in yourself.
+
+6. It refreshes the session with `POST /token` (`grant_type=refresh_token`), sending the refresh
+   token **and the same `client_id`**. The session is bound to the client that obtained it: a
+   refresh without `client_id` (or with it empty) is `400 invalid_request`, and one naming any other
+   client is `400 invalid_grant` — the refresh token stays valid for its own client either way.
+   Presenting a refresh token that a rotation already replaced is treated as theft and revokes the
+   session, whichever `client_id` sends it. Likewise an authorization code is single-use. An
+   exchange missing any of `code`, `redirect_uri`, `client_id` and `code_verifier` (or sending one
+   empty) is `400 invalid_request` before the client or the code is looked at, and changes nothing.
+   Otherwise, for a well-formed request (the body parses as a form and repeats none of the four
+   parameters above, `grant_type` or `refresh_token`; any other parameter is ignored, repeated or
+   not), any replay of a consumed, unexpired code revokes the session the first exchange obtained
+   with it, since a replayed code has leaked — whatever `client_id` the replay names. The answer
+   depends only on the client named: for a known client (a registered one, or the built-in
+   `localdb-cli`) an expired, consumed or otherwise invalid code is `400 invalid_grant`; for an
+   unknown client every such exchange is `401 invalid_client`, whatever the code's state, so that
+   answer never reveals whether the code was redeemed.
 
 **Base URL resolution.** `<base>` in every URL above is `server.public_url` when configured (trimmed
 of a trailing slash), or otherwise derived from the request's own `Host` header. Set
@@ -206,8 +277,17 @@ behind TLS:
 
 ```yaml
 server:
+  auth: required # a proxy on the same host forwards every remote caller through loopback
   public_url: https://localdb.example.com # only set behind a TLS-terminating reverse proxy
 ```
+
+**Set `auth: required` behind a reverse proxy.** A proxy on the same host connects to the daemon
+over loopback, so under the default `auto` every remote caller it forwards would get open,
+local-trust admin access. The daemon therefore refuses to start (`invalid_config`, exit 2) when
+`auth` is `auto`, the bind is loopback, and `server.public_url` or
+`server.abuse_limits.trusted_proxies` is set. Set `auth: required`, or `auth: off` only if you
+deliberately want no authentication behind the proxy. `public_url`'s host is allowed by the `/mcp`
+`Host` check, so `/mcp` works behind a proxy that preserves the client's `Host` header.
 
 Without `public_url`, the `Host` header is attacker-influencable (these are, by design, some of the
 few unauthenticated routes) — a malformed or hostile header (embedded path, scheme, userinfo, or
@@ -649,12 +729,15 @@ curl -s http://127.0.0.1:7700/v1/auth/me \
   "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
   "name": "alice",
   "role": "member",
-  "store_access": { "granted": { "stores": ["docs"] } }
+  "store_access": {
+    "granted": { "stores": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }] }
+  }
 }
 ```
 
-An admin, or the implicit local-trust principal in open mode, gets `"store_access": "all"` instead
-of a `granted` object. `role` is `"admin"` or `"member"`.
+A member's granted stores are `{id, name}` objects sorted by name; a grant whose store no longer
+exists is not listed. An admin, or the implicit local-trust principal in open mode, gets
+`"store_access": "all"` instead of a `granted` object. `role` is `"admin"` or `"member"`.
 
 Returns `401 unauthorized` for a missing or invalid bearer token once auth is enforced (the
 `require_auth` middleware rejects the request before this handler runs).
@@ -869,7 +952,8 @@ Returns `204 No Content` (empty body) on success. `invalid_request`, 400, for an
 ### `GET /v1/stores/{name}/grants`
 
 Admin-only. Lists every D7 store grant on the named store, with each grantee's user name resolved
-alongside its id.
+alongside its id. Grants are keyed on the store's id, not its name: a store deleted and recreated
+under the same name starts with no grants.
 
 ```
 curl -s http://127.0.0.1:7700/v1/stores/docs/grants \
@@ -879,7 +963,7 @@ curl -s http://127.0.0.1:7700/v1/stores/docs/grants \
 ```json
 [
   {
-    "store_name": "docs",
+    "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" },
     "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
     "user_name": "alice",
     "granted_by": "01ARZ3NDEKTSV4RRFFQ69G5ADM",
@@ -913,7 +997,7 @@ Returns `201`:
 
 ```json
 {
-  "store_name": "docs",
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" },
   "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
   "user_name": "alice",
   "granted_by": "01ARZ3NDEKTSV4RRFFQ69G5ADM",
@@ -921,10 +1005,11 @@ Returns `201`:
 }
 ```
 
-`user` is resolved by name first, falling back to id only if no user has that exact name: a client
-that always passes stored user IDs still works, unless some other user happens to be named
-identically to that ID string (vanishingly unlikely given ULIDs' alphabet, but the name match wins
-if it ever happens).
+`user` is a user's name or id. A name can never have the shape of an id, so the two cannot collide
+for users created under that rule; a user row written before it may carry another user's id as its
+name, and an identifier that is one user's name and a different user's id is refused as
+`invalid_request`, 400, rather than resolved to either — address that user by its other identifier.
+The embedded CLI's `store grant|revoke` resolve `user` the same way.
 
 Granting the same user the same store again updates the existing row (`granted_by`/`created_at`
 refreshed) rather than erroring or duplicating it. `store_not_found`, 404, for an unknown store
@@ -937,19 +1022,29 @@ neither an existing user name nor id. Same malformed-body caveat as
 
 ### `DELETE /v1/stores/{name}/grants/{user}`
 
-Admin-only. Revokes `user`'s (name or id) grant on `store_name` — `user` is resolved the same way as
-[`POST .../grants`](#post-v1storesnamegrants)'s `user` field: by name first, falling back to id.
+Admin-only. Revokes `user`'s (name or id) grant on the store currently named `{name}` — `user` is
+resolved the same way as [`POST .../grants`](#post-v1storesnamegrants)'s `user` field, an identifier
+that is one user's name and another user's id being refused.
 
 ```
 curl -s -X DELETE http://127.0.0.1:7700/v1/stores/docs/grants/alice \
   -H 'Authorization: Bearer ldb_...'
 ```
 
-Returns `204 No Content` (empty body) on success. `invalid_request`, 400, if `user` names neither an
-existing user name nor id, **or** if that user holds no grant on `store_name` — unlike
-[`GET`](#get-v1storesnamegrants) and [`POST .../grants`](#post-v1storesnamegrants) above, this route
-does not check that the named store exists first: an unknown store name and "no such grant" both
-collapse to the same `invalid_request`/400, never `store_not_found`/404. `403 forbidden` for a
+Returns `200` with the store and user the route resolved — the store as the same `{id, name}` object
+the other grant routes report, so a caller learns which store, by id, lost the grant:
+
+```json
+{
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" },
+  "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "user_name": "alice"
+}
+```
+
+`store_not_found`, 404, for an unknown store name, like [`GET`](#get-v1storesnamegrants) and
+[`POST .../grants`](#post-v1storesnamegrants) above. `invalid_request`, 400, if `user` names neither
+an existing user name nor id, **or** if that user holds no grant on the store. `403 forbidden` for a
 non-admin bearer.
 
 ---
@@ -969,7 +1064,7 @@ curl -s http://127.0.0.1:7700/v1/invites \
   {
     "id": "01ARZ3NDEKTSV4RRFFQ69G5NVT",
     "mode": "open",
-    "store_grants": ["docs"],
+    "store_grants": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }],
     "max_uses": 1,
     "uses": 0,
     "expires_at": null,
@@ -979,6 +1074,10 @@ curl -s http://127.0.0.1:7700/v1/invites \
   }
 ]
 ```
+
+Each invite's `store_grants` are `{id, name}` objects sorted by name. An invite records its stores
+by id: a store deleted after the invite was created drops out of the list (and out of what the
+invite grants), and a store later created under the same name is not part of it.
 
 `403 forbidden` for a non-admin bearer.
 
@@ -1011,7 +1110,7 @@ Returns `201`:
 {
   "id": "01ARZ3NDEKTSV4RRFFQ69G5NVT",
   "mode": "open",
-  "store_grants": ["docs"],
+  "store_grants": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }],
   "max_uses": 1,
   "expires_at": null,
   "created_at": "2026-06-10T12:00:00Z",
@@ -1078,13 +1177,14 @@ curl -s -X POST http://127.0.0.1:7700/v1/invites/redeem \
   -d '{"token":"ldb_EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE","requested_name":"alice"}'
 ```
 
-`open`-mode invite → `201`, the user, its granted stores, and a show-once API key, all created
-immediately:
+`open`-mode invite → `201`, the user, the stores it was granted (`{id, name}` objects), and a
+show-once API key, all created immediately. A store deleted since the invite was created is neither
+granted nor listed; an invite whose stores are all gone still redeems, with `"granted_stores": []`:
 
 ```json
 {
   "user": { "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "name": "alice", "role": "member" },
-  "granted_stores": ["docs"],
+  "granted_stores": [{ "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" }],
   "api_key": "ldb_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 }
 ```

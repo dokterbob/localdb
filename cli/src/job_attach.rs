@@ -292,7 +292,7 @@ fn emit_source_error(mode: IndexErrorMode, source_id: &str, err: SourceError<'_>
 /// permanently.
 async fn require_daemon_refetch_support(ctx: &CliContext, base_url: &str) -> Result<(), Error> {
     let url = format!("{base_url}/v1/status");
-    let status = daemon_request_async(ctx, reqwest::Method::GET, &url, None).await?;
+    let status = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
     let supported = status
         .get("features")
         .and_then(|f| f.as_array())
@@ -401,21 +401,28 @@ pub(crate) async fn run_daemon_store_job(
     body["refetch"] = serde_json::Value::Bool(refetch);
 
     let submit_url = format!("{}/v1/jobs", base_url);
-    let job_json =
-        match daemon_request_async(ctx, reqwest::Method::POST, &submit_url, Some(body)).await {
-            Ok(v) => v,
-            Err(e) => {
-                return if mode.warn() {
-                    eprintln!(
-                        "warning: cannot submit auto-index job for store '{}': {}",
-                        store_name, e
-                    );
-                    Ok((IndexSummary::default(), None))
-                } else {
-                    Err(e)
-                };
-            }
-        };
+    let job_json = match daemon_request_async(
+        ctx,
+        base_url,
+        reqwest::Method::POST,
+        &submit_url,
+        Some(body),
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            return if mode.warn() {
+                eprintln!(
+                    "warning: cannot submit auto-index job for store '{}': {}",
+                    store_name, e
+                );
+                Ok((IndexSummary::default(), None))
+            } else {
+                Err(e)
+            };
+        }
+    };
     let job_id = match job_json.get("id").and_then(|v| v.as_str()) {
         Some(id) => id.to_string(),
         None => {
@@ -547,7 +554,11 @@ async fn try_attach_via_sse(
     job_id: &str,
     sink: Option<&ProgressSink>,
 ) -> Result<IndexJob, SseAttachError> {
+    // Redirects are never followed, as for every daemon-bound client
+    // (`daemon_client::build_http_client`): a redirect to another path on the
+    // same origin would otherwise carry the bearer to whatever serves it.
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| SseAttachError::Fallback)?;
     let url = format!(
@@ -650,7 +661,7 @@ async fn poll_job_until_terminal(
 ) -> Result<IndexJob, Error> {
     let url = format!("{}/v1/jobs/{}", base_url, encode_path_segment(job_id));
     loop {
-        let v = daemon_request_async(ctx, reqwest::Method::GET, &url, None).await?;
+        let v = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
         let job: IndexJob = serde_json::from_value(v).map_err(|e| Error::Internal {
             message: format!("cannot parse job status from daemon: {}", e),
             correlation_id: "daemon_job_poll_parse".to_string(),

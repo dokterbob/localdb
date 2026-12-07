@@ -348,3 +348,18 @@ fn validate_registration_request_redirect_uri_outranks_grant_type_problems() {
         ))
     );
 }
+
+#[test]
+fn loopback_redirect_requires_a_real_tcp_port() {
+    for uri in [
+        "http://127.0.0.1:65536/cb",
+        "http://127.0.0.1:99999999/cb",
+        "http://localhost:0/cb",
+        "http://127.0.0.1:+80/cb",
+        "http://127.0.0.1:/cb",
+    ] {
+        assert!(!is_loopback_redirect(uri), "{uri}");
+    }
+    assert!(is_loopback_redirect("http://127.0.0.1:65535/cb"));
+    assert!(is_loopback_redirect("http://localhost:1"));
+}

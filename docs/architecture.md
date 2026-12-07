@@ -238,13 +238,14 @@ the CLI's choice.
 **Bearer tokens.** Opaque `ldb_`-prefixed secrets, shown once at issuance, stored only as a blake3
 hash. A login session mints an access token (1h) and a refresh token (30d) sharing one rotation
 family; refresh tokens rotate on every use with reuse detection — presenting an already-rotated
-refresh token revokes the whole _compromise closure_ of its family: every access token issued under
-that session (not just later rotations), any API key minted while authenticated by it, and —
-transitively — any other session created by authorizing an `/authorize` request with a credential
-from that family, plus everything minted under that descendant session in turn. Every family swept
-this way is also recorded as compromised, so a token insert naming one as its ancestor is refused
-rather than slipping in after the fact. Logout revokes only the session's own access and refresh
-tokens, with no such marker. The sweep covers credentials only, not administrative actions taken
+(superseded) refresh token revokes the whole _compromise closure_ of its family: every access token
+issued under that session (not just later rotations), any API key minted while authenticated by it,
+and — transitively — any other session created by authorizing an `/authorize` request with a
+credential from that family, plus everything minted under that descendant session in turn. Every
+family swept this way is also recorded as compromised, so a token insert naming one as its ancestor
+is refused rather than slipping in after the fact. Logout revokes only the session's own access and
+refresh tokens, with no such marker, and a refresh token revoked that way is a plain 401 if
+presented again, never reuse. The sweep covers credentials only, not administrative actions taken
 with the session: users and invites it created, grants it changed and users it deleted are left as
 they are. A user's deletion removes that user's token rows, and with them the ancestry links they
 carried, so credentials derived through a deleted user's session are out of the sweep's reach. After
@@ -253,8 +254,13 @@ a compromised _admin_ session, review users, keys and invites as well. API keys
 `last_used_at`.
 
 **OAuth2 authorization-code + PKCE (S256)** is the flow behind `GET/POST /authorize` (an inline-HTML
-consent page) and `POST /token`. `POST /revoke` implements RFC 7009 (always `200`, even for an
-unknown token).
+consent page) and `POST /token`. A session's tokens are bound to the client whose code exchange
+created them: the refresh grant must send `client_id`, and only that client can refresh the session
+(any other is `invalid_grant`, with nothing rotated or revoked — unless the refresh token was
+already superseded, which is theft whichever client presents it). Replaying a consumed, unexpired
+authorization code revokes the session it was redeemed into, whatever client the replay names; one
+naming an unregistered client is still answered `invalid_client`, so it cannot probe whether a code
+was redeemed. `POST /revoke` implements RFC 7009 (always `200`, even for an unknown token).
 
 **First-party login.** `localdb login` and native GUIs share one flow on the built-in `localdb-cli`
 client, which has no `oauth_clients` row and so is never counted or removed by limits on registered
@@ -293,7 +299,11 @@ client created via `/register` is matched by **exact** redirect_uri only — no 
 leniency — and its `redirect_uris` must each be either an `https://` URL or a loopback `http://` URL
 (custom URI schemes such as `myapp://callback` are rejected; see
 `core::auth::validate_registration_redirect_uri`'s doc comment for the rationale). Public clients
-only — DCR never mints a `client_secret`.
+only — DCR never mints a `client_secret`. `POST /register` is also bounded over time, not just per
+request: a global cap on dynamically registered clients (default 1000, `server.abuse_limits`), with
+unused/expired registrations pruned and, if still at the cap, the oldest remaining unused
+registration evicted to make room before the cap is enforced, and a per-client-address rate limit
+shared with every other public auth route (specs/05-surfaces.md §3.1).
 
 **Authorization (D7).** Every user has a role, `admin` or `member`. Admins see and manage every
 store; members see/search only `shared`-visibility stores they hold an explicit grant for

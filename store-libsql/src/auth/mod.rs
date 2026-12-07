@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use localdb_core::auth::{
-    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, DemoteOutcome,
-    InviteRow, OAuthClientRow, Role, RotateOutcome, StoreGrantRow, UserRow,
+    AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow, CollectOutcome,
+    DemoteOutcome, InviteRow, OAuthClientRow, RedeemAndIssueCodeOutcome, RegisterClientOutcome,
+    Role, RotateOutcome, StoreGrantRow, UserRow,
 };
 use localdb_core::Error;
 
@@ -67,13 +68,8 @@ impl AuthStore for LibsqlAuthStore {
     ) -> Result<RotateOutcome, Error> {
         atomic::rotate_tokens(&self.conn, old_id, access, refresh).await
     }
-    async fn approve_access_request(
-        &self,
-        id: &str,
-        user: &UserRow,
-        grants: &[StoreGrantRow],
-    ) -> Result<bool, Error> {
-        atomic::approve_access_request(&self.conn, id, user, grants).await
+    async fn approve_access_request(&self, id: &str, user: &UserRow) -> Result<bool, Error> {
+        atomic::approve_access_request(&self.conn, id, user).await
     }
 
     async fn create_user(&self, user: &UserRow) -> Result<(), Error> {
@@ -128,6 +124,10 @@ impl AuthStore for LibsqlAuthStore {
         tokens::find_token(&self.conn, id).await
     }
 
+    async fn has_rotation_successor(&self, id: &str) -> Result<bool, Error> {
+        tokens::has_rotation_successor_on(&self.conn.reader(), id).await
+    }
+
     async fn revoke_token(&self, id: &str) -> Result<bool, Error> {
         let now = localdb_core::ingestion::now_rfc3339();
         tokens::revoke_token(&self.conn, id, &now).await
@@ -159,8 +159,8 @@ impl AuthStore for LibsqlAuthStore {
         auth_codes::find_auth_code_by_hash(&self.conn, code_hash).await
     }
 
-    async fn consume_auth_code(&self, id: &str, consumed_at: &str) -> Result<bool, Error> {
-        auth_codes::consume_auth_code(&self.conn, id, consumed_at).await
+    async fn consume_auth_code(&self, id: &str, family_id: &str) -> Result<bool, Error> {
+        auth_codes::consume_auth_code(&self.conn, id, family_id).await
     }
 
     async fn create_oauth_client(&self, client: &OAuthClientRow) -> Result<(), Error> {
@@ -171,20 +171,37 @@ impl AuthStore for LibsqlAuthStore {
         clients::find_oauth_client(&self.conn, id).await
     }
 
+    async fn prune_and_create_oauth_client(
+        &self,
+        client: &OAuthClientRow,
+        builtin_client_id: &str,
+        unused_before: &str,
+        max_dynamic_clients: u64,
+    ) -> Result<RegisterClientOutcome, Error> {
+        clients::prune_and_create_oauth_client(
+            &self.conn,
+            client,
+            builtin_client_id,
+            unused_before,
+            max_dynamic_clients,
+        )
+        .await
+    }
+
     async fn grant_store(&self, grant: &StoreGrantRow) -> Result<(), Error> {
         grants::grant_store(&self.conn, grant).await
     }
 
-    async fn revoke_store_grant(&self, store_name: &str, user_id: &str) -> Result<bool, Error> {
-        grants::revoke_store_grant(&self.conn, store_name, user_id).await
+    async fn revoke_store_grant(&self, store_id: &str, user_id: &str) -> Result<bool, Error> {
+        grants::revoke_store_grant(&self.conn, store_id, user_id).await
     }
 
     async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
         grants::list_grants_for_user(&self.conn, user_id).await
     }
 
-    async fn list_grants_for_store(&self, store_name: &str) -> Result<Vec<StoreGrantRow>, Error> {
-        grants::list_grants_for_store(&self.conn, store_name).await
+    async fn list_grants_for_store(&self, store_id: &str) -> Result<Vec<StoreGrantRow>, Error> {
+        grants::list_grants_for_store(&self.conn, store_id).await
     }
 
     async fn create_invite(&self, invite: &InviteRow) -> Result<(), Error> {
@@ -212,10 +229,28 @@ impl AuthStore for LibsqlAuthStore {
         &self,
         invite_id: &str,
         user: &UserRow,
-        grants: &[StoreGrantRow],
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error> {
-        atomic::redeem_open_invite(&self.conn, invite_id, user, grants, credential).await
+    ) -> Result<Option<Vec<String>>, Error> {
+        atomic::redeem_open_invite(&self.conn, invite_id, user, credential).await
+    }
+
+    async fn redeem_open_invite_and_issue_code(
+        &self,
+        invite_id: &str,
+        user: &UserRow,
+        credential: &AuthTokenRow,
+        builtin_client_id: &str,
+        auth_code: &AuthCodeRow,
+    ) -> Result<RedeemAndIssueCodeOutcome, Error> {
+        atomic::redeem_open_invite_and_issue_code(
+            &self.conn,
+            invite_id,
+            user,
+            credential,
+            builtin_client_id,
+            auth_code,
+        )
+        .await
     }
 
     async fn redeem_closed_invite(
@@ -261,7 +296,7 @@ impl AuthStore for LibsqlAuthStore {
         id: &str,
         collected_at: &str,
         credential: &AuthTokenRow,
-    ) -> Result<bool, Error> {
+    ) -> Result<CollectOutcome, Error> {
         atomic::collect_access_request(&self.conn, id, collected_at, credential).await
     }
 }

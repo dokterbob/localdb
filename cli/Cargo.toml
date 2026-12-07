@@ -44,6 +44,8 @@ percent-encoding = { workspace = true }
 # /v1/jobs/{id}/events` SSE line parser in `job_attach.rs` needs `StreamExt`
 # to poll it.
 futures = { workspace = true }
+# `login --invite -` reads the token from the terminal with echo off.
+rpassword = "7"
 
 [target.'cfg(unix)'.dependencies]
 # `tcgetpgrp`/`getpgrp`/`pthread_sigmask`: `localdb login` reads pastes from
@@ -70,3 +72,5 @@ tokio = { workspace = true, features = ["test-util"] }
 # resolved in the dependency graph via `server`'s own (non-dev) dependency on
 # it — this only newly depends on it directly for test code.
 axum = { workspace = true }
+# Formats the HTTP-date `Retry-After` values the login retry tests send.
+httpdate = { workspace = true }

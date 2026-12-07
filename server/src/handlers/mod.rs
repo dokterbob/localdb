@@ -209,25 +209,31 @@ mod paginated_list_tests {
     }
 }
 
-pub(super) async fn readable_store_names(
+/// Resolve the stores a request may read, once, to their rows.
+///
+/// Every name in `requested` must exist (`StoreNotFound` otherwise) and be
+/// readable by `principal` (`Forbidden` otherwise). The result is the
+/// readable subset of `requested`, or of every store when `requested` is
+/// empty. Callers pass these rows straight to the data calls, so the store
+/// the authorization check passed is the store whose data is read.
+pub(super) async fn readable_stores(
     state: &crate::state::AppState,
     principal: &localdb_core::auth::Principal,
     requested: &[String],
-) -> Result<Vec<String>, ApiError> {
+) -> Result<Vec<localdb_core::StoreRow>, ApiError> {
     let stores = state.backend().list_stores().await?;
     for name in requested {
         let store = stores
             .iter()
             .find(|s| &s.name == name)
             .ok_or_else(|| localdb_core::Error::StoreNotFound { id: name.clone() })?;
-        principal.require_read_store(&store.name, store.visibility.clone())?;
+        principal.require_read_store(&store.id, &store.name, store.visibility.clone())?;
     }
     Ok(stores
         .into_iter()
         .filter(|s| {
             (requested.is_empty() || requested.contains(&s.name))
-                && principal.can_read_store(&s.name, s.visibility.clone())
+                && principal.can_read_store(&s.id, s.visibility.clone())
         })
-        .map(|s| s.name)
         .collect())
 }

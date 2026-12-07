@@ -9,8 +9,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
+/// The `localdb` binary, with nothing inherited from the caller's
+/// environment that would point it at a real daemon or its credentials —
+/// a test that wants a daemon sets these itself.
 fn cmd() -> Command {
-    Command::cargo_bin("localdb").expect("localdb binary must exist")
+    let mut c = Command::cargo_bin("localdb").expect("localdb binary must exist");
+    c.env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
+    c
 }
 
 fn cmd_with_dir(dir: &TempDir) -> Command {
@@ -26,7 +32,9 @@ fn write_default_config(dir: &TempDir) {
     std::fs::create_dir_all(&data_dir).unwrap();
     let config = format!(
         "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n",
-        data_dir.to_string_lossy()
+        // A JSON string is a valid YAML double-quoted scalar, so a temp path
+        // containing `: ` or `#` still parses.
+        serde_json::to_string(&data_dir).unwrap()
     );
     std::fs::write(dir.path().join("config.yaml"), &config).unwrap();
 }
@@ -60,7 +68,8 @@ fn user_add_then_key_create_prints_show_once_ldb_secret() {
     );
     assert!(
         stdout.to_lowercase().contains("store this now"),
-        "key create must carry the store-this-now warning; got: {stdout}"
+        "key create must carry the store-this-now warning (stdout len {})",
+        stdout.len()
     );
 }
 
@@ -367,11 +376,10 @@ fn credentials_json_is_used_when_env_key_absent() {
     // credentials.json lives next to config.yaml, keyed by daemon base URL
     // (specs/03-config.md §6). `localdb login` writes it; hand-rolled here
     // since the command this test exercises (`store add`) only reads it.
-    std::fs::write(
-        dir.path().join("credentials.json"),
-        format!(r#"{{"version":1,"credentials":{{"{base_url}":{{"secret":"ldb_cached_key"}}}}}}"#),
-    )
-    .unwrap();
+    write_private_credentials(
+        &dir.path().join("credentials.json"),
+        &format!(r#"{{"version":1,"credentials":{{"{base_url}":{{"secret":"ldb_cached_key"}}}}}}"#),
+    );
 
     let output = cmd_with_dir(&dir)
         .env("LOCALDB_DAEMON_URL", &base_url)
@@ -466,6 +474,40 @@ fn logout_without_a_cached_credential_reports_nothing_to_clear() {
     assert!(
         stdout.to_lowercase().contains("no cached credentials"),
         "expected a 'no cached credentials' message; got: {stdout}"
+    );
+}
+
+/// An unusable credentials cache fails `logout` with exit 2 before
+/// discovery runs: the stale discovery files a probe would delete are left
+/// in place.
+#[test]
+fn logout_refuses_an_unsupported_cache_version_before_discovery() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    let data_dir = dir.path().join("data");
+    std::fs::write(data_dir.join("daemon.sock"), b"").unwrap();
+    std::fs::write(data_dir.join("daemon.url"), "http://127.0.0.1:1").unwrap();
+    let credentials = dir.path().join("credentials.json");
+    std::fs::write(&credentials, r#"{"version":2,"credentials":{}}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let output = cmd_with_dir(&dir)
+        .env_remove("LOCALDB_DAEMON_URL")
+        .args(["logout"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unsupported cache is exit 2"
+    );
+    assert!(
+        data_dir.join("daemon.sock").exists() && data_dir.join("daemon.url").exists(),
+        "discovery must not run before the cache is refused"
     );
 }
 
@@ -899,7 +941,7 @@ fn logout_url_flag_reports_failed_revocation_and_retains_cache() {
     let path = dir.path().join("credentials.json");
     let credentials =
         serde_json::json!({"version":1,"credentials":{base.clone():{"secret":"ldb_stale"}}});
-    std::fs::write(&path, credentials.to_string()).unwrap();
+    write_private_credentials(&path, &credentials.to_string());
     let output = cmd_with_dir(&dir)
         .args(["logout", "--url", &base])
         .output()
@@ -914,4 +956,15 @@ fn logout_url_flag_reports_failed_revocation_and_retains_cache() {
         retained, credentials,
         "failed revocation must remain retryable"
     );
+}
+
+/// Write a hand-rolled `credentials.json` with the `0600` mode localdb
+/// requires of it (specs/03-config.md §6).
+fn write_private_credentials(path: &std::path::Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }

@@ -12,7 +12,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    config::{platform::PlatformPaths, schema::RawConfig},
+    config::{
+        platform::PlatformPaths,
+        schema::{parse_ip_cidr, RawConfig, MAX_UNUSED_CLIENT_TTL_SECS},
+    },
     Error,
 };
 
@@ -150,7 +153,7 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
 
     if let Some(public_url) = &mut config.server.public_url {
         let invalid = || {
-            Error::InvalidConfig { message: "server.public_url must be an absolute HTTP(S) URL without credentials, query, or fragment".into() }
+            Error::InvalidConfig { message: "server.public_url must be an absolute HTTP(S) URL without credentials, query, fragment, or empty path segments".into() }
         };
         let parsed = url::Url::parse(public_url).map_err(|_| invalid())?;
         let authority = public_url.split_once("://").map(|(_, rest)| rest);
@@ -162,17 +165,47 @@ pub fn load_config_from_str(yaml: &str) -> Result<RawConfig, Error> {
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
+            // An empty segment (`//`) would make paths built under the
+            // prefix, such as the invite poll hint, start with `//` — a
+            // scheme-relative URL naming another host. One trailing slash
+            // is accepted (and trimmed below); a second one is an empty
+            // segment like any other. The path is checked as written, not
+            // only as parsed: the parser resolves dot segments, so
+            // `/team//../db` would come out as `/team/db`.
+            || authority.is_some_and(|rest| has_empty_path_segment(raw_path(rest)))
+            || has_empty_path_segment(parsed.path())
             || public_url
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
         {
             return Err(invalid());
         }
-        *public_url = parsed.as_str().trim_end_matches('/').to_string();
+        let normalized = parsed.as_str();
+        *public_url = normalized
+            .strip_suffix('/')
+            .unwrap_or(normalized)
+            .to_string();
     }
     validate_config(&config)?;
 
     Ok(config)
+}
+
+/// The path of a URL as written, from the text after its `://`: everything
+/// from the first `/` up to a query or fragment, `""` when there is none.
+fn raw_path(after_scheme: &str) -> &str {
+    let Some(start) = after_scheme.find('/') else {
+        return "";
+    };
+    let path = &after_scheme[start..];
+    path.find(['?', '#']).map_or(path, |end| &path[..end])
+}
+
+/// Whether `path`, with at most one trailing slash removed, still holds an
+/// empty segment: `//` anywhere, or a second trailing slash.
+fn has_empty_path_segment(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    path.contains("//") || path.ends_with('/')
 }
 
 /// Validate a parsed config.
@@ -204,6 +237,51 @@ fn validate_config(config: &RawConfig) -> Result<(), Error> {
         return Err(Error::InvalidConfig {
             message: "http.rate_limit.burst must be greater than zero".to_string(),
         });
+    }
+
+    if config.server.abuse_limits.max_dynamic_clients < 1 {
+        return Err(Error::InvalidConfig {
+            message: "server.abuse_limits.max_dynamic_clients must be greater than zero"
+                .to_string(),
+        });
+    }
+
+    if config.server.abuse_limits.unused_client_ttl_secs < 1
+        || config.server.abuse_limits.unused_client_ttl_secs > MAX_UNUSED_CLIENT_TTL_SECS
+    {
+        return Err(Error::InvalidConfig {
+            message: format!(
+                "server.abuse_limits.unused_client_ttl_secs must be between 1 and \
+                 {MAX_UNUSED_CLIENT_TTL_SECS} (10 years)"
+            ),
+        });
+    }
+
+    if config.server.abuse_limits.requests_per_second < 1 {
+        return Err(Error::InvalidConfig {
+            message: "server.abuse_limits.requests_per_second must be greater than zero"
+                .to_string(),
+        });
+    }
+
+    if config.server.abuse_limits.burst < 1 {
+        return Err(Error::InvalidConfig {
+            message: "server.abuse_limits.burst must be greater than zero".to_string(),
+        });
+    }
+
+    for (i, entry) in config
+        .server
+        .abuse_limits
+        .trusted_proxies
+        .iter()
+        .enumerate()
+    {
+        if let Err(reason) = parse_ip_cidr(entry) {
+            return Err(Error::InvalidConfig {
+                message: format!("server.abuse_limits.trusted_proxies[{i}]: {reason}"),
+            });
+        }
     }
 
     // Rejected here rather than at first use: `user_agent` is handed to

@@ -13,7 +13,10 @@
 use std::sync::Arc;
 
 use super::invite_fixtures::{credential_for, seed_invite};
-use crate::auth::{rfc3339_from_now, AuthStore, AuthTokenRow, InviteMode, Role, UserRow};
+use crate::auth::{
+    mint_secret, rfc3339_from_now, AuthCodeRow, AuthStore, AuthTokenRow, InviteMode,
+    RedeemAndIssueCodeOutcome, Role, UserRow, LOCALDB_CLI_CLIENT_ID,
+};
 use crate::ids::new_ulid;
 
 fn redemption_args(name: &str) -> (UserRow, AuthTokenRow) {
@@ -34,11 +37,11 @@ pub async fn redeem_open_invite_direct_on_revoked_invite_is_refused<S: AuthStore
     store.create_invite(&invite).await.unwrap();
     let (user, credential) = redemption_args("invites-open-store-revoked");
 
-    let ok = store
-        .redeem_open_invite(&invite.id, &user, &[], &credential)
+    let granted = store
+        .redeem_open_invite(&invite.id, &user, &credential)
         .await
         .unwrap();
-    assert!(!ok);
+    assert!(granted.is_none());
     assert!(store.get_user(&user.id).await.unwrap().is_none());
     let reloaded = store.find_invite(&invite.id).await.unwrap().unwrap();
     assert_eq!(
@@ -54,11 +57,11 @@ pub async fn redeem_open_invite_direct_on_expired_invite_is_refused<S: AuthStore
     store.create_invite(&invite).await.unwrap();
     let (user, credential) = redemption_args("invites-open-store-expired");
 
-    let ok = store
-        .redeem_open_invite(&invite.id, &user, &[], &credential)
+    let granted = store
+        .redeem_open_invite(&invite.id, &user, &credential)
         .await
         .unwrap();
-    assert!(!ok);
+    assert!(granted.is_none());
     assert!(store.get_user(&user.id).await.unwrap().is_none());
     let reloaded = store.find_invite(&invite.id).await.unwrap().unwrap();
     assert_eq!(reloaded.uses, 0);
@@ -69,11 +72,11 @@ pub async fn redeem_open_invite_direct_on_exhausted_invite_is_refused<S: AuthSto
     store.create_invite(&invite).await.unwrap();
     let (user, credential) = redemption_args("invites-open-store-exhausted");
 
-    let ok = store
-        .redeem_open_invite(&invite.id, &user, &[], &credential)
+    let granted = store
+        .redeem_open_invite(&invite.id, &user, &credential)
         .await
         .unwrap();
-    assert!(!ok);
+    assert!(granted.is_none());
     assert!(store.get_user(&user.id).await.unwrap().is_none());
     let reloaded = store.find_invite(&invite.id).await.unwrap().unwrap();
     assert_eq!(
@@ -91,4 +94,83 @@ pub async fn list_invites_returns_every_invite<S: AuthStore>(store: Arc<S>) {
     let listed = store.list_invites().await.unwrap();
     assert!(listed.iter().any(|i| i.id == a.id));
     assert!(listed.iter().any(|i| i.id == b.id));
+}
+
+/// Both open-redemption paths refuse a credential the real token insert
+/// would refuse — one whose own session family is compromised, or one
+/// bound to a client that does not exist — and refuse it before anything
+/// commits: no use spent, no user created, no code issued.
+pub async fn redeem_open_invite_direct_refuses_an_uninsertable_credential<S: AuthStore>(
+    store: Arc<S>,
+) {
+    let compromised = new_ulid();
+    store.revoke_compromised_family(&compromised).await.unwrap();
+    let cases = [
+        ("compromised-family", Some(compromised), None),
+        (
+            "unknown-client",
+            None,
+            Some("never-registered-client".to_string()),
+        ),
+    ];
+    for (label, family_id, client_id) in cases {
+        let spoil = |credential: &mut AuthTokenRow| {
+            credential.family_id = family_id.clone();
+            credential.client_id = client_id.clone();
+        };
+        let invite = seed_invite(InviteMode::Open, 5, 0, |_| {});
+        store.create_invite(&invite).await.unwrap();
+
+        let (user, mut credential) = redemption_args(&format!("invites-open-store-{label}"));
+        spoil(&mut credential);
+        assert!(
+            store
+                .redeem_open_invite(&invite.id, &user, &credential)
+                .await
+                .is_err(),
+            "redeem_open_invite must refuse a {label} credential"
+        );
+
+        let (user, mut credential) = redemption_args(&format!("invites-open-code-{label}"));
+        spoil(&mut credential);
+        let code = AuthCodeRow {
+            id: new_ulid(),
+            client_id: LOCALDB_CLI_CLIENT_ID.to_string(),
+            user_id: user.id.clone(),
+            code_hash: mint_secret().hash,
+            code_challenge: "challenge".to_string(),
+            code_challenge_method: "S256".to_string(),
+            redirect_uri: "http://127.0.0.1:1/cb".to_string(),
+            expires_at: rfc3339_from_now(60),
+            consumed_at: None,
+            created_at: rfc3339_from_now(0),
+            minted_by_family: None,
+            issued_family_id: None,
+        };
+        let outcome = store
+            .redeem_open_invite_and_issue_code(
+                &invite.id,
+                &user,
+                &credential,
+                LOCALDB_CLI_CLIENT_ID,
+                &code,
+            )
+            .await;
+        assert!(
+            !matches!(outcome, Ok(RedeemAndIssueCodeOutcome::Issued)),
+            "redeem_open_invite_and_issue_code must refuse a {label} credential"
+        );
+        assert!(store.get_user(&user.id).await.unwrap().is_none());
+        assert!(store
+            .find_auth_code_by_hash(&code.code_hash)
+            .await
+            .unwrap()
+            .is_none());
+
+        let reloaded = store.find_invite(&invite.id).await.unwrap().unwrap();
+        assert_eq!(
+            reloaded.uses, 0,
+            "a refused redemption must not spend a use"
+        );
+    }
 }

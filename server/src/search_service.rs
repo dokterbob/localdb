@@ -82,7 +82,7 @@ impl SearchService {
             let Some(store) = effective.stores.iter().find(|s| s.name == *name) else {
                 return Err(ApiError(CoreError::StoreNotFound { id: name.clone() }));
             };
-            if !can_read(principal, &store.name, &store.visibility) {
+            if !can_read(principal, &store.id, &store.visibility) {
                 return Err(ApiError(CoreError::Forbidden {
                     message: format!("user '{}' cannot read store '{name}'", principal.name),
                 }));
@@ -108,7 +108,7 @@ impl SearchService {
             effective
                 .stores
                 .iter()
-                .filter(|s| can_read(principal, &s.name, &s.visibility))
+                .filter(|s| can_read(principal, &s.id, &s.visibility))
                 .collect()
         } else {
             effective
@@ -174,9 +174,9 @@ impl SearchService {
 /// D7 read check over an `EffectiveStore`'s string `visibility`, treating an
 /// unrecognized value as `private` (deny by default) — see
 /// `StoreVisibility::parse`'s doc comment.
-fn can_read(principal: &Principal, name: &str, visibility: &str) -> bool {
+fn can_read(principal: &Principal, store_id: &str, visibility: &str) -> bool {
     let visibility = StoreVisibility::parse(visibility).unwrap_or(StoreVisibility::Private);
-    principal.can_read_store(name, visibility)
+    principal.can_read_store(store_id, visibility)
 }
 
 /// Resolve the exclusive end of the requested page (`offset + limit`) as a

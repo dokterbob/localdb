@@ -18,13 +18,15 @@ mod principal;
 mod service;
 mod store;
 mod token;
+mod user_name;
 
 pub use client::{
-    is_known_client, registration_client_name_within_bounds,
+    is_known_client, is_loopback_redirect, registration_client_name_within_bounds,
     registration_redirect_uris_within_bounds, validate_redirect_uri,
     validate_registration_redirect_uri, validate_registration_request, RegistrationError,
-    LOCALDB_CLI_CLIENT_ID, MAX_REGISTRATION_CLIENT_NAME_LEN, MAX_REGISTRATION_REDIRECT_URIS,
-    MAX_REGISTRATION_REDIRECT_URI_LEN, SUPPORTED_GRANT_TYPES, SUPPORTED_RESPONSE_TYPES,
+    RegistrationPolicy, LOCALDB_CLI_CLIENT_ID, MAX_REGISTRATION_CLIENT_NAME_LEN,
+    MAX_REGISTRATION_REDIRECT_URIS, MAX_REGISTRATION_REDIRECT_URI_LEN, SUPPORTED_GRANT_TYPES,
+    SUPPORTED_RESPONSE_TYPES,
 };
 pub use paste::{
     escape_control_chars, parse_authorization_response, parse_pasted_authorization, PasteError,
@@ -32,19 +34,21 @@ pub use paste::{
 };
 pub use principal::{Principal, Role, SessionOrigin, StoreAccess};
 pub use service::{
-    AuthService, IssuedAuthCode, IssuedInvite, IssuedToken, PollOutcome, RedeemOutcome,
-    RegisterClientError,
+    AuthService, AuthorizeInviteOutcome, IssuedAuthCode, IssuedInvite, IssuedToken, PollOutcome,
+    RedeemOutcome, RedeemedCode, RegisterClientError,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use store::FakeAuthStore;
 pub use store::{
-    first_unused_name, AccessRequestRow, AccessRequestState, AuthCodeRow, AuthStore, AuthTokenRow,
-    DemoteOutcome, InviteMode, InviteRow, OAuthClientRow, RotateOutcome, StoreGrantRow, TokenKind,
-    UserRow,
+    first_unused_name, resolve_store_refs, AccessRequestRow, AccessRequestState, AuthCodeRow,
+    AuthStore, AuthTokenRow, CollectOutcome, DemoteOutcome, InviteMode, InviteRow, OAuthClientRow,
+    RedeemAndIssueCodeOutcome, RegisterClientOutcome, RotateOutcome, StoreGrantRow, StoreRef,
+    TokenKind, UserRow,
 };
 pub use token::{
     expires_within, generate_pkce_pair, has_minted_secret_syntax, hash_secret, is_expired,
     mint_secret, rfc3339_from_now, valid_pkce_challenge, verify_pkce_s256, verify_secret,
-    MintedSecret, ACCESS_TOKEN_TTL_SECS, AUTH_CODE_TTL_SECS, MINTED_SECRET_BODY_LEN,
-    REFRESH_TOKEN_TTL_SECS, TOKEN_PREFIX,
+    MintedSecret, ACCESS_TOKEN_TTL_SECS, AUTH_CODE_TTL_SECS, MAX_RFC3339_DELTA_SECS,
+    MINTED_SECRET_BODY_LEN, REFRESH_TOKEN_TTL_SECS, TOKEN_PREFIX,
 };
+pub use user_name::{validate_user_name, MAX_USER_NAME_CHARS};

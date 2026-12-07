@@ -6,7 +6,7 @@ async fn create_invite_mints_a_show_once_secret() {
     let issued = svc
         .create_invite(
             InviteMode::Open,
-            &[("docs".to_string(), StoreVisibility::Shared)],
+            &[store_row("docs", StoreVisibility::Shared)],
             1,
             None,
             "admin-1",
@@ -16,7 +16,7 @@ async fn create_invite_mints_a_show_once_secret() {
     assert!(issued.secret.starts_with(TOKEN_PREFIX));
     assert_eq!(issued.row.uses, 0);
     assert_eq!(issued.row.max_uses, 1);
-    assert_eq!(issued.row.store_grants, vec!["docs".to_string()]);
+    assert_eq!(issued.row.store_ids, vec!["store-docs".to_string()]);
 }
 
 #[tokio::test]
@@ -25,7 +25,7 @@ async fn create_invite_rejects_private_store_grant() {
     let err = svc
         .create_invite(
             InviteMode::Open,
-            &[("secret-store".to_string(), StoreVisibility::Private)],
+            &[store_row("secret-store", StoreVisibility::Private)],
             1,
             None,
             "admin-1",
@@ -61,13 +61,13 @@ async fn redeem_open_invite_happy_path_creates_user_grants_and_credential() {
     };
     assert_eq!(user.name, "newbie");
     assert_eq!(user.role, Role::Member);
-    assert_eq!(grants, vec!["docs".to_string()]);
+    assert_eq!(grants, vec!["store-docs".to_string()]);
     assert!(credential.secret.starts_with(TOKEN_PREFIX));
 
     // The credential actually authenticates as the new user with the grant.
     let principal = svc.authenticate(&credential.secret).await.unwrap();
     assert_eq!(principal.user_id, user.id);
-    assert!(principal.can_read_store("docs", StoreVisibility::Shared));
+    assert!(principal.can_read_store("store-docs", StoreVisibility::Shared));
 
     let invite = svc
         .store
@@ -222,6 +222,32 @@ async fn redeem_open_invite_mint_failure_rolls_back_the_whole_transaction() {
     svc.authenticate(&credential.secret).await.unwrap();
 }
 
+/// A committed open redemption always reaches the caller with its
+/// show-once key: the granted stores come back from the redemption
+/// transaction itself, so no read after the commit can fail and lose the
+/// key while the invite's use stays spent.
+#[tokio::test]
+async fn redeem_open_invite_reports_grants_without_a_read_after_commit() {
+    let store = Arc::new(FakeAuthStore::new());
+    let svc = AuthService::new(store.clone());
+    let issued = make_open_invite(&svc, 1).await;
+    store.poison_next_list_grants_for_user().await;
+
+    let outcome = svc.redeem_invite(&issued.secret, "newbie").await.unwrap();
+    let RedeemOutcome::Open {
+        grants, credential, ..
+    } = outcome
+    else {
+        panic!("expected Open outcome");
+    };
+    assert_eq!(grants, vec!["store-docs".to_string()]);
+    assert!(store
+        .find_token(&credential.row.id)
+        .await
+        .unwrap()
+        .is_some());
+}
+
 #[tokio::test]
 async fn redeem_closed_invite_consumes_a_use_on_success() {
     let svc = service();
@@ -278,7 +304,7 @@ async fn redeem_invite_expired_fails() {
         id: new_ulid(),
         token_hash: minted.hash,
         mode: InviteMode::Open,
-        store_grants: vec![],
+        store_ids: vec![],
         max_uses: 1,
         uses: 0,
         expires_at: Some(rfc3339_from_now(-10)),
@@ -357,7 +383,7 @@ async fn closed_invite_approve_then_poll_once_then_already_collected() {
     // created user, with the invite's store grants applied.
     let principal = svc.authenticate(&credential).await.unwrap();
     assert_eq!(principal.user_id, user.id);
-    assert!(principal.can_read_store("docs", StoreVisibility::Shared));
+    assert!(principal.can_read_store("store-docs", StoreVisibility::Shared));
 
     // Second poll: terminal "already collected" state, not a credential again.
     let second = svc
@@ -733,7 +759,7 @@ async fn create_invite_with_grants_on_shared_store_then_redeem_grants_access() {
     let issued = svc
         .create_invite(
             InviteMode::Open,
-            &[("docs".to_string(), StoreVisibility::Shared)],
+            &[store_row("docs", StoreVisibility::Shared)],
             1,
             None,
             "admin-1",
@@ -747,7 +773,7 @@ async fn create_invite_with_grants_on_shared_store_then_redeem_grants_access() {
     };
     let grants = svc.store.list_grants_for_user(&user.id).await.unwrap();
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].store_name, "docs");
+    assert_eq!(grants[0].store_id, "store-docs");
 }
 
 #[tokio::test]
@@ -774,4 +800,52 @@ async fn invite_expiry_is_validated_and_normalized() {
         invite.row.expires_at.as_deref(),
         Some("2030-01-01T00:00:00Z")
     );
+}
+
+/// Files a pending request for a closed invite straight into the store,
+/// with a `requested_name` the redeem path would never have accepted.
+async fn file_request_with_stored_name(svc: &AuthService<FakeAuthStore>, name: &str) -> String {
+    let issued = make_closed_invite(svc, 1).await;
+    let id = new_ulid();
+    svc.store
+        .create_access_request(&AccessRequestRow {
+            id: id.clone(),
+            invite_id: issued.row.id.clone(),
+            requested_name: name.to_string(),
+            secret_hash: mint_secret().hash,
+            state: AccessRequestState::Pending,
+            resulting_user_id: None,
+            created_at: now_rfc3339(),
+            decided_at: None,
+            collected_at: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn approve_request_refuses_an_invalid_stored_name_and_leaves_it_pending() {
+    let svc = service();
+    let request_id = file_request_with_stored_name(&svc, "bad\u{7}name").await;
+
+    let err = svc.approve_request(&request_id).await.unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest { .. }), "{err:?}");
+    let request = svc
+        .store
+        .find_access_request(&request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.state, AccessRequestState::Pending);
+    assert!(svc.store.list_users().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn approve_request_uses_the_trimmed_stored_name() {
+    let svc = service();
+    let request_id = file_request_with_stored_name(&svc, "  requester  ").await;
+
+    let user = svc.approve_request(&request_id).await.unwrap();
+    assert_eq!(user.name, "requester");
 }

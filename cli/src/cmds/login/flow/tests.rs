@@ -197,7 +197,10 @@ async fn a_pasted_bare_code_wins() {
     let (handle, _) = spawn_wait(attempt, Some(rx), Duration::from_secs(30));
     let code = code();
     tx.send(format!("  {code} \n")).unwrap();
-    assert_eq!(finish(handle).await.unwrap(), code);
+    assert!(
+        finish(handle).await.unwrap() == code,
+        "the pasted code is returned trimmed"
+    );
 }
 
 /// The callback completes the wait while the paste source stays open and
@@ -247,17 +250,20 @@ async fn bad_pastes_then_a_good_callback() {
         localdb_core::auth::PasteError::NotACode,
         localdb_core::auth::PasteError::StateMismatch,
     ] {
-        assert!(prompts.contains(&error.to_string()), "{prompts}");
+        assert!(
+            prompts.contains(&error.to_string()),
+            "the prompts must report: {error}"
+        );
     }
     assert_eq!(
         prompts.matches(PASTE_PROMPT).count(),
         1,
-        "the long prompt is shown once: {prompts}"
+        "the long prompt is shown once"
     );
     assert_eq!(
         prompts.matches(REPASTE_PROMPT).count(),
         3,
-        "each rejected paste is followed by the short prompt: {prompts}"
+        "each rejected paste is followed by the short prompt"
     );
 }
 
@@ -283,9 +289,8 @@ async fn a_truncated_paste_then_a_good_callback() {
     send_callback(&addr, &format!("code=good&state={STATE}")).await;
 
     assert_eq!(finish(handle).await.unwrap(), "good");
-    assert_eq!(
-        *redeemed.lock().unwrap(),
-        vec!["good".to_string()],
+    assert!(
+        *redeemed.lock().unwrap() == vec!["good".to_string()],
         "the truncated paste must never reach /token"
     );
 }
@@ -312,10 +317,19 @@ async fn an_invalid_grant_paste_then_a_good_callback() {
     send_callback(&addr, &format!("code=good&state={STATE}")).await;
 
     assert_eq!(finish(handle).await.unwrap(), "good");
-    assert_eq!(*redeemed.lock().unwrap(), vec![wrong, "good".to_string()]);
+    assert!(
+        *redeemed.lock().unwrap() == vec![wrong, "good".to_string()],
+        "the pasted code is redeemed first, then the callback's"
+    );
     let prompts = prompts.joined();
-    assert!(prompts.contains("unknown code"), "{prompts}");
-    assert!(prompts.contains(REPASTE_PROMPT), "{prompts}");
+    assert!(
+        prompts.contains("unknown code"),
+        "the prompts must say the code was unknown"
+    );
+    assert!(
+        prompts.contains(REPASTE_PROMPT),
+        "the prompts must ask for the code again"
+    );
 }
 
 /// A failed exchange that is not an explicit `invalid_grant` (a 5xx, a
@@ -334,7 +348,9 @@ async fn a_server_error_on_a_pasted_code_is_terminal() {
     );
 
     tx.send(format!("{failing}\n")).unwrap();
-    let error = finish(handle).await.expect_err("a 5xx must end the login");
+    let Err(error) = finish(handle).await else {
+        panic!("a 5xx must end the login");
+    };
     assert!(matches!(error, Error::Internal { .. }), "{error:?}");
     assert!(
         listener_closed(&addr).await,
@@ -355,7 +371,9 @@ async fn an_invalid_grant_for_the_callback_code_is_terminal() {
         fake_redeem(vec!["from-browser".to_string()], None, Arc::default()),
     );
     send_callback(&addr, &format!("code=from-browser&state={STATE}")).await;
-    let error = finish(handle).await.expect_err("must fail");
+    let Err(error) = finish(handle).await else {
+        panic!("must fail");
+    };
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
 }
 
@@ -372,7 +390,9 @@ async fn a_pasted_denial_ends_the_wait() {
     let (handle, _) = spawn_wait(attempt, Some(rx), Duration::from_secs(30));
     tx.send(url).unwrap();
 
-    let error = finish(handle).await.expect_err("a denial must fail");
+    let Err(error) = finish(handle).await else {
+        panic!("a denial must fail");
+    };
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
     assert!(
         error.to_string().contains("access_denied: no thanks"),
@@ -412,7 +432,9 @@ async fn the_deadline_bounds_the_wait_even_with_an_idle_paste_source() {
     let attempt = attempt().await;
     let (_tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (handle, _) = spawn_wait(attempt, Some(rx), Duration::from_millis(100));
-    let error = finish(handle).await.expect_err("the deadline must fire");
+    let Err(error) = finish(handle).await else {
+        panic!("the deadline must fire");
+    };
     assert!(matches!(error, Error::Unauthorized { .. }), "{error:?}");
 }
 
@@ -493,9 +515,9 @@ async fn a_callback_during_a_pasted_exchange_is_answered_and_wins() {
         .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
         .unwrap();
     assert_eq!(finish(handle).await.unwrap(), "from-browser");
-    assert_eq!(
-        *redeemed.lock().unwrap(),
-        vec![wrong, "from-browser".to_string()]
+    assert!(
+        *redeemed.lock().unwrap() == vec![wrong, "from-browser".to_string()],
+        "the pasted code is redeemed first, then the callback's"
     );
 }
 
@@ -574,9 +596,9 @@ async fn a_callback_during_a_pasted_exchange_is_kept_past_the_deadline() {
         .unwrap();
 
     assert_eq!(decision.handle.await.unwrap().unwrap(), "from-browser");
-    assert_eq!(
-        *redeemed.lock().unwrap(),
-        vec![wrong, "from-browser".to_string()]
+    assert!(
+        *redeemed.lock().unwrap() == vec![wrong, "from-browser".to_string()],
+        "the pasted code is redeemed first, then the callback's"
     );
 }
 
@@ -597,13 +619,14 @@ async fn no_exchange_starts_after_the_deadline() {
         .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
         .unwrap();
 
-    let error = decision
-        .handle
-        .await
-        .unwrap()
-        .expect_err("the deadline has passed");
+    let Err(error) = decision.handle.await.unwrap() else {
+        panic!("the deadline has passed");
+    };
     assert!(error.to_string().contains("timed out"), "{error}");
-    assert_eq!(*redeemed.lock().unwrap(), vec![first], "no second exchange");
+    assert!(
+        *redeemed.lock().unwrap() == vec![first],
+        "only the first pasted code is redeemed: no second exchange"
+    );
 }
 
 /// A callback the listener received at or after the deadline starts no
@@ -614,11 +637,9 @@ async fn a_callback_received_after_the_deadline_starts_nothing() {
     let decision = spawn_decide(fake_redeem(vec![], None, redeemed.clone()));
 
     publish(&decision.callbacks, decision.deadline_at);
-    let error = decision
-        .handle
-        .await
-        .unwrap()
-        .expect_err("received too late");
+    let Err(error) = decision.handle.await.unwrap() else {
+        panic!("received too late");
+    };
     assert!(error.to_string().contains("timed out"), "{error}");
     assert!(redeemed.lock().unwrap().is_empty(), "no exchange");
 }
@@ -834,12 +855,18 @@ async fn a_browser_opener_that_never_returns_does_not_block_the_login() {
 async fn an_unknown_code_is_an_invalid_grant() {
     let (_dir, _state, base_url) = spawn_test_daemon().await;
     let (verifier, _) = localdb_core::auth::generate_pkce_pair();
-    let result =
-        exchange_code_for_tokens(&base_url, &code(), "http://127.0.0.1:1/callback", &verifier)
-            .await;
+    let deadline_at = tokio::time::Instant::now() + Duration::from_secs(30);
+    let result = exchange_code_for_tokens(
+        &base_url,
+        &code(),
+        "http://127.0.0.1:1/callback",
+        &verifier,
+        deadline_at,
+    )
+    .await;
     assert!(
         matches!(result, Err(ExchangeError::InvalidGrant(_))),
-        "{result:?}"
+        "an unknown code must be rejected as invalid_grant"
     );
 }
 
@@ -874,7 +901,10 @@ async fn perform_login_survives_a_rejected_pasted_code() {
     let credentials_file = crate::credentials::credentials_path(&dir.path().join("config.yaml"));
     let entry = crate::credentials::lookup_entry(&credentials_file, &base_url)
         .expect("credentials.json must have an entry");
-    assert_eq!(entry.access_token.as_deref(), Some(bearer.as_str()));
+    assert!(
+        entry.access_token.as_deref() == Some(bearer.as_str()),
+        "the persisted access token is the login's bearer"
+    );
 }
 
 #[test]

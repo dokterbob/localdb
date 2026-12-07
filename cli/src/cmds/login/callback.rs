@@ -78,6 +78,12 @@ pub(super) struct Received {
     pub(super) answered: tokio::sync::oneshot::Receiver<()>,
 }
 
+/// How long the listener waits after a failed `accept()` before accepting
+/// again. Short enough that a transient failure costs a browser nothing
+/// noticeable; long enough that a persistent one (`EMFILE`) does not spin a
+/// core until the login's deadline.
+const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// Accept connections on `listener` until dropped, handling each
 /// concurrently with a short deadline of its own. Every request that is a
 /// valid authorization response for `redirect_uri`/`expected_state` is
@@ -107,8 +113,13 @@ pub(super) async fn serve_callbacks(
     loop {
         tokio::select! {
             accepted = listener.accept(), if in_flight.len() < MAX_IN_FLIGHT_CONNECTIONS => {
-                // A transient accept error affects only this one attempt.
-                let Ok((mut stream, _)) = accepted else { continue };
+                // An accept error affects only this one attempt, but a
+                // persistent one (out of file descriptors) fails every
+                // attempt at once: pause before the next instead of spinning.
+                let Ok((mut stream, _)) = accepted else {
+                    tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+                    continue;
+                };
                 let redirect_uri = redirect_uri.to_string();
                 let expected_state = expected_state.to_string();
                 let expected_host = expected_host.clone();

@@ -23,12 +23,13 @@ fn cmd() -> Command {
     Command::cargo_bin("localdb").expect("localdb binary must exist")
 }
 
-/// A command confined to `dir`: its own config file, and no daemon URL
-/// inherited from the caller's environment.
+/// A command confined to `dir`: its own config file, and no daemon URL or
+/// API key inherited from the caller's environment.
 fn cmd_with_dir(dir: &TempDir) -> Command {
     let mut c = cmd();
     c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"));
     c.env_remove("LOCALDB_DAEMON_URL");
+    c.env_remove("LOCALDB_API_KEY");
     c
 }
 
@@ -67,6 +68,7 @@ fn login_output_until_url_is_printed(dir: &TempDir) -> (String, String) {
     std_cmd
         .env("LOCALDB_CONFIG", dir.path().join("config.yaml"))
         .env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY")
         .args([
             "login",
             "--url",
@@ -167,6 +169,265 @@ fn login_rejects_a_setup_code_flag_with_a_usage_error() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
 }
 
+/// `--invite -` from a pipe takes the first line as the token, with no
+/// prompt, and redeems exactly that line: a test-owned listener stands in
+/// for the daemon, records the redeem request, and refuses it with
+/// `forbidden`, so the login ends with exit 6.
+#[test]
+fn login_invite_from_a_pipe_reads_the_first_line_without_a_prompt() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept the redeem request");
+        stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut content_length = 0usize;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = header.split_once(':') {
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_length = v.trim().parse().unwrap();
+                }
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        let response_body = r#"{"code":"forbidden","message":"invite refused"}"#;
+        reader
+            .get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let _ = tx.send((request_line, String::from_utf8_lossy(&body).into_owned()));
+    });
+
+    let dir = TempDir::new().unwrap();
+    let output = cmd_with_dir(&dir)
+        .args([
+            "login", "--url", &base_url, "--invite", "-", "--name", "alice",
+        ])
+        .write_stdin("ldb_invite-piped-token\nignored\n")
+        .timeout(Duration::from_secs(10))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(6),
+        "the refused invite must exit 6"
+    );
+    assert!(!stderr.contains("Invite token:"), "a pipe gets no prompt");
+
+    let (request_line, body) = rx
+        .recv_timeout(IO_TIMEOUT)
+        .expect("the login must send a redeem request");
+    assert!(
+        request_line.starts_with("POST /v1/invites/redeem "),
+        "{request_line}"
+    );
+    let body: serde_json::Value = serde_json::from_str(&body).expect("a JSON redeem body");
+    assert_eq!(body["token"], "ldb_invite-piped-token");
+    assert_eq!(body["requested_name"], "alice");
+}
+
+/// An explicit `--name` that is blank is a usage error (exit 2) even with
+/// `$USER`/`%USERNAME%` set: it never falls back to the OS login name, and
+/// it is refused before any daemon is contacted, so no invite is spent. The
+/// test-owned listener at `--url` must never see a connection.
+#[test]
+fn login_invite_with_a_blank_name_exits_2_without_contacting_the_daemon() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let dir = TempDir::new().unwrap();
+    for name in ["", "   "] {
+        let output = cmd_with_dir(&dir)
+            .env("USER", "alice")
+            .env("USERNAME", "alice")
+            .args([
+                "login",
+                "--url",
+                &base_url,
+                "--invite",
+                "ldb_invite-unspent",
+                "--name",
+                name,
+            ])
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{name:?}: a blank explicit --name must be a usage error"
+        );
+    }
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "a refused name must not contact the daemon"
+    );
+}
+
+/// A config in `dir` whose `paths.data` is an empty directory inside the
+/// fixture, so daemon discovery finds nothing, whatever runs on this machine.
+fn write_config_with_empty_data_dir(dir: &TempDir) {
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!(
+            "version: 1\npaths:\n  data: {}\n",
+            // A JSON string is a valid YAML double-quoted scalar, so a temp path
+            // containing `: ` or `#` still parses.
+            serde_json::to_string(&data_dir).unwrap()
+        ),
+    )
+    .unwrap();
+}
+
+/// `--name` only means something to an invite redemption, so clap refuses
+/// it without `--invite`: a usage error (exit 2) naming the missing flag,
+/// rather than a plain login that silently drops the name. With
+/// `--no-browser` too (which `--invite` conflicts with), it is still refused,
+/// as a conflict.
+#[test]
+fn login_name_without_invite_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    for (extra, expected) in [(None, "--invite"), (Some("--no-browser"), "--no-browser")] {
+        let mut args = vec!["login", "--url", "http://127.0.0.1:1", "--name", "alice"];
+        args.extend(extra);
+        let output = cmd_with_dir(&dir)
+            .args(&args)
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains("Usage:") && stderr.contains(expected),
+            "{extra:?}: {stderr}"
+        );
+    }
+}
+
+/// A plain login never consults the OS login name, so one the user-name
+/// rule refuses does not stop it: with no daemon to discover, it gets as far
+/// as discovery and fails there (exit 5), not on the name.
+#[test]
+fn plain_login_ignores_an_unusable_os_login_name() {
+    let dir = TempDir::new().unwrap();
+    write_config_with_empty_data_dir(&dir);
+    for os_name in ["..", "01ARZ3NDEKTSV4RRFFQ69G5FAV"] {
+        let output = cmd_with_dir(&dir)
+            .env("USER", os_name)
+            .env("USERNAME", os_name)
+            .args(["login", "--no-browser"])
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("user name"), "{os_name}: {stderr}");
+        assert_eq!(output.status.code(), Some(5), "{os_name}: {stderr}");
+    }
+}
+
+/// The name is checked before the credentials file: an invalid `--name`
+/// alongside a malformed `credentials.json` reports the name error.
+#[test]
+fn login_invite_name_error_wins_over_a_malformed_credentials_file() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("credentials.json"), "not json at all").unwrap();
+    let output = cmd_with_dir(&dir)
+        .args([
+            "--json",
+            "login",
+            "--url",
+            "http://127.0.0.1:1",
+            "--invite",
+            "-",
+            "--name",
+            "..",
+        ])
+        .write_stdin("ldb_invite-unread\n")
+        .timeout(Duration::from_secs(10))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let result: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("a --json error document");
+    assert_eq!(result["error"], "invalid_request", "{result}");
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("user name") && !m.contains("credentials.json")),
+        "{result}"
+    );
+}
+
+/// The name is checked before discovery and before stdin is read: with
+/// `--invite -`, a blank `--name`, stdin held open with nothing on it, and
+/// no `--url` (discovery pointed at an empty data dir), the login exits 2
+/// on the name promptly — not 5 from discovery, and not blocked on stdin.
+#[test]
+fn login_invite_blank_name_is_refused_before_discovery_and_stdin() {
+    let dir = TempDir::new().unwrap();
+    write_config_with_empty_data_dir(&dir);
+    let mut login = spawn_piped(&dir, &["login", "--invite", "-", "--name", "   "]);
+    // Held open, never written: a login that read stdin first would block.
+    let _stdin = login.stdin.take().unwrap();
+    let stderr = line_feed(login.stderr.take().unwrap());
+
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let exit = loop {
+        if let Some(exit) = login.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "login must refuse the name without waiting on stdin"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut collected = String::new();
+    while let Ok(line) = stderr.recv_timeout(Duration::from_millis(200)) {
+        collected.push_str(&line);
+        collected.push('\n');
+    }
+    assert_eq!(exit.code(), Some(2), "{collected}");
+    assert!(
+        collected.contains("user name must not be empty"),
+        "{collected}"
+    );
+}
+
+/// `--invite -` with nothing on stdin is a usage error (exit 2).
+#[test]
+fn login_invite_from_an_empty_pipe_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    for input in ["", "\n"] {
+        let output = cmd_with_dir(&dir)
+            .args(["login", "--url", "http://127.0.0.1:1", "--invite", "-"])
+            .write_stdin(input)
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{input:?}: {output:?}");
+    }
+}
+
 /// `--url` is omitted here specifically so `resolve_login_base_url` takes
 /// its daemon-probing path: against a fresh, empty data dir with no daemon
 /// running, that path fails with `Error::DaemonUnreachable` (exit 5). A
@@ -175,18 +436,7 @@ fn login_rejects_a_setup_code_flag_with_a_usage_error() {
 #[test]
 fn login_fails_on_malformed_credentials_before_probing_for_a_daemon() {
     let dir = TempDir::new().unwrap();
-    // `paths.data` points daemon discovery at an empty directory inside the
-    // fixture, so no daemon is ever found, whatever runs on this machine.
-    let data_dir = dir.path().join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::write(
-        dir.path().join("config.yaml"),
-        format!(
-            "version: 1\npaths:\n  data: {}\n",
-            data_dir.to_string_lossy()
-        ),
-    )
-    .unwrap();
+    write_config_with_empty_data_dir(&dir);
     std::fs::write(dir.path().join("credentials.json"), "not json at all").unwrap();
 
     let assert = cmd_with_dir(&dir)
@@ -200,11 +450,11 @@ fn login_fails_on_malformed_credentials_before_probing_for_a_daemon() {
         output.status.code(),
         Some(2),
         "a malformed credentials.json must fail preflight (exit 2) before the daemon is \
-         ever probed, not surface as daemon-unreachable (exit 5): {stderr}"
+         ever probed, not surface as daemon-unreachable (exit 5)"
     );
     assert!(
         stderr.contains("credentials.json"),
-        "the error should name the credentials file: {stderr}"
+        "the error should name the credentials file"
     );
 }
 
@@ -284,7 +534,9 @@ fn login_with_piped_stdin_completes_through_the_callback_alone() {
         format!(
             "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      \
              provider: fake\n      model: bge-small-en-v1.5\nserver:\n  auth: required\n  port: 0\n",
-            data_dir.to_string_lossy()
+            // A JSON string is a valid YAML double-quoted scalar, so a temp path
+            // containing `: ` or `#` still parses.
+            serde_json::to_string(&data_dir).unwrap()
         ),
     )
     .unwrap();

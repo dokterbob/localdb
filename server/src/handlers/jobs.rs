@@ -85,23 +85,29 @@ pub async fn create_job(
     // otherwise conflict with the closure's move of `state` in the same
     // statement.
     let queue = state.job_queue().clone();
+    let (store_row_id, store_name) = (store_row.id.clone(), store_row.name.clone());
     let job = queue
-        .submit(&req.store_name, scope, move |progress| async move {
-            // Shared with `UrlRefreshScheduler::tick` via
-            // `AppState::run_scoped_job` (#187 review, DRY finding): resolve
-            // sources, build/reuse the cached embedder only if there's
-            // something to index, and run the job. Only `deletion`/`refetch`
-            // differ between the two callers.
-            state
-                .run_scoped_job(
-                    &store_row,
-                    job_scope_for_closure,
-                    deletion,
-                    refetch,
-                    progress,
-                )
-                .await
-        })
+        .submit_for_store(
+            &store_row_id,
+            &store_name,
+            scope,
+            move |progress| async move {
+                // Shared with `UrlRefreshScheduler::tick` via
+                // `AppState::run_scoped_job` (#187 review, DRY finding): resolve
+                // sources, build/reuse the cached embedder only if there's
+                // something to index, and run the job. Only `deletion`/`refetch`
+                // differ between the two callers.
+                state
+                    .run_scoped_job(
+                        &store_row,
+                        job_scope_for_closure,
+                        deletion,
+                        refetch,
+                        progress,
+                    )
+                    .await
+            },
+        )
         .await?;
 
     Ok((StatusCode::ACCEPTED, Json(job)))

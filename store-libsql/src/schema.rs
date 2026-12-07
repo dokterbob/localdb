@@ -29,7 +29,6 @@ pub async fn create_schema(
     create_sync_state(conn).await?;
     create_credentials(conn).await?;
     create_auth_tables(conn).await?;
-    conn.execute("CREATE TABLE IF NOT EXISTS pending_bootstrap (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE)", ()).await?;
     Ok(())
 }
 
@@ -322,15 +321,16 @@ async fn create_credentials(conn: &Connection) -> Result<(), libsql::Error> {
 }
 
 /// DDL for the auth subsystem: `users`, `auth_tokens`, `oauth_clients`,
-/// `auth_codes`, `store_grants`, `invites`, `access_requests`.
+/// `auth_codes`, `auth_compromised_families`, `store_grants`, `invites`,
+/// `invite_store_grants`, `access_requests` and `pending_bootstrap`, plus
+/// their indexes.
 ///
-/// Shared verbatim between fresh `create_schema` and the chain migration
-/// framework's `v6` entry (`create_auth_tables`,
+/// Every statement is byte-for-byte identical to the chain migration
+/// framework's `v9` entry (`create_auth_tables`,
 /// `store-libsql/src/migrations/chain.rs`) so both paths converge on an
-/// identical schema (the write-twice rule — see `docs/migrations.md`).
-/// All seven tables' DDL ships in this one migration, so the auth feature
-/// needs only one chain entry regardless of how many of its Rust-side
-/// pieces land afterward.
+/// identical schema (the write-twice rule — see `docs/migrations.md`): the
+/// drift guard compares `sqlite_master.sql` as SQLite stored it, which is the
+/// source text, whitespace included.
 async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS users (
@@ -343,28 +343,21 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
-    // The trailing `, minted_by_family TEXT)` (rather than a normally
-    // formatted `minted_by_family TEXT` column on its own indented line) is
-    // deliberate, not a typo: `PRAGMA user_version`-migrated stores get
-    // this column via chain.rs's `ALTER TABLE auth_tokens ADD COLUMN
-    // minted_by_family TEXT`, and SQLite's `ADD COLUMN` splices the new
-    // column definition in verbatim immediately before the original
-    // statement's closing parenthesis rather than reformatting the whole
-    // statement — see the identical convention on `access_requests` below
-    // for the fuller explanation.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS auth_tokens (
-            id            TEXT PRIMARY KEY NOT NULL,
-            user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            kind          TEXT NOT NULL,
-            secret_hash   TEXT NOT NULL UNIQUE,
-            expires_at    TEXT,
-            last_used_at  TEXT,
-            revoked_at    TEXT,
-            created_at    TEXT NOT NULL,
-            family_id     TEXT,
-            rotated_from  TEXT
-        , minted_by_family TEXT)",
+            id               TEXT PRIMARY KEY NOT NULL,
+            user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind             TEXT NOT NULL,
+            secret_hash      TEXT NOT NULL UNIQUE,
+            expires_at       TEXT,
+            last_used_at     TEXT,
+            revoked_at       TEXT,
+            created_at       TEXT NOT NULL,
+            family_id        TEXT,
+            rotated_from     TEXT,
+            minted_by_family TEXT,
+            client_id        TEXT REFERENCES oauth_clients(id) ON DELETE CASCADE
+        )",
         (),
     )
     .await?;
@@ -388,11 +381,18 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
+    // Pruning or evicting a dynamically registered client cascades to the
+    // tokens bound to it; without this index each deleted client's cascade
+    // probe is a full scan of `auth_tokens`.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_client ON auth_tokens(client_id)",
+        (),
+    )
+    .await?;
+
     // OAuth2 dynamic client registration (RFC 7591): `server/src/auth/register.rs`'s
     // `/register` route calls `AuthService::register_client`, which inserts a
-    // row here via `create_oauth_client`. The table ships in this same
-    // migration as the rest of the auth feature so it needs only one chain
-    // entry (D13) regardless of when the write path landed.
+    // row here via `create_oauth_client`.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS oauth_clients (
             id            TEXT PRIMARY KEY NOT NULL,
@@ -412,17 +412,13 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     // `/authorize` issues a code for it; `redirect_uris` is left empty here
     // since the actual policy is enforced in `core`, not read from this row.
     conn.execute(
-        "INSERT OR IGNORE INTO oauth_clients (id, client_name, redirect_uris, created_at)
+        "INSERT OR IGNORE INTO oauth_clients (id, client_name, redirect_uris, created_at) \
          VALUES ('localdb-cli', 'localdb CLI', '[]', '1970-01-01T00:00:00Z')",
         (),
     )
     .await?;
 
     // OAuth2 authorization codes (code+PKCE flow, `server/src/auth/oauth.rs`).
-    // The trailing `, minted_by_family TEXT)` follows the same splice
-    // convention as `auth_tokens.minted_by_family` above: a
-    // `PRAGMA user_version`-migrated store gets this column via chain.rs's
-    // `ALTER TABLE auth_codes ADD COLUMN minted_by_family TEXT`.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS auth_codes (
             id                    TEXT PRIMARY KEY NOT NULL,
@@ -434,17 +430,28 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
             redirect_uri          TEXT NOT NULL,
             expires_at            TEXT NOT NULL,
             consumed_at           TEXT,
-            created_at            TEXT NOT NULL
-        , minted_by_family TEXT)",
+            created_at            TEXT NOT NULL,
+            minted_by_family      TEXT,
+            issued_family_id      TEXT
+        )",
+        (),
+    )
+    .await?;
+
+    // Dynamic client registration's prune/eviction probes `auth_codes` by
+    // `client_id` once per client inside one write transaction, and codes
+    // are never deleted — without this index each probe is a full scan.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)",
         (),
     )
     .await?;
 
     // Durable marker of every family whose compromise closure
     // `revoke_compromised_family` has already swept — `insert_token`
-    // consults it so a token insert naming a compromised ancestor as its
-    // `minted_by_family` is refused even when it races the sweep or arrives
-    // later via an in-flight OAuth exchange.
+    // consults it so a token insert naming a compromised family as its own
+    // `family_id` or its `minted_by_family` is refused even when it races
+    // the sweep or arrives later via an in-flight OAuth exchange.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS auth_compromised_families (
             family_id      TEXT PRIMARY KEY NOT NULL,
@@ -454,17 +461,17 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
-    // Store-name/user-id grants (D7). The composite primary key doubles as
-    // the required UNIQUE (store, user) index. FK to `stores(name)` (which
-    // is UNIQUE — see `create_stores`) cascades grant cleanup on store
-    // deletion.
+    // Store-id/user-id grants (D7). The composite primary key doubles as
+    // the required UNIQUE (store, user) index. Keyed on `stores(id)`, never
+    // the name: deleting a store cascades its grants away, and a store
+    // recreated under the same name gets a new id no old grant names.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS store_grants (
-            store_name TEXT NOT NULL REFERENCES stores(name) ON DELETE CASCADE,
+            store_id   TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
             user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             granted_by TEXT NOT NULL,
             created_at TEXT NOT NULL,
-            PRIMARY KEY (store_name, user_id)
+            PRIMARY KEY (store_id, user_id)
         )",
         (),
     )
@@ -481,7 +488,6 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
             id           TEXT PRIMARY KEY NOT NULL,
             token_hash   TEXT NOT NULL UNIQUE,
             mode         TEXT NOT NULL,
-            store_grants TEXT NOT NULL DEFAULT '[]',
             max_uses     INTEGER NOT NULL DEFAULT 1,
             uses         INTEGER NOT NULL DEFAULT 0,
             expires_at   TEXT,
@@ -493,17 +499,22 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
-    // The trailing `, collected_at TEXT)` (rather than a normally formatted
-    // `collected_at TEXT` column on its own indented line) is deliberate,
-    // not a typo: `PRAGMA user_version`-migrated stores get this column via
-    // chain.rs's `v7` `ALTER TABLE access_requests ADD COLUMN collected_at
-    // TEXT`, and SQLite's `ADD COLUMN` splices the new column definition in
-    // verbatim immediately before the original statement's closing
-    // parenthesis rather than reformatting the whole statement. To satisfy
-    // the write-twice drift guard (`sqlite_master.sql` must be byte-for-byte
-    // identical between a fresh `create_schema` and baseline+chain), this
-    // literal reproduces that exact splice rather than the "natural"
-    // formatting a human would otherwise write.
+    // The stores an invite grants on redemption, one row per store. Both
+    // foreign keys cascade: deleting a store silently drops it from every
+    // pending invite, and a store later recreated under the same name has a
+    // new id that no existing invite names.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS invite_store_grants (
+            invite_id TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            store_id  TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+            PRIMARY KEY (invite_id, store_id)
+        )",
+        (),
+    )
+    .await?;
+
+    // `collected_at` is the closed-mode invite poll's collected-exactly-once
+    // guard, set in the same transaction that mints the credential.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS access_requests (
             id                 TEXT PRIMARY KEY NOT NULL,
@@ -513,14 +524,26 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
             state              TEXT NOT NULL DEFAULT 'pending',
             resulting_user_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
             created_at         TEXT NOT NULL,
-            decided_at         TEXT
-        , collected_at TEXT)",
+            decided_at         TEXT,
+            collected_at       TEXT
+        )",
         (),
     )
     .await?;
 
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_access_requests_invite ON access_requests(invite_id)",
+        (),
+    )
+    .await?;
+
+    // Marker of an interrupted first-admin setup, kept so the setup can be
+    // recovered; the `singleton` check allows at most one row.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pending_bootstrap (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            user_id   TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+        )",
         (),
     )
     .await?;

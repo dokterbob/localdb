@@ -59,8 +59,7 @@ async fn grant_store_rejects_private_visibility() {
     let svc = service();
     let err = svc
         .grant_store(
-            "secret-store",
-            StoreVisibility::Private,
+            &store_row("secret-store", StoreVisibility::Private),
             "user-1",
             "admin-1",
         )
@@ -72,21 +71,29 @@ async fn grant_store_rejects_private_visibility() {
 #[tokio::test]
 async fn grant_store_allows_shared_visibility() {
     let svc = service();
-    svc.grant_store("docs", StoreVisibility::Shared, "user-1", "admin-1")
-        .await
-        .unwrap();
+    svc.grant_store(
+        &store_row("docs", StoreVisibility::Shared),
+        "user-1",
+        "admin-1",
+    )
+    .await
+    .unwrap();
     let grants = svc.store.list_grants_for_user("user-1").await.unwrap();
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].store_name, "docs");
+    assert_eq!(grants[0].store_id, "store-docs");
 }
 
 #[tokio::test]
 async fn revoke_store_removes_grant() {
     let svc = service();
-    svc.grant_store("docs", StoreVisibility::Shared, "user-1", "admin-1")
-        .await
-        .unwrap();
-    let removed = svc.revoke_store("docs", "user-1").await.unwrap();
+    svc.grant_store(
+        &store_row("docs", StoreVisibility::Shared),
+        "user-1",
+        "admin-1",
+    )
+    .await
+    .unwrap();
+    let removed = svc.revoke_store("store-docs", "user-1").await.unwrap();
     assert!(removed);
     let grants = svc.store.list_grants_for_user("user-1").await.unwrap();
     assert!(grants.is_empty());
@@ -96,12 +103,16 @@ async fn revoke_store_removes_grant() {
 async fn member_principal_reflects_grants_after_authenticate() {
     let svc = service();
     let user = svc.create_user("hank", Role::Member).await.unwrap();
-    svc.grant_store("docs", StoreVisibility::Shared, &user.id, "admin-1")
-        .await
-        .unwrap();
+    svc.grant_store(
+        &store_row("docs", StoreVisibility::Shared),
+        &user.id,
+        "admin-1",
+    )
+    .await
+    .unwrap();
     let issued = svc.issue_api_key(&user.id).await.unwrap();
     let principal = svc.authenticate(&issued.secret).await.unwrap();
-    assert!(principal.can_read_store("docs", StoreVisibility::Shared));
+    assert!(principal.can_read_store("store-docs", StoreVisibility::Shared));
     assert!(!principal.can_read_store("other", StoreVisibility::Shared));
 }
 

@@ -406,16 +406,12 @@ async fn get_status_scoped_by_healthy_ignores_malformed_policy_on_other_store() 
 }
 
 // ---------------------------------------------------------------------------
-// `IndexJob.store_id` actually holds the store *name* (`JobQueue::submit` is
-// always called with `&store_row.name`), so a member's job count must
-// compare against the scoped store's `name`, not its `id`, or it is always
-// zero regardless of how many jobs are running on a store the member can
-// read.
+// A member's job count covers exactly the jobs submitted for the store rows
+// the member can read.
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn get_status_member_job_count_counts_jobs_on_granted_stores() {
     use localdb_core::auth::Role;
-    use localdb_core::types::StoreVisibility;
 
     let (_dir, state) = make_state_with_auth_mode(crate::auth::AuthMode::Enforced).await;
     state.add_store("granted", "shared").await.unwrap();
@@ -434,7 +430,11 @@ async fn get_status_member_job_count_counts_jobs_on_granted_stores() {
     let member_key = state.auth().issue_api_key(&member.id).await.unwrap().secret;
     state
         .auth()
-        .grant_store("granted", StoreVisibility::Shared, &member.id, &admin.id)
+        .grant_store(
+            &state.store_row("granted").await.unwrap(),
+            &member.id,
+            &admin.id,
+        )
         .await
         .unwrap();
 
@@ -470,6 +470,91 @@ async fn get_status_member_job_count_counts_jobs_on_granted_stores() {
     assert_eq!(
         body["job_count"], 1,
         "member must see the job submitted on their granted store: {body}"
+    );
+}
+
+/// A job is counted toward the store row it ran on, not toward its name:
+/// once a store is deleted and a different store takes its name, the old
+/// store's job, still in queue history, is not a job on the new one.
+#[tokio::test]
+async fn get_status_member_job_count_ignores_a_deleted_namesakes_jobs() {
+    use localdb_core::auth::Role;
+
+    let (_dir, state) = make_state_with_auth_mode(crate::auth::AuthMode::Enforced).await;
+    let admin = state
+        .auth()
+        .create_user("admin1", Role::Admin)
+        .await
+        .unwrap();
+    let admin_key = state.auth().issue_api_key(&admin.id).await.unwrap().secret;
+    let member = state
+        .auth()
+        .create_user("member1", Role::Member)
+        .await
+        .unwrap();
+    let member_key = state.auth().issue_api_key(&member.id).await.unwrap().secret;
+    state.add_store("docs", "private").await.unwrap();
+    let app = build_router(state.clone());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/jobs")
+                .header("authorization", format!("Bearer {admin_key}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"store_name": "docs"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let job_id = json_body(resp.into_body()).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state
+        .job_queue()
+        .get_job(&job_id)
+        .await
+        .is_some_and(|job| job.completed_at.is_none())
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the job must finish before its store is deleted"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    state.remove_store("docs").await.unwrap();
+    state.add_store("docs", "shared").await.unwrap();
+    state
+        .auth()
+        .grant_store(
+            &state.store_row("docs").await.unwrap(),
+            &member.id,
+            &admin.id,
+        )
+        .await
+        .unwrap();
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/status?store=docs")
+                .header("authorization", format!("Bearer {member_key}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp.into_body()).await;
+    assert_eq!(
+        body["job_count"], 0,
+        "a job on the deleted store must not count toward its namesake"
     );
 }
 

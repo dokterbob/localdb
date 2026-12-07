@@ -19,11 +19,13 @@ use std::future::Future;
 use std::time::Duration;
 
 use localdb_core::{
-    auth::{escape_control_chars, parse_pasted_authorization, PasteError, PastedAuth},
+    auth::{parse_pasted_authorization, PasteError, PastedAuth},
     Error,
 };
 
-use super::{callback, credentials_file_ready, write_credential, CLIENT_ID};
+use super::{
+    callback, credentials_file_ready, send_until_not_rate_limited, write_credential, CLIENT_ID,
+};
 use crate::{credentials::CredentialEntry, daemon_client::build_http_client};
 
 /// Lines a user pastes into the login prompt. `None` from `recv` means the
@@ -260,7 +262,7 @@ pub(super) async fn perform_login(
     // flow consumes a single-use authorization code (and, for the first
     // admin, the setup code). This does not check that the final write
     // will succeed.
-    let credentials_file = credentials_file_ready(ctx)?;
+    let credentials_file = credentials_file_ready(ctx, "logging in")?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -298,7 +300,10 @@ pub(super) async fn perform_login(
         |code| {
             let redirect_uri = redirect_uri.clone();
             let verifier = verifier.clone();
-            async move { exchange_code_for_tokens(base_url, &code, &redirect_uri, &verifier).await }
+            async move {
+                exchange_code_for_tokens(base_url, &code, &redirect_uri, &verifier, deadline_at)
+                    .await
+            }
         },
     )
     .await?;
@@ -623,38 +628,48 @@ pub(super) fn build_authorize_url(
 /// Redeem `code` at `/token`. A `400` whose `error` is `invalid_grant` is
 /// [`ExchangeError::InvalidGrant`]; every other failure is
 /// [`ExchangeError::Failed`], classified by [`classify_token_error`]. The
-/// daemon's `error_description` is rendered through
-/// [`escape_control_chars`] before it reaches the terminal.
+/// message is chosen locally from the OAuth `error` code
+/// ([`token_error_message`]); the response's `error_description` is never
+/// printed, since whatever answers `/token` — a gateway in front of the
+/// daemon included — controls its text.
+///
+/// A `429` comes from the daemon's per-address rate limiter, which answers
+/// before the `/token` handler runs, so the code is still unredeemed: the
+/// same exchange is sent again by [`send_until_not_rate_limited`] for as
+/// long as `deadline_at` allows. Once it gives up, so does the exchange,
+/// with `Error::RateLimited` and without resending.
 pub(super) async fn exchange_code_for_tokens(
     base_url: &str,
     code: &str,
     redirect_uri: &str,
     verifier: &str,
+    deadline_at: tokio::time::Instant,
 ) -> Result<(String, Option<String>, i64), ExchangeError> {
     let client = build_http_client(Duration::from_secs(30)).map_err(ExchangeError::Failed)?;
-    let resp = client
-        .post(format!("{base_url}/token"))
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("client_id", CLIENT_ID),
-            ("code_verifier", verifier),
-        ])
-        .send()
-        .await
-        .map_err(|_| ExchangeError::Failed(Error::DaemonUnreachable))?;
+    let resp = send_until_not_rate_limited(
+        || {
+            client
+                .post(format!("{base_url}/token"))
+                .form(&[
+                    ("grant_type", "authorization_code"),
+                    ("code", code),
+                    ("redirect_uri", redirect_uri),
+                    ("client_id", CLIENT_ID),
+                    ("code_verifier", verifier),
+                ])
+                .send()
+        },
+        deadline_at,
+    )
+    .await
+    .map_err(|_| ExchangeError::Failed(Error::DaemonUnreachable))?
+    .ok_or_else(token_rate_limited)?;
 
     let status = resp.status();
     let json: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
         let error_code = json.get("error").and_then(|v| v.as_str());
-        let msg = escape_control_chars(
-            json.get("error_description")
-                .and_then(|v| v.as_str())
-                .or(error_code)
-                .unwrap_or("token exchange failed"),
-        );
+        let msg = token_error_message(error_code);
         if status == reqwest::StatusCode::BAD_REQUEST && error_code == Some("invalid_grant") {
             return Err(ExchangeError::InvalidGrant(msg));
         }
@@ -683,6 +698,44 @@ pub(super) async fn exchange_code_for_tokens(
     Ok((access_token, refresh_token, expires_in))
 }
 
+/// The message for a failed `/token` exchange, chosen from its OAuth
+/// `error` code (RFC 6749 §5.2). An unrecognised code is named only when
+/// it has the shape of one — at most 40 lowercase letters, digits or `_` —
+/// so a server-chosen string cannot put arbitrary text on the terminal.
+pub(super) fn token_error_message(error_code: Option<&str>) -> String {
+    let known = match error_code {
+        Some("invalid_grant") => {
+            "the code is wrong, expired, already used, or from another login attempt"
+        }
+        Some("invalid_client") => "the daemon does not recognise this client",
+        Some("invalid_request") => "the daemon rejected the token request as malformed",
+        Some("unauthorized_client" | "unsupported_grant_type") => {
+            "the daemon does not allow this client to sign in this way"
+        }
+        Some(code)
+            if !code.is_empty()
+                && code.len() <= 40
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            return format!("token exchange failed ({code})");
+        }
+        _ => "token exchange failed",
+    };
+    known.to_string()
+}
+
+/// The `/token` exchange gave up on the daemon's rate limiter within the
+/// login deadline.
+fn token_rate_limited() -> ExchangeError {
+    ExchangeError::Failed(Error::RateLimited {
+        message: "the daemon is rate-limiting sign-in requests from this address; \
+                  retry login later"
+            .to_string(),
+    })
+}
+
 /// Classify an unsuccessful `/token` response by HTTP status, rather than
 /// collapsing every failure into `Unauthorized`: a `5xx` means the daemon
 /// itself broke while handling the exchange — the caller's credentials were
@@ -691,7 +744,18 @@ pub(super) async fn exchange_code_for_tokens(
 /// `invalid_grant`, `invalid_client`, etc. — are all `4xx`) is a genuine
 /// authentication failure.
 fn classify_token_error(status: reqwest::StatusCode, message: String) -> Error {
-    if status.is_server_error() {
+    if status.is_redirection() {
+        // Redirects are never followed (`build_http_client`): the daemon
+        // never sends one, so this is a proxy or gateway in front of it.
+        Error::Internal {
+            message: format!(
+                "the /token request was redirected (HTTP {}); something in front of the daemon \
+                 may require its own sign-in",
+                status.as_u16()
+            ),
+            correlation_id: "login_token_redirect".to_string(),
+        }
+    } else if status.is_server_error() {
         Error::Internal {
             message: format!(
                 "daemon's /token endpoint returned {}: {message}",

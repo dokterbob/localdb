@@ -1,4 +1,4 @@
-use super::{readable_store_names, require_principal};
+use super::{readable_stores, require_principal};
 use axum::{
     extract::{Path, State},
     Extension, Json,
@@ -49,12 +49,12 @@ pub async fn get_document(
     Query(query): Query<GetDocumentQuery>,
 ) -> Result<Json<DocumentRecord>, ApiError> {
     let principal = require_principal(principal)?;
-    let names = readable_store_names(&state, &principal, &query.store).await?;
-    let detail = if names.is_empty() {
+    let stores = readable_stores(&state, &principal, &query.store).await?;
+    if stores.is_empty() {
         return Err(localdb_core::Error::ResourceNotFound { id: doc_id }.into());
-    } else {
-        state.get_document(&doc_id, &names).await?
-    };
+    }
+    let store_ids: Vec<String> = stores.into_iter().map(|s| s.id).collect();
+    let detail = state.get_document(&doc_id, &store_ids).await?;
     let info = detail.info;
     Ok(Json(DocumentRecord {
         id: info.id,
@@ -95,12 +95,18 @@ pub async fn list_documents(
     axum::extract::Query(query): axum::extract::Query<ListDocumentsQuery>,
 ) -> Result<Json<PaginatedList<DocumentInfo>>, ApiError> {
     let principal = require_principal(principal)?;
-    readable_store_names(&state, &principal, std::slice::from_ref(&store_name)).await?;
+    let store = readable_stores(&state, &principal, std::slice::from_ref(&store_name))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| localdb_core::Error::StoreNotFound {
+            id: store_name.clone(),
+        })?;
     let offset = parse_cursor(query.cursor.as_deref())?;
     let limit = parse_limit(query.limit)?;
 
     let (page, total) = state
-        .list_documents(&store_name, query.source.as_deref(), Some(limit), offset)
+        .list_documents(&store, query.source.as_deref(), Some(limit), offset)
         .await?;
     Ok(Json(PaginatedList::new(
         page,

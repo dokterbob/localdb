@@ -26,16 +26,20 @@ fn missing_invite_error_is_a_400_html_page() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+fn store_ref(name: &str) -> StoreRef {
+    StoreRef {
+        id: format!("id-{name}"),
+        name: name.to_string(),
+    }
+}
+
 #[test]
 fn joined_page_escapes_hostile_name_and_shows_the_key_once() {
-    let html = render_joined_page("<b>evil</b>", "ldb_secret123", &["docs".to_string()]).0;
+    let html = render_joined_page("<b>evil</b>", "ldb_secret123", &[store_ref("docs")]).0;
     assert!(!html.contains("<b>evil</b>"));
     assert!(html.contains("&lt;b&gt;evil&lt;/b&gt;"));
     let occurrences = html.matches("ldb_secret123").count();
-    assert_eq!(
-        occurrences, 1,
-        "the API key must appear exactly once: {html}"
-    );
+    assert_eq!(occurrences, 1, "the API key must appear exactly once");
     assert!(html.contains("docs"));
 }
 
@@ -50,7 +54,7 @@ fn joined_page_escapes_a_hostile_store_name() {
     let html = render_joined_page(
         "newbie",
         "ldb_key",
-        &["<script>alert(1)</script>".to_string()],
+        &[store_ref("<script>alert(1)</script>")],
     )
     .0;
     assert!(!html.contains("<script>alert(1)</script>"));

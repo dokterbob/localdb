@@ -1,10 +1,11 @@
 use super::*;
 
 impl<S: AuthStore> AuthService<S> {
-    /// Create an invite: `mode` (open/closed), `store_grants` (name +
-    /// visibility pairs — the caller resolves visibility via `StoreBackend`,
-    /// the same seam `grant_store` uses), `max_uses` (>= 1), and an optional
-    /// absolute RFC 3339 `expires_at`.
+    /// Create an invite: `mode` (open/closed), the `stores` it grants (rows
+    /// the caller resolved through `StoreBackend`, the same seam
+    /// `grant_store` uses), `max_uses` (>= 1), and an optional absolute
+    /// RFC 3339 `expires_at`. The invite records the stores' ids,
+    /// deduplicated.
     ///
     /// Grants against a `private` store are rejected here at CREATE time
     /// (`Forbidden`, reusing `grant_store`'s rule that private stores are
@@ -14,7 +15,7 @@ impl<S: AuthStore> AuthService<S> {
     pub async fn create_invite(
         &self,
         mode: InviteMode,
-        store_grants: &[(String, StoreVisibility)],
+        stores: &[StoreRow],
         max_uses: u32,
         expires_at: Option<String>,
         created_by: &str,
@@ -24,12 +25,13 @@ impl<S: AuthStore> AuthService<S> {
                 message: "max_uses must be at least 1".to_string(),
             });
         }
-        for (store_name, visibility) in store_grants {
-            if *visibility == StoreVisibility::Private {
+        for store in stores {
+            if store.visibility == StoreVisibility::Private {
                 return Err(Error::Forbidden {
                     message: format!(
-                        "store '{store_name}' is private; only shared stores can be granted \
-                         via invite"
+                        "store '{}' is private; only shared stores can be granted \
+                         via invite",
+                        store.name
                     ),
                 });
             }
@@ -46,12 +48,15 @@ impl<S: AuthStore> AuthService<S> {
                     })
             })
             .transpose()?;
+        let mut store_ids: Vec<String> = stores.iter().map(|s| s.id.clone()).collect();
+        store_ids.sort();
+        store_ids.dedup();
         let minted = mint_secret();
         let row = InviteRow {
             id: new_ulid(),
             token_hash: minted.hash,
             mode,
-            store_grants: store_grants.iter().map(|(name, _)| name.clone()).collect(),
+            store_ids,
             max_uses,
             uses: 0,
             expires_at,
@@ -64,23 +69,6 @@ impl<S: AuthStore> AuthService<S> {
             row,
             secret: minted.secret,
         })
-    }
-
-    /// Apply an invite's `store_grants` to a freshly created user, on behalf
-    /// of the invite's own creator (`invite.created_by`) — shared by the
-    /// `open`-mode immediate path (`redeem_invite`) and the `closed`-mode
-    /// approval path (`approve_request`).
-    fn invite_grants(invite: &InviteRow, user_id: &str) -> Vec<StoreGrantRow> {
-        invite
-            .store_grants
-            .iter()
-            .map(|name| StoreGrantRow {
-                store_name: name.clone(),
-                user_id: user_id.to_string(),
-                granted_by: invite.created_by.clone(),
-                created_at: now_rfc3339(),
-            })
-            .collect()
     }
 
     /// Redeem an invite token (D9): resolves the presented secret to an
@@ -118,11 +106,123 @@ impl<S: AuthStore> AuthService<S> {
         token_secret: &str,
         requested_name: &str,
     ) -> Result<RedeemOutcome, Error> {
-        if requested_name.trim().is_empty() {
-            return Err(Error::InvalidRequest {
-                message: "requested name must not be empty".to_string(),
-            });
+        let requested_name = validate_user_name(requested_name)?;
+        let invite = self.resolve_live_invite(token_secret).await?;
+        match invite.mode {
+            InviteMode::Open => {
+                self.mint_open_invite_redemption(&invite, requested_name)
+                    .await
+            }
+            InviteMode::Closed => {
+                self.mint_closed_invite_redemption(&invite, requested_name)
+                    .await
+            }
         }
+    }
+
+    /// Like `redeem_invite`, but for the OAuth consent page's invite branch
+    /// (`server::auth::oauth::handle_invite_authorize`) only: an
+    /// `open`-mode redemption's mint and its first authorization code
+    /// commit as one transaction (`AuthStore::
+    /// redeem_open_invite_and_issue_code`), closing the race a separate
+    /// `redeem_invite` call followed by a separate `issue_auth_code` call
+    /// leaves open — see that store method's doc comment. A `closed`-mode
+    /// redemption behaves exactly like `redeem_invite`: no code is issued
+    /// until an admin later approves the request, so the client can be
+    /// evicted or pruned while the request waits. The consent page's waiting
+    /// page therefore shows the approved key before the user continues the
+    /// authorization (`server::auth::oauth::render_request_submitted_page`).
+    ///
+    /// `client_id`/`redirect_uri`/`code_challenge` are the same
+    /// `/authorize` parameters `AuthService::issue_auth_code` would
+    /// otherwise be called with for this user — the caller has already
+    /// validated them (`server::auth::oauth::validate_authorize_params`)
+    /// before reaching this invite branch at all.
+    pub async fn redeem_invite_for_authorize(
+        &self,
+        token_secret: &str,
+        requested_name: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        code_challenge: &str,
+    ) -> Result<AuthorizeInviteOutcome, Error> {
+        let requested_name = validate_user_name(requested_name)?;
+        let invite = self.resolve_live_invite(token_secret).await?;
+        match invite.mode {
+            InviteMode::Closed => match self
+                .mint_closed_invite_redemption(&invite, requested_name)
+                .await?
+            {
+                RedeemOutcome::Closed {
+                    request_id,
+                    request_secret,
+                } => Ok(AuthorizeInviteOutcome::Closed {
+                    request_id,
+                    request_secret,
+                }),
+                RedeemOutcome::Open { .. } => unreachable!(
+                    "mint_closed_invite_redemption on a Closed-mode invite never returns Open"
+                ),
+            },
+            InviteMode::Open => {
+                let user = UserRow {
+                    id: new_ulid(),
+                    name: requested_name.to_string(),
+                    role: Role::Member,
+                    created_at: now_rfc3339(),
+                };
+                let credential =
+                    Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None, None);
+                let minted = mint_secret();
+                let auth_code = AuthCodeRow {
+                    id: new_ulid(),
+                    client_id: client_id.to_string(),
+                    user_id: user.id.clone(),
+                    code_hash: minted.hash,
+                    code_challenge: code_challenge.to_string(),
+                    code_challenge_method: "S256".to_string(),
+                    redirect_uri: redirect_uri.to_string(),
+                    expires_at: rfc3339_from_now(AUTH_CODE_TTL_SECS),
+                    consumed_at: None,
+                    created_at: now_rfc3339(),
+                    minted_by_family: None,
+                    issued_family_id: None,
+                };
+                match self
+                    .store
+                    .redeem_open_invite_and_issue_code(
+                        &invite.id,
+                        &user,
+                        &credential.row,
+                        client::LOCALDB_CLI_CLIENT_ID,
+                        &auth_code,
+                    )
+                    .await?
+                {
+                    RedeemAndIssueCodeOutcome::Issued => Ok(AuthorizeInviteOutcome::Issued {
+                        user,
+                        issued: Box::new(IssuedAuthCode {
+                            row: auth_code,
+                            secret: minted.secret,
+                        }),
+                    }),
+                    RedeemAndIssueCodeOutcome::NotEligible => Err(Error::Unauthorized {
+                        message: "invite has no remaining uses".to_string(),
+                    }),
+                    RedeemAndIssueCodeOutcome::UnknownClient => {
+                        Ok(AuthorizeInviteOutcome::UnknownClient)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shared preamble of `redeem_invite`/`redeem_invite_for_authorize`:
+    /// resolve the presented secret to a still-live `InviteRow` (known,
+    /// not revoked, not expired). `uses < max_uses` is not checked here —
+    /// it is part of the same atomic reservation each caller's own mint
+    /// performs.
+    async fn resolve_live_invite(&self, token_secret: &str) -> Result<InviteRow, Error> {
         let hash = hash_secret(token_secret);
         let invite = self
             .store
@@ -144,17 +244,7 @@ impl<S: AuthStore> AuthService<S> {
                 });
             }
         }
-
-        match invite.mode {
-            InviteMode::Open => {
-                self.mint_open_invite_redemption(&invite, requested_name)
-                    .await
-            }
-            InviteMode::Closed => {
-                self.mint_closed_invite_redemption(&invite, requested_name)
-                    .await
-            }
-        }
+        Ok(invite)
     }
 
     /// `open`-mode mint half of `redeem_invite`: reserve a use, create the
@@ -162,7 +252,10 @@ impl<S: AuthStore> AuthService<S> {
     /// API-key credential, all as one transaction
     /// (`AuthStore::redeem_open_invite`) — a failure anywhere in that mint
     /// (most commonly a duplicate `requested_name`) rolls everything back,
-    /// so no partial user or burned use is ever left behind.
+    /// so no partial user or burned use is ever left behind. The granted
+    /// store ids come back from that same transaction: nothing fallible
+    /// runs between its commit and handing back the show-once credential,
+    /// so a committed redemption always reaches the caller.
     async fn mint_open_invite_redemption(
         &self,
         invite: &InviteRow,
@@ -174,22 +267,22 @@ impl<S: AuthStore> AuthService<S> {
             role: Role::Member,
             created_at: now_rfc3339(),
         };
-        let grants = Self::invite_grants(invite, &user.id);
-        let credential = Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None);
+        let credential =
+            Self::prepare_token(&user.id, TokenKind::ApiKey, None, None, None, None, None);
 
-        if !self
+        let Some(grants) = self
             .store
-            .redeem_open_invite(&invite.id, &user, &grants, &credential.row)
+            .redeem_open_invite(&invite.id, &user, &credential.row)
             .await?
-        {
+        else {
             return Err(Error::Unauthorized {
                 message: "invite has no remaining uses".to_string(),
             });
-        }
+        };
 
         Ok(RedeemOutcome::Open {
+            grants,
             user,
-            grants: invite.store_grants.clone(),
             credential: Box::new(credential),
         })
     }
@@ -264,31 +357,18 @@ impl<S: AuthStore> AuthService<S> {
     /// A failed grant or a concurrent decision leaves no partial user behind.
     pub async fn approve_request(&self, request_id: &str) -> Result<UserRow, Error> {
         let request = self.find_pending_request(request_id).await?;
-        let invite = self
-            .store
-            .find_invite(&request.invite_id)
-            .await?
-            .ok_or(Error::Internal {
-                message: format!(
-                    "access request '{request_id}' references missing invite \
-                     '{}'",
-                    request.invite_id
-                ),
-                correlation_id: "approve_request_missing_invite".to_string(),
-            })?;
 
+        // The stored name is re-validated, not trusted: a row written by an
+        // older build, or by hand, must not become a user name the create
+        // paths would refuse. An invalid one leaves the request pending.
+        let name = crate::auth::validate_user_name(&request.requested_name)?.to_string();
         let user = UserRow {
             id: new_ulid(),
-            name: request.requested_name.clone(),
+            name,
             role: Role::Member,
             created_at: now_rfc3339(),
         };
-        let grants = Self::invite_grants(&invite, &user.id);
-        if !self
-            .store
-            .approve_access_request(request_id, &user, &grants)
-            .await?
-        {
+        if !self.store.approve_access_request(request_id, &user).await? {
             return Err(Error::InvalidRequest {
                 message: format!("access request '{request_id}' is no longer pending"),
             });
@@ -367,30 +447,28 @@ impl<S: AuthStore> AuthService<S> {
                 if request.collected_at.is_some() {
                     return Ok(PollOutcome::AlreadyCollected);
                 }
-                let user_id =
-                    request
-                        .resulting_user_id
-                        .as_deref()
-                        .ok_or_else(|| Error::Internal {
-                            message: format!(
-                                "access request '{request_id}' is approved but has no \
-                                 resulting_user_id"
-                            ),
-                            correlation_id: "poll_request_missing_resulting_user".to_string(),
-                        })?;
+                // Approval creates the user, so an approved request without
+                // one means an admin deleted that user before the requester
+                // collected (`resulting_user_id` is `ON DELETE SET NULL`):
+                // access was withdrawn, which the requester sees as denied.
+                let Some(user_id) = request.resulting_user_id.as_deref() else {
+                    return Ok(PollOutcome::Denied);
+                };
 
                 let credential =
-                    Self::prepare_token(user_id, TokenKind::ApiKey, None, None, None, None);
-                let collected = self
+                    Self::prepare_token(user_id, TokenKind::ApiKey, None, None, None, None, None);
+                match self
                     .store
                     .collect_access_request(request_id, &now_rfc3339(), &credential.row)
-                    .await?;
-                if collected {
-                    Ok(PollOutcome::Approved {
+                    .await?
+                {
+                    CollectOutcome::Collected => Ok(PollOutcome::Approved {
                         credential: credential.secret,
-                    })
-                } else {
-                    Ok(PollOutcome::AlreadyCollected)
+                    }),
+                    CollectOutcome::NotCollectable => Ok(PollOutcome::AlreadyCollected),
+                    // Deleted between the read above and the collect: the
+                    // same withdrawn access as a null `resulting_user_id`.
+                    CollectOutcome::UserDeleted => Ok(PollOutcome::Denied),
                 }
             }
         }

@@ -26,7 +26,10 @@ async fn add_source_invalid_refresh_is_rejected() {
         result
     );
     // Nothing should have been persisted.
-    let sources = state.list_sources("notes").await.unwrap();
+    let sources = state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap();
     assert!(
         sources.is_empty(),
         "no source should be stored after invalid refresh"
@@ -53,7 +56,10 @@ async fn add_source_zero_refresh_is_rejected() {
             result
         );
     }
-    let sources = state.list_sources("notes").await.unwrap();
+    let sources = state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap();
     assert!(
         sources.is_empty(),
         "no source should be stored after zero refresh"
@@ -78,7 +84,10 @@ async fn add_source_refresh_on_path_source_is_rejected() {
         "expected InvalidRequest for refresh on path source, got: {:?}",
         result
     );
-    let sources = state.list_sources("notes").await.unwrap();
+    let sources = state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap();
     assert!(
         sources.is_empty(),
         "no source should be stored when refresh on path source is rejected"
@@ -99,7 +108,10 @@ async fn add_source_valid_refresh_is_accepted() {
         )
         .await
         .unwrap();
-    let sources = state.list_sources("notes").await.unwrap();
+    let sources = state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap();
     assert_eq!(sources.len(), 1);
 }
 

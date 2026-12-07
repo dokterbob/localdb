@@ -365,7 +365,7 @@ impl DaemonAwareCommand for DocumentGetCmd<'_> {
             url.push('?');
             url.push_str(&query.join("&"));
         }
-        let v = daemon_request_async(ctx, reqwest::Method::GET, &url, None).await?;
+        let v = daemon_request_async(ctx, base_url, reqwest::Method::GET, &url, None).await?;
         document_get_result_from_daemon_json(&v)
     }
 

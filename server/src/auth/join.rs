@@ -15,7 +15,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use localdb_core::auth::RedeemOutcome;
+use localdb_core::auth::{resolve_store_refs, RedeemOutcome, StoreRef};
 
 use super::oauth::escape_html;
 use super::page_shell;
@@ -69,7 +69,7 @@ fn render_join_form(invite_token: &str, error: Option<&str>) -> Html<String> {
 
 /// The show-once success page for an `open`-mode invite: the new API key,
 /// shown exactly once, plus the stores it grants and how to use it.
-fn render_joined_page(name: &str, api_key: &str, grants: &[String]) -> Html<String> {
+fn render_joined_page(name: &str, api_key: &str, grants: &[StoreRef]) -> Html<String> {
     let name_escaped = escape_html(name);
     let key_escaped = escape_html(api_key);
     let stores_html = if grants.is_empty() {
@@ -77,7 +77,7 @@ fn render_joined_page(name: &str, api_key: &str, grants: &[String]) -> Html<Stri
     } else {
         let items: String = grants
             .iter()
-            .map(|g| format!("<li>{}</li>", escape_html(g)))
+            .map(|g| format!("<li>{}</li>", escape_html(&g.name)))
             .collect();
         format!("<p>Granted stores:</p><ul>{items}</ul>")
     };
@@ -96,9 +96,9 @@ fn render_joined_page(name: &str, api_key: &str, grants: &[String]) -> Html<Stri
 /// The waiting page for a `closed`-mode invite: the same polling mechanics as
 /// the OAuth consent page's own waiting page
 /// (`oauth::render_request_submitted_page`), but `data-on-approve="show"`
-/// tells the shared script in `invite_wait.html` to display the collected
-/// API key here instead of submitting a hidden OAuth form — there is no
-/// OAuth flow to resume. `data-poll-url` is a relative path, so it keeps
+/// tells the shared script in `invite_wait.html` only to display the
+/// collected API key here, without offering to continue an OAuth sign-in —
+/// there is no OAuth flow to resume. `data-poll-url` is a relative path, so it keeps
 /// working behind any path prefix the daemon is mounted under.
 fn render_join_wait_page(request_id: &str, request_secret: &str) -> Html<String> {
     let page = page_shell("Join localdb", "<h1>Join localdb</h1>").0;
@@ -139,6 +139,12 @@ pub async fn post_join(State(state): State<AppState>, Form(form): Form<JoinForm>
     if requested_name.is_empty() {
         return render_join_form(invite_token, Some("Enter your name.")).into_response();
     }
+    // Read before redeeming, so nothing after the redemption commits can
+    // fail and lose the show-once key (see `handlers::invites::redeem_invite`).
+    let stores = match state.backend().list_stores().await {
+        Ok(stores) => stores,
+        Err(e) => return super::internal_error_page("Join localdb", &e),
+    };
     match state
         .auth()
         .redeem_invite(invite_token, requested_name)
@@ -146,11 +152,17 @@ pub async fn post_join(State(state): State<AppState>, Form(form): Form<JoinForm>
     {
         Ok(RedeemOutcome::Open {
             grants, credential, ..
-        }) => render_joined_page(requested_name, &credential.secret, &grants).into_response(),
+        }) => {
+            let granted = resolve_store_refs(&grants, &stores);
+            render_joined_page(requested_name, &credential.secret, &granted).into_response()
+        }
         Ok(RedeemOutcome::Closed {
             request_id,
             request_secret,
         }) => render_join_wait_page(&request_id, &request_secret).into_response(),
+        Err(e) if super::is_internal_class_error(&e) => {
+            super::internal_error_page("Join localdb", &e)
+        }
         Err(e) => render_join_form(invite_token, Some(&e.to_string())).into_response(),
     }
 }

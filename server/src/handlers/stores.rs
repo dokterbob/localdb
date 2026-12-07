@@ -16,9 +16,9 @@ use crate::state::{AppState, StoreRecord};
 /// Parse an `EffectiveStore`/`StoreRecord`'s string `visibility` for a D7
 /// read-access check, treating an unrecognized value as `private` (deny by
 /// default) — see `StoreVisibility::parse`'s doc comment.
-fn readable(principal: &Principal, name: &str, visibility: &str) -> bool {
+fn readable(principal: &Principal, store_id: &str, visibility: &str) -> bool {
     let visibility = StoreVisibility::parse(visibility).unwrap_or(StoreVisibility::Private);
-    principal.can_read_store(name, visibility)
+    principal.can_read_store(store_id, visibility)
 }
 
 /// `GET /v1/stores`: admins see every store; members see only the `shared`
@@ -37,7 +37,7 @@ pub async fn list_stores(
     let all: Vec<StoreRecord> = effective
         .stores
         .iter()
-        .filter(|s| readable(&principal, &s.name, &s.visibility))
+        .filter(|s| readable(&principal, &s.id, &s.visibility))
         .map(|s| StoreRecord {
             name: s.name.clone(),
             id: s.id.clone(),
@@ -105,7 +105,7 @@ pub async fn get_store(
 ) -> Result<Json<StoreRecord>, ApiError> {
     let principal = require_principal(principal)?;
     let record = state.get_store_by_name(&name).await?;
-    if !readable(&principal, &record.name, &record.visibility) {
+    if !readable(&principal, &record.id, &record.visibility) {
         return Err(ApiError(CoreError::Forbidden {
             message: format!("user '{}' cannot read store '{name}'", principal.name),
         }));

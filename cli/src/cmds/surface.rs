@@ -18,11 +18,9 @@ use crate::{
 /// Each call re-reads `credentials.json` through the same `CredentialLock`
 /// serialization every other CLI credential access goes through
 /// (`daemon_client::fresh_bearer_for_url`/`try_refresh_and_persist`), so it
-/// never races a concurrent `localdb login`/refresh in another process, and
-/// resolves the credentials-file key fresh each call via the same
-/// longest-path-segment-prefix match every other daemon-bound request
-/// applies to its URL — `base_url` itself need not be the exact string
-/// `localdb login` stored a credential under.
+/// never races a concurrent `localdb login`/refresh in another process. The
+/// credential is the one stored under exactly `base_url`, as for every other
+/// daemon-bound request.
 struct CliBearerSource {
     ctx: CliContext,
     base_url: String,
@@ -34,9 +32,23 @@ impl mcp::proxy::BearerSource for CliBearerSource {
         crate::daemon_client::fresh_bearer_for_url(&self.ctx, &self.base_url).await
     }
 
-    async fn refresh(&self, rejected: &str) -> Option<String> {
-        crate::daemon_client::try_refresh_and_persist(&self.ctx, &self.base_url, Some(rejected))
-            .await
+    async fn refresh(
+        &self,
+        rejected: &str,
+    ) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
+        match crate::daemon_client::try_refresh_and_persist(
+            &self.ctx,
+            &self.base_url,
+            Some(rejected),
+        )
+        .await
+        {
+            Ok(replacement) => Ok(replacement),
+            // `/token` refused before spending the refresh token: the login
+            // is intact, so this must not read as "log in again".
+            Err(Error::RateLimited { .. }) => Err(mcp::proxy::RefreshRateLimited),
+            Err(_) => Ok(None),
+        }
     }
 }
 
@@ -217,6 +229,16 @@ pub(crate) async fn run_mcp_async(ctx: &CliContext, allow_write: bool) {
                         &Error::Unauthorized {
                             message: "not authenticated; run `localdb login` or set \
                                       LOCALDB_API_KEY"
+                                .to_string(),
+                        },
+                        ctx.json,
+                    );
+                }
+                Err(ProxyConnectError::RefreshRateLimited) => {
+                    exit_err(
+                        &Error::RateLimited {
+                            message: "the daemon rate-limited the token refresh; your login is \
+                                      kept, retry shortly"
                                 .to_string(),
                         },
                         ctx.json,

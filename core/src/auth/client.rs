@@ -99,11 +99,10 @@ pub const SUPPORTED_RESPONSE_TYPES: &[&str] = &["code"];
 /// DCR bound policy (specs/05-surfaces.md §3.1's DCR note): a public,
 /// unauthenticated `POST /register` must not let a single request
 /// grow `oauth_clients` metadata without limit. These are minimal,
-/// proportionate per-request caps, not a rate limiter — they bound how much
-/// a single registration can store, not how often a caller may register.
-/// A global registration-count cap / rate limit is a separate, out-of-scope
-/// concern (tracked as a `// TODO` at the call site in
-/// `server/src/auth/register.rs`).
+/// proportionate per-request caps — they bound how much a single
+/// registration can store, not how often a caller may register. The
+/// how-often concern is [`RegistrationPolicy`], enforced by
+/// `AuthService::register_client` via `AuthStore::prune_and_create_oauth_client`.
 ///
 /// At most this many `redirect_uris` entries per registration.
 pub const MAX_REGISTRATION_REDIRECT_URIS: usize = 5;
@@ -129,6 +128,45 @@ pub fn registration_client_name_within_bounds(client_name: Option<&str>) -> bool
     client_name
         .map(|name| name.len() <= MAX_REGISTRATION_CLIENT_NAME_LEN)
         .unwrap_or(true)
+}
+
+/// How-often abuse-limit policy for `POST /register` (specs/05-surfaces.md
+/// §3.1), applied by `AuthService::register_client` before any row is
+/// persisted. Distinct from the per-request `MAX_REGISTRATION_*` caps
+/// above: those bound a single request's payload size; this bounds how many
+/// dynamically registered clients may accumulate over time. Sourced from
+/// `server.abuse_limits` config (`core::config::schema::AbuseLimitsConfig`);
+/// kept as a plain enum here rather than importing that type, so `core`
+/// stays free of any dependency direction on `server`'s config module.
+///
+/// An explicit `Disabled` variant, not a `Limited` with an effectively
+/// infinite cap and TTL: the latter still runs
+/// `AuthStore::prune_and_create_oauth_client`'s prune/count/evict logic on
+/// every registration — for an extreme-enough TTL, against a row whose
+/// `created_at` predates it, that logic can still delete something, even
+/// though the whole point of `server.abuse_limits.enable: false` is that
+/// nothing in this section ever removes a row. `Disabled` makes
+/// registration a plain insert instead, so there is no condition under
+/// which it prunes or evicts anything.
+#[derive(Debug, Clone, Copy)]
+pub enum RegistrationPolicy {
+    /// `server.abuse_limits.enable: false`: every registration is a plain
+    /// insert — no pruning, no counting, no eviction, and nothing already
+    /// registered is ever removed.
+    Disabled,
+    /// `server.abuse_limits.enable: true`: `AuthStore::
+    /// prune_and_create_oauth_client`'s prune/count/evict/insert sequence
+    /// applies to every registration.
+    Limited {
+        /// Maximum number of dynamically registered clients kept at once.
+        /// The built-in [`LOCALDB_CLI_CLIENT_ID`] client never counts
+        /// toward this and is never pruned.
+        max_dynamic_clients: u64,
+        /// How long a dynamically registered client may sit unused — no
+        /// authorization code ever issued to it — before it becomes
+        /// eligible for pruning at the next registration attempt.
+        unused_client_ttl_secs: i64,
+    },
 }
 
 /// A `POST /register` request that fails this server's DCR validation policy
@@ -273,8 +311,12 @@ fn unsupported_entry<'a>(requested: &'a [String], supported: &[&str]) -> Option<
 }
 
 /// `http://127.0.0.1:<port>/<anything>` or `http://localhost:<port>/<anything>`,
-/// port required and numeric, path optional.
-fn is_loopback_redirect(redirect_uri: &str) -> bool {
+/// port required, path optional: a redirect that delivers the authorization
+/// code to a process on this same machine. The port must be a real TCP port
+/// (1-65535), and the whole URI must parse as a URL — a code sent to a
+/// redirect no listener can bind would be lost, and for an invite
+/// redemption that also burns the invite's use.
+pub fn is_loopback_redirect(redirect_uri: &str) -> bool {
     let Some(rest) = redirect_uri.strip_prefix("http://") else {
         return false;
     };
@@ -288,7 +330,9 @@ fn is_loopback_redirect(redirect_uri: &str) -> bool {
     if host != "127.0.0.1" && host != "localhost" {
         return false;
     }
-    !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+    port.chars().all(|c| c.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
+        && url::Url::parse(redirect_uri).is_ok()
 }
 
 #[cfg(test)]

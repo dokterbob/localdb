@@ -9,8 +9,14 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+/// The `localdb` binary, with nothing inherited from the caller's
+/// environment that would point it at a real daemon or its credentials —
+/// a test that wants a daemon sets these itself.
 fn cmd() -> Command {
-    Command::cargo_bin("localdb").expect("localdb binary must exist")
+    let mut c = Command::cargo_bin("localdb").expect("localdb binary must exist");
+    c.env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
+    c
 }
 
 fn cmd_with_dir(dir: &TempDir) -> Command {
@@ -25,7 +31,9 @@ fn cmd_with_dir(dir: &TempDir) -> Command {
 fn spawnable_cmd_with_dir(dir: &TempDir) -> std::process::Command {
     let bin = assert_cmd::cargo::cargo_bin("localdb");
     let mut c = std::process::Command::new(bin);
-    c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"));
+    c.env("LOCALDB_CONFIG", dir.path().join("config.yaml"))
+        .env_remove("LOCALDB_DAEMON_URL")
+        .env_remove("LOCALDB_API_KEY");
     c
 }
 
@@ -36,7 +44,9 @@ fn write_config(dir: &TempDir, extra: &str) {
     std::fs::create_dir_all(&data_dir).unwrap();
     let config = format!(
         "version: 1\npaths:\n  data: {}\ndefaults:\n  indexing:\n    embedding:\n      provider: fake\n      model: bge-small-en-v1.5\n{}",
-        data_dir.to_string_lossy(),
+        // A JSON string is a valid YAML double-quoted scalar, so a temp path
+        // containing `: ` or `#` still parses.
+        serde_json::to_string(&data_dir).unwrap(),
         extra
     );
     std::fs::write(dir.path().join("config.yaml"), &config).unwrap();
@@ -193,7 +203,7 @@ fn serve_json_announces_setup_code_when_auth_required_and_no_admin() {
         .to_string();
     assert!(
         setup_code.starts_with("ldb_"),
-        "setup_code must be an ldb_-prefixed minted secret, got: {setup_code}"
+        "setup_code must be an ldb_-prefixed minted secret"
     );
 
     complete_setup_with_code(&addr, &setup_code);
@@ -221,7 +231,7 @@ fn serve_json_omits_setup_code_when_admin_already_exists() {
     let announced = read_announce_json(&mut child);
     assert!(
         announced.get("setup_code").is_none(),
-        "an existing admin must suppress setup_code: {announced}"
+        "an existing admin must suppress setup_code"
     );
 
     child.kill().ok();
@@ -243,7 +253,7 @@ fn serve_json_omits_setup_code_in_open_mode() {
     let announced = read_announce_json(&mut child);
     assert!(
         announced.get("setup_code").is_none(),
-        "open mode must not include setup_code: {announced}"
+        "open mode must not include setup_code"
     );
 
     child.kill().ok();
@@ -301,15 +311,15 @@ fn serve_human_mode_prints_setup_code_block_with_next_step() {
 
     assert!(
         collected.contains("One-time setup code: ldb_"),
-        "human-mode serve must print the setup code: {collected}"
+        "human-mode serve must print the setup code"
     );
     assert!(
         collected.contains("Run: localdb login --url http://")
             && collected.contains("paste the setup code on the browser consent page"),
-        "human-mode serve must say how to use the code: {collected}"
+        "human-mode serve must say how to use the code"
     );
     assert!(
         !collected.contains("--setup-code"),
-        "the setup code is never passed on a command line: {collected}"
+        "the setup code is never passed on a command line"
     );
 }

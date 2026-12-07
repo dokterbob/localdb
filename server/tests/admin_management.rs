@@ -6,10 +6,12 @@
 
 mod common;
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
 use serde_json::json;
+use tower::ServiceExt as _;
 
-use localdb_core::auth::Role;
+use localdb_core::auth::{AuthStore as _, Role};
 
 use common::{
     create_store_as, json_body, make_enforced_app, request_with_bearer, seed_user_with_key,
@@ -737,7 +739,8 @@ async fn grant_create_list_delete_happy_path() {
     assert_eq!(resp.status(), StatusCode::CREATED);
     let body = json_body(resp.into_body()).await;
     assert_eq!(body["user_name"], "wendy");
-    assert_eq!(body["store_name"], "shared-store");
+    assert_eq!(body["store"]["name"], "shared-store");
+    let store_id = body["store"]["id"].as_str().unwrap().to_string();
 
     // List.
     let resp = request_with_bearer(
@@ -753,6 +756,10 @@ async fn grant_create_list_delete_happy_path() {
     let grants = body.as_array().unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0]["user_name"], "wendy");
+    assert_eq!(
+        grants[0]["store"],
+        json!({ "id": store_id, "name": "shared-store" })
+    );
 
     // Delete.
     let resp = request_with_bearer(
@@ -763,7 +770,14 @@ async fn grant_create_list_delete_happy_path() {
         Some(&admin_secret),
     )
     .await;
-    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp.into_body()).await;
+    assert_eq!(
+        body["store"],
+        json!({ "id": store_id, "name": "shared-store" }),
+        "the revoke reports the store it resolved, by id"
+    );
+    assert_eq!(body["user_name"], "wendy");
 
     let resp = request_with_bearer(
         app,
@@ -860,4 +874,52 @@ async fn grant_revoke_takes_effect_on_the_very_next_request() {
         request_with_bearer(app, Method::GET, "/v1/stores", None, Some(&member_secret)).await;
     let body = json_body(resp.into_body()).await;
     assert!(body["items"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Responses carrying a show-once secret are never cacheable
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn key_and_invite_creation_responses_are_no_store() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let admin_secret = seed_user_with_key(&state, "root-admin-cache", Role::Admin).await;
+    let admin_id = state
+        .auth_store()
+        .get_user_by_name("root-admin-cache")
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+
+    let key = request_with_bearer(
+        app.clone(),
+        Method::POST,
+        &format!("/v1/users/{admin_id}/keys"),
+        None,
+        Some(&admin_secret),
+    )
+    .await;
+    assert_eq!(key.status(), StatusCode::CREATED);
+    assert_eq!(key.headers()["cache-control"], "no-store");
+
+    // Invite creation builds the join URL from `Host`.
+    let invite = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/invites")
+                .header("authorization", format!("Bearer {admin_secret}"))
+                .header("host", "127.0.0.1:7700")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "mode": "open", "stores": [], "max_uses": 1 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invite.status(), StatusCode::CREATED);
+    assert_eq!(invite.headers()["cache-control"], "no-store");
 }
