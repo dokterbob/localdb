@@ -123,7 +123,10 @@ async fn perform_invite_login_closed_mode_polls_until_admin_approves() {
     let request_id = loop {
         if login_task.is_finished() {
             let result = login_task.await;
-            panic!("login task finished before its access request appeared: {result:?}");
+            panic!(
+                "login task finished before its access request appeared (succeeded: {})",
+                matches!(result, Ok(Ok(_)))
+            );
         }
         let reqs = state.auth_store().list_access_requests().await.unwrap();
         if let Some(r) = reqs.iter().find(|r| r.requested_name == "closed-newbie") {
@@ -143,7 +146,10 @@ async fn perform_invite_login_closed_mode_polls_until_admin_approves() {
     for _ in 0..3 {
         if login_task.is_finished() {
             let result = login_task.await;
-            panic!("login task finished before approval: {result:?}");
+            panic!(
+                "login task finished before approval (succeeded: {})",
+                matches!(result, Ok(Ok(_)))
+            );
         }
         let reqs = state.auth_store().list_access_requests().await.unwrap();
         let still_pending = reqs
@@ -211,7 +217,10 @@ async fn perform_invite_login_closed_mode_denied_fails_with_clear_error() {
     let request_id = loop {
         if login_task.is_finished() {
             let result = login_task.await;
-            panic!("login task finished before its access request appeared: {result:?}");
+            panic!(
+                "login task finished before its access request appeared (succeeded: {})",
+                matches!(result, Ok(Ok(_)))
+            );
         }
         let reqs = state.auth_store().list_access_requests().await.unwrap();
         if let Some(r) = reqs.iter().find(|r| r.requested_name == "denied-newbie") {
@@ -338,7 +347,7 @@ async fn poll_until_decided_sends_the_secret_in_the_json_body_not_the_url() {
         .expect("the mock daemon must have recorded exactly one poll request");
     assert!(
         !uri.contains('?'),
-        "the poll request's URI must carry no query string: {uri}"
+        "the poll request's URI must carry no query string"
     );
     assert!(
         !uri.contains("ldb_topsecret"),
@@ -346,7 +355,7 @@ async fn poll_until_decided_sends_the_secret_in_the_json_body_not_the_url() {
     );
     assert!(
         uri.contains("req%20id"),
-        "the request id must be percent-encoded as a path segment: {uri}"
+        "the request id must be percent-encoded as a path segment"
     );
 
     let json_body: serde_json::Value = serde_json::from_str(&body).unwrap();

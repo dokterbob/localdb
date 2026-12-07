@@ -250,17 +250,20 @@ async fn bad_pastes_then_a_good_callback() {
         localdb_core::auth::PasteError::NotACode,
         localdb_core::auth::PasteError::StateMismatch,
     ] {
-        assert!(prompts.contains(&error.to_string()), "{prompts}");
+        assert!(
+            prompts.contains(&error.to_string()),
+            "the prompts must report: {error}"
+        );
     }
     assert_eq!(
         prompts.matches(PASTE_PROMPT).count(),
         1,
-        "the long prompt is shown once: {prompts}"
+        "the long prompt is shown once"
     );
     assert_eq!(
         prompts.matches(REPASTE_PROMPT).count(),
         3,
-        "each rejected paste is followed by the short prompt: {prompts}"
+        "each rejected paste is followed by the short prompt"
     );
 }
 
@@ -320,8 +323,14 @@ async fn an_invalid_grant_paste_then_a_good_callback() {
         "the pasted code is redeemed first, then the callback's"
     );
     let prompts = prompts.joined();
-    assert!(prompts.contains("unknown code"), "{prompts}");
-    assert!(prompts.contains(REPASTE_PROMPT), "{prompts}");
+    assert!(
+        prompts.contains("unknown code"),
+        "the prompts must say the code was unknown"
+    );
+    assert!(
+        prompts.contains(REPASTE_PROMPT),
+        "the prompts must ask for the code again"
+    );
 }
 
 /// A failed exchange that is not an explicit `invalid_grant` (a 5xx, a

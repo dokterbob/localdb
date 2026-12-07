@@ -224,7 +224,11 @@ fn login_invite_from_a_pipe_reads_the_first_line_without_a_prompt() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(6), "{stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(6),
+        "the refused invite must exit 6"
+    );
     assert!(!stderr.contains("Invite token:"), "a pipe gets no prompt");
 
     let (request_line, body) = rx
@@ -287,11 +291,11 @@ fn login_fails_on_malformed_credentials_before_probing_for_a_daemon() {
         output.status.code(),
         Some(2),
         "a malformed credentials.json must fail preflight (exit 2) before the daemon is \
-         ever probed, not surface as daemon-unreachable (exit 5): {stderr}"
+         ever probed, not surface as daemon-unreachable (exit 5)"
     );
     assert!(
         stderr.contains("credentials.json"),
-        "the error should name the credentials file: {stderr}"
+        "the error should name the credentials file"
     );
 }
 

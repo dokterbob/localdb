@@ -191,7 +191,7 @@ async fn redeem_malformed_body_never_echoes_the_token_and_is_identical_across_sh
     for body in [&bare_string_body, &not_json_body, &no_content_type_body] {
         assert!(
             !body.to_string().contains(SENTINEL_SECRET),
-            "response body must never echo the request body: {body}"
+            "response body must never echo the request body"
         );
     }
     assert_eq!(bare_string_status, StatusCode::BAD_REQUEST);
@@ -232,7 +232,7 @@ async fn poll_malformed_body_never_echoes_the_secret_and_is_identical_across_sha
     for body in [&bare_string_body, &not_json_body, &no_content_type_body] {
         assert!(
             !body.to_string().contains(SENTINEL_SECRET),
-            "response body must never echo the request body: {body}"
+            "response body must never echo the request body"
         );
     }
     assert_eq!(bare_string_status, StatusCode::BAD_REQUEST);

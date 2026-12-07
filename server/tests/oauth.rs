@@ -288,18 +288,17 @@ async fn authorize_ignores_a_setup_code_query_parameter() {
     let body = body_string(resp.into_body()).await;
     assert!(
         body.contains(r#"name="credential""#),
-        "the consent form must still offer the credential field: {body}"
+        "the consent form must still offer the credential field"
     );
     assert!(
         !body.contains("ldb_must_not_be_echoed"),
-        "a setup code in the URL must never be rendered into the page: {body}"
+        "a setup code in the URL must never be rendered into the page"
     );
     let field_start = body.find(r#"name="credential""#).unwrap();
     let field_end = field_start + body[field_start..].find('>').unwrap();
     assert!(
         !body[field_start..field_end].contains("value="),
-        "the credential field must carry no value: {}",
-        &body[field_start..field_end]
+        "the credential field must carry no value"
     );
 }
 

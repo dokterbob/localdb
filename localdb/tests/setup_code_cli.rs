@@ -201,7 +201,7 @@ fn serve_json_announces_setup_code_when_auth_required_and_no_admin() {
         .to_string();
     assert!(
         setup_code.starts_with("ldb_"),
-        "setup_code must be an ldb_-prefixed minted secret, got: {setup_code}"
+        "setup_code must be an ldb_-prefixed minted secret"
     );
 
     complete_setup_with_code(&addr, &setup_code);
@@ -229,7 +229,7 @@ fn serve_json_omits_setup_code_when_admin_already_exists() {
     let announced = read_announce_json(&mut child);
     assert!(
         announced.get("setup_code").is_none(),
-        "an existing admin must suppress setup_code: {announced}"
+        "an existing admin must suppress setup_code"
     );
 
     child.kill().ok();
@@ -251,7 +251,7 @@ fn serve_json_omits_setup_code_in_open_mode() {
     let announced = read_announce_json(&mut child);
     assert!(
         announced.get("setup_code").is_none(),
-        "open mode must not include setup_code: {announced}"
+        "open mode must not include setup_code"
     );
 
     child.kill().ok();
@@ -309,15 +309,15 @@ fn serve_human_mode_prints_setup_code_block_with_next_step() {
 
     assert!(
         collected.contains("One-time setup code: ldb_"),
-        "human-mode serve must print the setup code: {collected}"
+        "human-mode serve must print the setup code"
     );
     assert!(
         collected.contains("Run: localdb login --url http://")
             && collected.contains("paste the setup code on the browser consent page"),
-        "human-mode serve must say how to use the code: {collected}"
+        "human-mode serve must say how to use the code"
     );
     assert!(
         !collected.contains("--setup-code"),
-        "the setup code is never passed on a command line: {collected}"
+        "the setup code is never passed on a command line"
     );
 }
