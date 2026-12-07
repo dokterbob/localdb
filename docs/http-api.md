@@ -1000,10 +1000,11 @@ Returns `201`:
 }
 ```
 
-`user` is resolved by name first, falling back to id only if no user has that exact name: a client
-that always passes stored user IDs still works, unless some other user happens to be named
-identically to that ID string (vanishingly unlikely given ULIDs' alphabet, but the name match wins
-if it ever happens).
+`user` is a user's name or id. A name can never have the shape of an id, so the two cannot collide
+for users created under that rule; a user row written before it may carry another user's id as its
+name, and an identifier that is one user's name and a different user's id is refused as
+`invalid_request`, 400, rather than resolved to either — address that user by its other identifier.
+The embedded CLI's `store grant|revoke` resolve `user` the same way.
 
 Granting the same user the same store again updates the existing row (`granted_by`/`created_at`
 refreshed) rather than erroring or duplicating it. `store_not_found`, 404, for an unknown store
@@ -1017,8 +1018,8 @@ neither an existing user name nor id. Same malformed-body caveat as
 ### `DELETE /v1/stores/{name}/grants/{user}`
 
 Admin-only. Revokes `user`'s (name or id) grant on the store currently named `{name}` — `user` is
-resolved the same way as [`POST .../grants`](#post-v1storesnamegrants)'s `user` field: by name
-first, falling back to id.
+resolved the same way as [`POST .../grants`](#post-v1storesnamegrants)'s `user` field, an identifier
+that is one user's name and another user's id being refused.
 
 ```
 curl -s -X DELETE http://127.0.0.1:7700/v1/stores/docs/grants/alice \

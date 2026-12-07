@@ -486,23 +486,16 @@ fn daemon_revoked_json(body: &serde_json::Value) -> Result<serde_json::Value, Er
     Ok(revoked_json(json!({ "id": id, "name": name }), user_name))
 }
 
+/// The user `ident` names, by name or id, resolved exactly as the daemon's
+/// grant routes resolve it — an identifier that is one user's name and
+/// another's id is refused, not guessed.
 async fn resolve_user_direct_db(
     db: &crate::app_db::AppDb,
     ctx: &CliContext,
     ident: &str,
 ) -> localdb_core::auth::UserRow {
-    use localdb_core::auth::AuthStore as _;
-    if let Ok(Some(u)) = db.auth_store().get_user_by_name(ident).await {
-        return u;
-    }
-    match db.auth_store().get_user(ident).await {
-        Ok(Some(u)) => u,
-        Ok(None) => exit_err(
-            &Error::InvalidRequest {
-                message: format!("no user named or with id '{ident}'"),
-            },
-            ctx.json,
-        ),
+    match db.auth_service().resolve_user(ident).await {
+        Ok(user) => user,
         Err(e) => exit_err(&e, ctx.json),
     }
 }

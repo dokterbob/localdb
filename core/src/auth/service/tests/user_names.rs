@@ -71,3 +71,31 @@ async fn authorize_redemption_rejects_invalid_names() {
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest { .. }));
 }
+
+/// `resolve_user` takes a name or an id, and refuses an identifier that is
+/// one user's name and a different user's id (a row named before names
+/// were validated) instead of picking either.
+#[tokio::test]
+async fn resolve_user_by_name_or_id_refuses_the_ambiguous_identifier() {
+    let store = Arc::new(FakeAuthStore::new());
+    let svc = AuthService::new(store.clone());
+    let victim = svc.create_user("victim", Role::Member).await.unwrap();
+    assert_eq!(svc.resolve_user("victim").await.unwrap().id, victim.id);
+    assert_eq!(svc.resolve_user(&victim.id).await.unwrap().id, victim.id);
+
+    store
+        .create_user(&UserRow {
+            id: crate::ids::new_ulid(),
+            name: victim.id.clone(),
+            role: Role::Member,
+            created_at: now_rfc3339(),
+        })
+        .await
+        .unwrap();
+    let err = svc.resolve_user(&victim.id).await.unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest { .. }));
+    assert_eq!(svc.resolve_user("victim").await.unwrap().id, victim.id);
+
+    let err = svc.resolve_user("nobody").await.unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest { .. }));
+}

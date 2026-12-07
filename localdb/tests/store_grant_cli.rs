@@ -1,5 +1,6 @@
 //! `localdb store grant|revoke --json`: both report the store as an
-//! `{id, name}` object, embedded and daemon-routed alike.
+//! `{id, name}` object, embedded and daemon-routed alike, and both resolve
+//! the user the same way in either mode.
 
 use assert_cmd::Command;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -194,4 +195,55 @@ fn store_revoke_json_without_the_store_identity_is_an_internal_error() {
             "the DELETE is not retried"
         );
     }
+}
+
+/// Embedded `store grant`/`store revoke` refuse an identifier that is one
+/// user's name and another user's id, as the daemon's routes do, with the
+/// same `invalid_request` (exit 2) — never silently picking the named user.
+#[test]
+fn embedded_grant_and_revoke_refuse_a_name_that_is_another_users_id() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    add_shared_store(&dir, "shared-notes");
+    let victim = json_stdout(cmd_with_dir(&dir).args(["--json", "user", "add", "victim"]));
+    let victim_id = victim["id"].as_str().unwrap().to_string();
+    // A row written before names were validated: named with the victim's id.
+    execute_sql(
+        &dir,
+        "INSERT INTO users (id, name, role, created_at) VALUES (?1, ?2, 'member', ?3)",
+        vec![
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_string(),
+            victim_id.clone(),
+            "2026-01-01T00:00:00Z".to_string(),
+        ],
+    );
+    json_stdout(cmd_with_dir(&dir).args(["--json", "store", "grant", "shared-notes", "victim"]));
+
+    for args in [
+        vec!["--json", "store", "grant", "shared-notes", &victim_id],
+        vec![
+            "--json",
+            "store",
+            "revoke",
+            "shared-notes",
+            &victim_id,
+            "--yes",
+        ],
+    ] {
+        let output = cmd_with_dir(&dir).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["error"], "invalid_request");
+    }
+
+    // The victim's grant survived the refused revoke; by name it goes.
+    let revoked = json_stdout(cmd_with_dir(&dir).args([
+        "--json",
+        "store",
+        "revoke",
+        "shared-notes",
+        "victim",
+        "--yes",
+    ]));
+    assert_eq!(revoked["user"], "victim");
 }

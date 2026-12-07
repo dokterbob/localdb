@@ -572,6 +572,35 @@ impl<S: AuthStore> AuthService<S> {
         self.store.revoke_token(&token.id).await
     }
 
+    /// Resolve a user identifier that may be either a name or an ID — how
+    /// every surface names the user of a store grant or revoke
+    /// (specs/05-surfaces.md §3.1).
+    ///
+    /// A name can never have the shape of an ID (`validate_user_name`), but
+    /// a row written before that rule may. When the identifier is one
+    /// user's name and a *different* user's ID, it is refused as ambiguous
+    /// rather than silently picking one — granting to, or revoking from,
+    /// the wrong user is worse than asking the admin to say which. An
+    /// identifier naming no user is `InvalidRequest` too.
+    pub async fn resolve_user(&self, ident: &str) -> Result<UserRow, Error> {
+        let by_name = self.store.get_user_by_name(ident).await?;
+        let by_id = self.store.get_user(ident).await?;
+        match (by_name, by_id) {
+            (Some(named), Some(identified)) if named.id != identified.id => {
+                Err(Error::InvalidRequest {
+                    message: format!(
+                        "'{ident}' is both one user's name and another user's id; \
+                         address that user by the other identifier"
+                    ),
+                })
+            }
+            (Some(user), _) | (None, Some(user)) => Ok(user),
+            (None, None) => Err(Error::InvalidRequest {
+                message: format!("no user named or with id '{ident}'"),
+            }),
+        }
+    }
+
     /// Grant a member access to a `shared`-visibility store (D7).
     ///
     /// The caller (server/cli) resolves the store to its row through
