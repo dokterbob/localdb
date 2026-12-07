@@ -144,6 +144,34 @@ async fn invite_create_with_a_repeated_store_reports_it_once() {
     assert_eq!(listed[0]["store_grants"], created["store_grants"]);
 }
 
+/// An unknown store name fails the create with 404 `store_not_found`, even
+/// when it follows a known name repeated in the same request, and no
+/// invite is minted.
+#[tokio::test]
+async fn invite_create_with_an_unknown_store_is_store_not_found() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let admin_secret = seed_user_with_key(&state, "root-admin", Role::Admin).await;
+    create_store_as(app.clone(), "docs", "shared", Some(&admin_secret)).await;
+
+    let stores = ["docs", "docs", "no-such-store"];
+    let resp = request_with_bearer_and_host(
+        app.clone(),
+        Method::POST,
+        "/v1/invites",
+        Some(json!({ "mode": "open", "stores": stores, "max_uses": 1 })),
+        Some(&admin_secret),
+        Some("127.0.0.1:7700"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json_body(resp.into_body()).await["code"], "store_not_found");
+
+    let resp =
+        request_with_bearer(app, Method::GET, "/v1/invites", None, Some(&admin_secret)).await;
+    let listed = json_body(resp.into_body()).await;
+    assert_eq!(listed, json!([]));
+}
+
 // ---------------------------------------------------------------------------
 // consent_url base resolution: `server.public_url` when
 // configured, else the sanitized `Host` header, else 400 — matching

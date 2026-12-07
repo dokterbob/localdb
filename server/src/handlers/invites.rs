@@ -165,8 +165,8 @@ pub struct CreateInviteResponse {
     pub consent_url: String,
 }
 
-/// `POST /v1/invites`: admin-only. Resolves each named store to its row
-/// (404 `store_not_found` for an unknown name) and rejects any `private`
+/// `POST /v1/invites`: admin-only. Resolves each distinct named store to
+/// its row (404 `store_not_found` for an unknown name) and rejects any `private`
 /// one via `AuthService::create_invite`'s own D7 check. The invite records
 /// the stores' ids.
 pub async fn create_invite(
@@ -199,10 +199,9 @@ pub async fn create_invite(
         })
     })?;
 
-    let mut stores = Vec::new();
-    for name in &req.stores {
-        stores.push(state.store_row(name).await?);
-    }
+    // One lookup per distinct name, in first-seen order: a name repeated
+    // in the request resolves once rather than once per occurrence.
+    let stores = localdb_core::resolve_named_stores(state.backend(), &req.stores).await?;
 
     let issued = state
         .auth()
