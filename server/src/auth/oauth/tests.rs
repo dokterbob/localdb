@@ -1,3 +1,4 @@
+use super::token::internal_token_error;
 use super::*;
 use localdb_core::auth::{AuthService, FakeAuthStore, RegistrationPolicy};
 use std::sync::Arc;
