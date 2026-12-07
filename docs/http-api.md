@@ -1023,10 +1023,21 @@ curl -s -X DELETE http://127.0.0.1:7700/v1/stores/docs/grants/alice \
   -H 'Authorization: Bearer ldb_...'
 ```
 
-Returns `204 No Content` (empty body) on success. `store_not_found`, 404, for an unknown store name,
-like [`GET`](#get-v1storesnamegrants) and [`POST .../grants`](#post-v1storesnamegrants) above.
-`invalid_request`, 400, if `user` names neither an existing user name nor id, **or** if that user
-holds no grant on the store. `403 forbidden` for a non-admin bearer.
+Returns `200` with the store and user the route resolved — the store as the same `{id, name}` object
+the other grant routes report, so a caller learns which store, by id, lost the grant:
+
+```json
+{
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "docs" },
+  "user_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "user_name": "alice"
+}
+```
+
+`store_not_found`, 404, for an unknown store name, like [`GET`](#get-v1storesnamegrants) and
+[`POST .../grants`](#post-v1storesnamegrants) above. `invalid_request`, 400, if `user` names neither
+an existing user name nor id, **or** if that user holds no grant on the store. `403 forbidden` for a
+non-admin bearer.
 
 ---
 

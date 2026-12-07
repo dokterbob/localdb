@@ -411,9 +411,10 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
             user = encode_path_segment(user)
         );
         match daemon_request_async(ctx, &base_url, reqwest::Method::DELETE, &url, None).await {
-            Ok(_) => {
+            Ok(v) => {
                 if ctx.json {
-                    print_json(&json!({ "status": "ok", "store": store, "user": user }));
+                    let user_name = v["user_name"].as_str().unwrap_or(user);
+                    print_json(&revoked_json(v["store"].clone(), user_name));
                 } else {
                     println!("Revoked '{user}' access to store '{store}' (via daemon)");
                 }
@@ -451,10 +452,17 @@ pub(crate) async fn run_store_revoke_async(ctx: &CliContext, store: &str, user: 
     }
 
     if ctx.json {
-        print_json(&json!({ "status": "ok", "store": store, "user": target_user.name }));
+        let store_ref = json!({ "id": store_row.id, "name": store_row.name });
+        print_json(&revoked_json(store_ref, &target_user.name));
     } else {
         println!("Revoked '{}' access to store '{}'", target_user.name, store);
     }
+}
+
+/// `store revoke --json`'s output in either mode: the store as the `{id,
+/// name}` object `store grant --json` reports, and the user's name.
+fn revoked_json(store: serde_json::Value, user_name: &str) -> serde_json::Value {
+    json!({ "status": "ok", "store": store, "user": user_name })
 }
 
 async fn resolve_user_direct_db(

@@ -770,7 +770,14 @@ async fn grant_create_list_delete_happy_path() {
         Some(&admin_secret),
     )
     .await;
-    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp.into_body()).await;
+    assert_eq!(
+        body["store"],
+        json!({ "id": store_id, "name": "shared-store" }),
+        "the revoke reports the store it resolved, by id"
+    );
+    assert_eq!(body["user_name"], "wendy");
 
     let resp = request_with_bearer(
         app,

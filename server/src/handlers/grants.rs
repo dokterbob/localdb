@@ -32,6 +32,16 @@ pub struct GrantView {
     pub created_at: String,
 }
 
+/// A revoked grant as `DELETE .../grants/{user}` reports it: the store and
+/// user the route resolved its path segments to, so a caller learns which
+/// store (by id) lost the grant, the same `store` shape `GrantView` has.
+#[derive(Debug, Serialize)]
+pub struct RevokedGrantView {
+    pub store: StoreRef,
+    pub user_id: String,
+    pub user_name: String,
+}
+
 /// Resolve a user identifier that may be either a name or an ID (the shape
 /// `POST .../grants`'s body and `DELETE .../grants/{user}`'s path segment
 /// both accept, per specs/05-surfaces.md §3.1).
@@ -153,12 +163,13 @@ pub async fn create_grant(
 
 /// `DELETE /v1/stores/{name}/grants/{user}`: admin-only, revokes `user`'s
 /// (name or ID) grant on the store currently named `store_name` — an
-/// unknown name is a 404 like the other grant routes.
+/// unknown name is a 404 like the other grant routes. Answers `200` with the
+/// store and user it resolved.
 pub async fn delete_grant(
     State(state): State<AppState>,
     principal: Option<Extension<Principal>>,
     Path((store_name, user_ident)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<RevokedGrantView>, ApiError> {
     require_principal(principal)?
         .require_admin()
         .map_err(ApiError)?;
@@ -170,5 +181,9 @@ pub async fn delete_grant(
             message: format!("no grant for user '{user_ident}' on store '{store_name}'"),
         }));
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(RevokedGrantView {
+        store: store_ref(&store),
+        user_id: user.id,
+        user_name: user.name,
+    }))
 }

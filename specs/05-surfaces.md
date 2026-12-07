@@ -638,8 +638,10 @@ stores — the `{name}` path segment of the grant routes, `POST /v1/invites`' `s
 once, at the edge (an unknown name is `store_not_found`, 404 / exit 3, including on
 `DELETE .../grants/{user}`). Every output that lists stores reports each as a `{"id", "name"}`
 object, once per store however many times the input named it, `name` being the store's current name:
-`GET/POST /v1/stores/{name}/grants` (`"store"`), `GET/POST /v1/invites` (`"store_grants"`),
-`POST /v1/invites/redeem` (`"granted_stores"`) and `GET /v1/auth/me`
+`GET/POST /v1/stores/{name}/grants` (`"store"`), `DELETE /v1/stores/{name}/grants/{user}` (`200`,
+`{"store", "user_id", "user_name"}` — the store and user it resolved and revoked), the CLI's
+`store grant|revoke --json` (`"store"`, through a daemon or not), `GET/POST /v1/invites`
+(`"store_grants"`), `POST /v1/invites/redeem` (`"granted_stores"`) and `GET /v1/auth/me`
 (`"store_access": {"granted": {"stores": [...]}}`), each list sorted by name. Deleting a store
 deletes its grants and silently removes it from every pending invite; a store later created under
 the same name has a new id that no existing grant or invite reaches.

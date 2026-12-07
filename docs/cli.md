@@ -433,7 +433,16 @@ Arguments:
 
 Destructive, so it prompts for confirmation (`-y`/`--yes` skips the prompt; non-interactive without
 `--yes` is `invalid_request`, exit 2) — the same rule `store remove` applies. An unknown store is
-`store_not_found` (exit `3`).
+`store_not_found` (exit `3`). With `--json`, the store is reported as the same `{id, name}` object
+`store grant --json` reports, through a daemon or not:
+
+```json
+{
+  "status": "ok",
+  "store": { "id": "01ARZ3NDEKTSV4RRFFQ69G5STR", "name": "shared-docs" },
+  "user": "alice"
+}
+```
 
 ```
 $ localdb store revoke shared-docs alice
