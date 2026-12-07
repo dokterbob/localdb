@@ -315,10 +315,13 @@ pub fn render_duplicate_occurrences(citation: &Citation) -> String {
     if citation.duplicates.is_empty() {
         return String::new();
     }
-    let mut out = format!(
-        "   {} additional matching occurrences in retrieved candidates:\n",
-        citation.duplicates.len()
-    );
+    let count = citation.duplicates.len();
+    let noun = if count == 1 {
+        "occurrence"
+    } else {
+        "occurrences"
+    };
+    let mut out = format!("   {count} additional matching {noun} in retrieved candidates:\n");
     for duplicate in &citation.duplicates {
         let c = &duplicate.citation;
         let reasons = duplicate

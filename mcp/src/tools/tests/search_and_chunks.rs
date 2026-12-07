@@ -410,6 +410,30 @@ fn render_duplicate_occurrences_names_every_reason() {
 }
 
 #[test]
+fn render_duplicate_occurrences_header_agrees_with_count() {
+    use localdb_core::DuplicateReason;
+    let representative = make_citation_with_metadata("file:///a.md", vec![], None);
+    let variant = make_citation_with_metadata("file:///b.md", vec![], None);
+    let one = representative
+        .clone()
+        .with_duplicates([(variant.clone(), vec![DuplicateReason::ExactText])]);
+    let text = crate::tools::render_duplicate_occurrences(&one);
+    assert!(
+        text.starts_with("   1 additional matching occurrence in retrieved candidates:\n"),
+        "got: {text}"
+    );
+    let two = representative.with_duplicates([
+        (variant.clone(), vec![DuplicateReason::ExactText]),
+        (variant, vec![DuplicateReason::ExactText]),
+    ]);
+    let text = crate::tools::render_duplicate_occurrences(&two);
+    assert!(
+        text.starts_with("   2 additional matching occurrences in retrieved candidates:\n"),
+        "got: {text}"
+    );
+}
+
+#[test]
 fn render_citations_text_shows_creator_and_date() {
     let c = make_citation_with_metadata(
         "file:///a.md",
@@ -656,6 +680,6 @@ async fn grouped_search_preserves_scope_counts_and_compact_occurrences() {
     assert!(alternate.get("snippet").is_none());
     assert!(alternate.get("snippet_ref").is_none());
     assert_ne!(alternate["store"]["id"], "excluded");
-    assert!(human.contains("1 additional matching occurrences in retrieved candidates"));
+    assert!(human.contains("1 additional matching occurrence in retrieved candidates"));
     assert!(human.contains("identical stored vector"));
 }
