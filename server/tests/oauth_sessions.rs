@@ -495,6 +495,9 @@ async fn unknown_client_replay_whose_sweep_fails_is_still_invalid_client() {
     )
     .await;
     assert_eq!(ordinary.0, StatusCode::UNAUTHORIZED);
+    let ordinary_body: serde_json::Value =
+        serde_json::from_slice(&ordinary.2).expect("the refusal body must be JSON");
+    assert_eq!(ordinary_body["error"], "invalid_client");
     let replay = response_parts(exchange_as(app, &code, &verifier, "never-registered").await).await;
     assert!(
         replay.0 == ordinary.0,

@@ -289,9 +289,8 @@ async fn a_truncated_paste_then_a_good_callback() {
     send_callback(&addr, &format!("code=good&state={STATE}")).await;
 
     assert_eq!(finish(handle).await.unwrap(), "good");
-    assert_eq!(
-        *redeemed.lock().unwrap(),
-        vec!["good".to_string()],
+    assert!(
+        *redeemed.lock().unwrap() == vec!["good".to_string()],
         "the truncated paste must never reach /token"
     );
 }
@@ -516,9 +515,9 @@ async fn a_callback_during_a_pasted_exchange_is_answered_and_wins() {
         .send(Err(ExchangeError::InvalidGrant("unknown code".to_string())))
         .unwrap();
     assert_eq!(finish(handle).await.unwrap(), "from-browser");
-    assert_eq!(
-        *redeemed.lock().unwrap(),
-        vec![wrong, "from-browser".to_string()]
+    assert!(
+        *redeemed.lock().unwrap() == vec![wrong, "from-browser".to_string()],
+        "the pasted code is redeemed first, then the callback's"
     );
 }
 
@@ -597,9 +596,9 @@ async fn a_callback_during_a_pasted_exchange_is_kept_past_the_deadline() {
         .unwrap();
 
     assert_eq!(decision.handle.await.unwrap().unwrap(), "from-browser");
-    assert_eq!(
-        *redeemed.lock().unwrap(),
-        vec![wrong, "from-browser".to_string()]
+    assert!(
+        *redeemed.lock().unwrap() == vec![wrong, "from-browser".to_string()],
+        "the pasted code is redeemed first, then the callback's"
     );
 }
 
@@ -624,7 +623,10 @@ async fn no_exchange_starts_after_the_deadline() {
         panic!("the deadline has passed");
     };
     assert!(error.to_string().contains("timed out"), "{error}");
-    assert_eq!(*redeemed.lock().unwrap(), vec![first], "no second exchange");
+    assert!(
+        *redeemed.lock().unwrap() == vec![first],
+        "only the first pasted code is redeemed: no second exchange"
+    );
 }
 
 /// A callback the listener received at or after the deadline starts no

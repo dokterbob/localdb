@@ -36,6 +36,27 @@ async fn remove_store_succeeds() {
     assert!(effective.stores.is_empty());
 }
 
+/// Polled outside a Tokio runtime, removal is an internal error that leaves
+/// the store in place, never a panic from spawning its task.
+#[tokio::test]
+async fn remove_store_outside_a_runtime_is_an_internal_error_that_removes_nothing() {
+    let (_dir, state) = make_state().await;
+    state.add_store("notes", "private").await.unwrap();
+
+    let outside = state.clone();
+    let result =
+        std::thread::spawn(move || futures::executor::block_on(outside.remove_store("notes")))
+            .join()
+            .expect("removal outside a runtime must not panic");
+    assert!(
+        matches!(&result, Err(Error::Internal { correlation_id, .. })
+            if correlation_id == "server_remove_store_task"),
+        "expected an internal error, got {result:?}"
+    );
+    let effective = state.effective_config().await.unwrap();
+    assert_eq!(effective.stores.len(), 1, "the store must still exist");
+}
+
 #[tokio::test]
 async fn add_source_to_nonexistent_store_fails() {
     let (_dir, state) = make_state().await;

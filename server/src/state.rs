@@ -588,7 +588,14 @@ impl AppState {
     /// Remove a runtime-owned store by name.
     ///
     /// Returns `Error::StoreNotFound` if the store doesn't exist.
+    /// Returns `Error::Internal` when polled outside a Tokio runtime, before
+    /// touching anything: the removal runs on a spawned task (below), and
+    /// spawning needs a runtime to spawn onto.
     pub async fn remove_store(&self, name: &str) -> Result<(), Error> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|e| Error::Internal {
+            message: format!("store removal needs a Tokio runtime: {e}"),
+            correlation_id: "server_remove_store_task".to_string(),
+        })?;
         let row = self
             .inner
             .backend
@@ -603,7 +610,8 @@ impl AppState {
         // sources still scheduled — a retry would answer 404 before reaching
         // them, and every tick would keep submitting refreshes for them.
         let state = self.clone();
-        let deleted = tokio::spawn(async move { state.delete_store_row(&row.id).await })
+        let deleted = runtime
+            .spawn(async move { state.delete_store_row(&row.id).await })
             .await
             .map_err(|e| Error::Internal {
                 message: format!("store removal task did not complete: {e}"),
