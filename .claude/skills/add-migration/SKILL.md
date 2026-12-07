@@ -63,6 +63,13 @@ entries — never edits to that file.
      time and stored as data so an _older_ binary can replay it without knowing this migration — or
      `Down::Unsupported("human-readable reason")` if the change is irreversible (e.g. it drops
      data). The reason string is shown verbatim in the `db downgrade` refusal message.
+   - **Never revive a spent secret on the way down.** If the down step drops a column or table that
+     enforces a secret's single use (`consumed_at`, `collected_at`) or keeps a credential revoked (a
+     revocation timestamp, a compromised-family record), the same step must first neutralise every
+     row it protects — delete those rows or revoke the credentials they guard — so nothing spent or
+     revoked becomes usable again at the lower version or after a re-upgrade. If it cannot, use
+     `Down::Unsupported`. Dropping the whole table holding the secrets satisfies this. Full rule:
+     [docs/migrations.md](../../../docs/migrations.md#down-rule-guards).
    - `needs_reindex`: `true` only for class 3 (see step 2).
 
 4. **Fold the identical change into `schema::create_schema`** (in `store-libsql/src/schema.rs`) so a

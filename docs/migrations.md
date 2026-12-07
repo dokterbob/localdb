@@ -65,8 +65,8 @@ Read-only, never refuses — reports state even for a too-new or legacy store:
 
 ```
 $ localdb db status
-schema version: 4 (this binary's head: 13, baseline: 4)
-9 pending migrations; run `localdb db migrate`
+schema version: 4 (this binary's head: 9, baseline: 4)
+5 pending migrations; run `localdb db migrate`
 history:
   v4 baseline  applied 2026-01-01T00:00:00Z  (not downgradable: baseline schema predates the migration framework; cannot downgrade below v4)
 ```
@@ -86,7 +86,7 @@ stderr (`applied migration v9 'create_auth_tables' in 12ms`). If already at head
 
 ```
 $ localdb db migrate
-already at head (v13)
+already at head (v9)
 ```
 
 If the store is a **legacy** (pre-baseline, v1–v3) store, migrating it means an unconditional
@@ -126,7 +126,7 @@ or structure introduced by later migrations. Continue? [y/N]
 
 ```
 $ localdb db downgrade --to 8
-downgraded: v13 -> v8 (5 steps)
+downgraded: v9 -> v8 (1 step)
 ```
 
 If a migration on the path to `--to` has `down_unsupported_reason` set, the whole downgrade is
@@ -266,6 +266,17 @@ downgrade time. That's what lets an older binary downgrade a store a newer one m
   holds; there's no separate mechanism that enforces it beyond your own up-then-down test (see
   below).
 
+<a id="down-rule-guards"></a>
+
+**Rule — never revive a spent secret.** Some columns and tables exist only to stop a secret being
+used twice or to keep a revoked credential revoked: a single-use marker (`consumed_at`,
+`collected_at`), a revocation timestamp, a compromised-family record. A down step that drops such a
+column or table must first neutralise every row it protects — delete the rows, or revoke the
+credentials they guard — in the same step, so nothing already spent or revoked becomes usable again
+at the lower version or after a later re-upgrade. If the step cannot neutralise those rows, it is
+`Down::Unsupported`. Dropping the whole table that holds the secrets satisfies the rule, since the
+secrets go with it.
+
 Use **`Down::Unsupported(reason)`** instead when the migration discards information a down-SQL
 statement can't reconstruct (e.g. dropping a column) or is a `RustStep` with no clean inverse. The
 `reason` is a human-readable `&'static str` — it's shown verbatim in the `db downgrade` refusal
@@ -276,12 +287,13 @@ suggesting the nearest reachable `--to` target.
 ### `ALTER TABLE ... ADD COLUMN` and the drift guard
 
 SQLite's `ALTER TABLE ... ADD COLUMN` splices the new column definition verbatim immediately before
-the original `CREATE TABLE` statement's closing `)`; it does not reformat the stored SQL. Because
-the drift guard byte-compares `sqlite_master` between a fresh `create_schema` and baseline+chain,
-the `create_schema` literal for a table touched by an `ADD COLUMN` migration must reproduce that
-exact splice rather than the naturally-formatted DDL a human would write. See `schema.rs`'s
-`access_requests` literal, which ends `decided_at TEXT\n        , collected_at TEXT)` for precisely
-this reason.
+the original `CREATE TABLE` statement's closing `)` (or before its first table-level constraint); it
+does not reformat the stored SQL. Because the drift guard byte-compares `sqlite_master` between a
+fresh `create_schema` and baseline+chain, the `create_schema` literal for a table touched by an
+`ADD COLUMN` migration must reproduce that exact splice rather than the naturally-formatted DDL a
+human would write. See `schema.rs`'s `sources` literal, whose
+`config_json TEXT, feed_etag TEXT, feed_last_modified TEXT, feed_inputs_digest TEXT,` line is
+precisely that splice.
 
 ### `needs_reindex`
 
@@ -357,32 +369,20 @@ that answer.
 
 ### Authentication schema
 
-Main’s v5–v8 migrations retain their version numbers and SQL. Authentication adds v9
-(`create_auth_tables`) and v10 (the invite credential collection marker). A populated v8 database
-upgrades without reindexing. Downgrading v10 to v8 removes all auth data while preserving indexed
-content. Databases created by earlier unpublished versions of the authentication branch are not
-supported; recreate those development databases.
+Main’s v5–v8 migrations retain their version numbers and SQL. Authentication adds one step, v9
+(`create_auth_tables`), which creates every auth table and its indexes and seeds the built-in
+`localdb-cli` OAuth2 client:
 
-Auth migration v11 (`add_pending_bootstrap`) adds the first-admin recovery marker without
-reindexing. Downgrading v11 to v10 removes only that marker, preserving users, credentials, grants,
-invites, and indexed content. Finish pending setup before downgrading; v10 cannot resume an
-interrupted v11 bootstrap automatically.
+- `users`, `auth_tokens` (API keys and sessions, with `family_id`/`rotated_from` for refresh
+  rotation and `minted_by_family` for the session family active when the credential was minted),
+  `oauth_clients`, `auth_codes` (with the same `minted_by_family` ancestry and
+  `idx_auth_codes_client`, so dynamic client registration's unused-client probes use an index rather
+  than scanning every code ever issued), `auth_compromised_families` (every family a compromise
+  sweep has revoked), `store_grants`, `invites`, `access_requests` (with `collected_at`, the
+  closed-invite collected-exactly-once guard), and `pending_bootstrap` (an interrupted first-admin
+  setup kept for recovery).
 
-Auth migration v12 (`add_session_ancestry`) adds `auth_tokens.minted_by_family` and its index (the
-session family active when an API key or session was minted, if any), `auth_codes.minted_by_family`
-(the same ancestry carried on an authorization code so a session created by redeeming one inherits
-it), and `auth_compromised_families` (a durable marker of every family a compromise sweep has
-already revoked). Together these let refresh-token reuse-detected family revocation reach every
-session and key descended from a stolen credential — including a whole new session created by
-authorizing with it — and refuse to mint anything new from an already-compromised ancestor. No
-reindexing. Downgrading v12 to v11 drops the table and both columns, which means all of this
-ancestry is forgotten: a session or key minted under a credential that gets compromised _after_ the
-downgrade is no longer revoked alongside it, and a revoked family no longer refuses new mints under
-it.
-
-Auth migration v13 (`index_auth_codes_client`) adds `idx_auth_codes_client` on
-`auth_codes(client_id)`. Dynamic client registration's unused-client prune, unused-client count and
-oldest-unused eviction each probe `auth_codes` by `client_id` once per registered client inside one
-write transaction, and authorization codes are never deleted (a code's existence is the "client was
-used" signal), so without the index each probe scans every code ever issued. Fast DDL, no
-reindexing; downgrading v13 to v12 only drops the index.
+A populated v8 database upgrades without reindexing. Downgrading v9 to v8 drops every auth table, so
+all auth state — users, credentials, grants, invites, access requests, compromise markers and
+pending setup — is removed together while indexed content is preserved. A later upgrade starts from
+empty auth tables; nothing collected, consumed or revoked before the downgrade comes back.

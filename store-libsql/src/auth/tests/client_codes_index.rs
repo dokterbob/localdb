@@ -101,21 +101,23 @@ async fn create_schema_indexes_auth_codes_client_and_probes_use_it() {
     assert_probes_use_index(&conn).await;
 }
 
+/// A pre-auth (v8) database migrated to head gets the index from the auth
+/// tables' own migration step, and the probes use it there too.
 #[tokio::test]
-async fn migrating_v12_database_to_head_adds_auth_codes_client_index() {
+async fn migrating_v8_database_to_head_adds_auth_codes_client_index() {
     let dir = tempdir().unwrap();
-    let path = dir.path().join("v12.db");
+    let path = dir.path().join("v8.db");
     {
         let (_db, conn) = open_conn(&path).await;
         create_baseline_schema(&conn, &ctx()).await.unwrap();
         let chain = migrations();
-        let v12 = (12 - BASELINE_VERSION) as usize;
-        apply_pending(&conn, &chain[..v12], &ctx()).await.unwrap();
+        let v8 = (8 - BASELINE_VERSION) as usize;
+        apply_pending(&conn, &chain[..v8], &ctx()).await.unwrap();
         assert!(!index_exists(&conn, INDEX).await);
     }
 
     let report = crate::migrate_store(&path, &ctx(), false).await.unwrap();
-    assert_eq!(report.from_version, 12);
+    assert_eq!(report.from_version, 8);
     assert_eq!(report.to_version, head_version_current());
 
     let (_db, conn) = open_conn(&path).await;

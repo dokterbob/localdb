@@ -220,8 +220,13 @@ fn add_conditional_get_validators_down(_ctx: &MigrationContext) -> Vec<String> {
     ]
 }
 
-/// `v9`: create the auth tables and seed the CLI OAuth client.
-/// `access_requests.collected_at` is deliberately added separately by v10.
+/// `v9`: create the auth tables and their indexes, and seed the built-in
+/// CLI OAuth client.
+///
+/// Every statement here is byte-for-byte identical to its counterpart in
+/// `schema::create_auth_tables`: the write-twice drift guard compares
+/// `sqlite_master.sql` exactly as SQLite stored it, which is this source
+/// text, whitespace included.
 fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
     vec![
         "CREATE TABLE IF NOT EXISTS users (
@@ -232,20 +237,24 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
         )"
         .to_string(),
         "CREATE TABLE IF NOT EXISTS auth_tokens (
-            id            TEXT PRIMARY KEY NOT NULL,
-            user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            kind          TEXT NOT NULL,
-            secret_hash   TEXT NOT NULL UNIQUE,
-            expires_at    TEXT,
-            last_used_at  TEXT,
-            revoked_at    TEXT,
-            created_at    TEXT NOT NULL,
-            family_id     TEXT,
-            rotated_from  TEXT
+            id               TEXT PRIMARY KEY NOT NULL,
+            user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind             TEXT NOT NULL,
+            secret_hash      TEXT NOT NULL UNIQUE,
+            expires_at       TEXT,
+            last_used_at     TEXT,
+            revoked_at       TEXT,
+            created_at       TEXT NOT NULL,
+            family_id        TEXT,
+            rotated_from     TEXT,
+            minted_by_family TEXT
         )"
         .to_string(),
         "CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id)".to_string(),
         "CREATE INDEX IF NOT EXISTS idx_auth_tokens_family ON auth_tokens(family_id)".to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_minted_by_family \
+         ON auth_tokens(minted_by_family)"
+            .to_string(),
         "CREATE TABLE IF NOT EXISTS oauth_clients (
             id            TEXT PRIMARY KEY NOT NULL,
             client_name   TEXT,
@@ -259,9 +268,8 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
         // `/authorize` issues a code for it. This is DML, not DDL, so it
         // produces no `sqlite_master` row and doesn't participate in the
         // write-twice drift guard — `schema::create_auth_tables` fires the
-        // identical `INSERT OR IGNORE` for a fresh store; every existing v5
-        // store gets it here via `db migrate`. Idempotent, so both firing is
-        // safe regardless of which path a given store took.
+        // identical `INSERT OR IGNORE` for a fresh store. Idempotent, so both
+        // firing is safe regardless of which path a given store took.
         "INSERT OR IGNORE INTO oauth_clients (id, client_name, redirect_uris, created_at) \
          VALUES ('localdb-cli', 'localdb CLI', '[]', '1970-01-01T00:00:00Z')"
             .to_string(),
@@ -275,7 +283,14 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
             redirect_uri          TEXT NOT NULL,
             expires_at            TEXT NOT NULL,
             consumed_at           TEXT,
-            created_at            TEXT NOT NULL
+            created_at            TEXT NOT NULL,
+            minted_by_family      TEXT
+        )"
+        .to_string(),
+        "CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)".to_string(),
+        "CREATE TABLE IF NOT EXISTS auth_compromised_families (
+            family_id      TEXT PRIMARY KEY NOT NULL,
+            compromised_at TEXT NOT NULL
         )"
         .to_string(),
         "CREATE TABLE IF NOT EXISTS store_grants (
@@ -300,7 +315,6 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
             created_at   TEXT NOT NULL
         )"
         .to_string(),
-        // v9 shape: `collected_at` is added by v10 below.
         "CREATE TABLE IF NOT EXISTS access_requests (
             id                 TEXT PRIMARY KEY NOT NULL,
             invite_id          TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
@@ -309,91 +323,41 @@ fn create_auth_tables_up(_ctx: &MigrationContext) -> Vec<String> {
             state              TEXT NOT NULL DEFAULT 'pending',
             resulting_user_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
             created_at         TEXT NOT NULL,
-            decided_at         TEXT
+            decided_at         TEXT,
+            collected_at       TEXT
         )"
         .to_string(),
         "CREATE INDEX IF NOT EXISTS idx_access_requests_invite ON access_requests(invite_id)"
             .to_string(),
+        "CREATE TABLE IF NOT EXISTS pending_bootstrap (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            user_id   TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+        )"
+        .to_string(),
     ]
 }
 
-/// `v9`'s down: drop the 7 auth tables. `DROP TABLE` drops its own indexes
-/// automatically, so no separate `DROP INDEX` statements are needed.
-/// Children-before-parents ordering (every FK here is in fact
-/// `CASCADE`/`SET NULL`, so order isn't strictly required, but this is
-/// FK-safe regardless) — mirrors
-/// `store-libsql/tests/real_migrations.rs`'s `v5_create_auth_tables_down`.
+/// `v9`'s down: drop every auth table, which takes every auth row with it —
+/// users, credentials, grants, invites, access requests, compromise markers
+/// and pending first-admin setup alike — so a downgraded store holds no auth
+/// state that a re-upgrade could resurrect half-spent. `DROP TABLE` drops a
+/// table's own indexes, so no separate `DROP INDEX` statements are needed.
+/// Tables are dropped children before parents (`access_requests`,
+/// `auth_codes`, `store_grants` and `pending_bootstrap` reference `users`,
+/// `invites` or `oauth_clients`; `auth_tokens` references `users`), so the
+/// implicit row delete `DROP TABLE` performs never trips a foreign key.
 fn create_auth_tables_down(_ctx: &MigrationContext) -> Vec<String> {
     vec![
-        "DROP TABLE auth_codes".to_string(),
         "DROP TABLE access_requests".to_string(),
+        "DROP TABLE auth_codes".to_string(),
         "DROP TABLE store_grants".to_string(),
+        "DROP TABLE pending_bootstrap".to_string(),
+        "DROP TABLE auth_compromised_families".to_string(),
         "DROP TABLE auth_tokens".to_string(),
         "DROP TABLE invites".to_string(),
         "DROP TABLE oauth_clients".to_string(),
         "DROP TABLE users".to_string(),
     ]
-}
-
-/// `v10`: guard closed-invite credential collection with an atomic marker.
-fn add_access_requests_collected_at_column_up(_ctx: &MigrationContext) -> Vec<String> {
-    vec!["ALTER TABLE access_requests ADD COLUMN collected_at TEXT".to_string()]
-}
-
-fn add_access_requests_collected_at_column_down(_ctx: &MigrationContext) -> Vec<String> {
-    vec!["ALTER TABLE access_requests DROP COLUMN collected_at".to_string()]
-}
-
-/// `v12`: tags an API key or session with the session family (if any)
-/// active when it was minted, carries that same ancestry onto an
-/// authorization code so a session created by redeeming one inherits it,
-/// and records every family a compromise sweep has already revoked so a
-/// racing or later insert under it is refused
-/// (`AuthStore::revoke_compromised_family`, `AuthStore::insert_token`) —
-/// closing the residual gaps where a stolen session could mint a
-/// permanent, un-revocable API key, or authorize a whole new session that
-/// reuse detection on the original couldn't reach.
-fn add_session_ancestry_up(_ctx: &MigrationContext) -> Vec<String> {
-    vec![
-        "ALTER TABLE auth_tokens ADD COLUMN minted_by_family TEXT".to_string(),
-        "CREATE INDEX IF NOT EXISTS idx_auth_tokens_minted_by_family \
-         ON auth_tokens(minted_by_family)"
-            .to_string(),
-        "ALTER TABLE auth_codes ADD COLUMN minted_by_family TEXT".to_string(),
-        // Byte-for-byte identical to `schema::create_auth_tables`'s literal
-        // (the write-twice drift guard compares `sqlite_master.sql` as
-        // SQLite stored it, which is this exact source text, not a
-        // normalized form) — unlike the `ALTER TABLE` splices above, a
-        // brand-new `CREATE TABLE` has no SQLite-rewritten shape to match,
-        // so the two copies must simply agree verbatim.
-        "CREATE TABLE IF NOT EXISTS auth_compromised_families (
-            family_id      TEXT PRIMARY KEY NOT NULL,
-            compromised_at TEXT NOT NULL
-        )"
-        .to_string(),
-    ]
-}
-
-fn add_session_ancestry_down(_ctx: &MigrationContext) -> Vec<String> {
-    vec![
-        "DROP TABLE auth_compromised_families".to_string(),
-        "ALTER TABLE auth_codes DROP COLUMN minted_by_family".to_string(),
-        "DROP INDEX IF EXISTS idx_auth_tokens_minted_by_family".to_string(),
-        "ALTER TABLE auth_tokens DROP COLUMN minted_by_family".to_string(),
-    ]
-}
-
-/// `v13`: indexes `auth_codes.client_id`. `POST /register`'s
-/// prune/evict-then-insert runs three correlated `NOT EXISTS (SELECT 1 FROM
-/// auth_codes WHERE auth_codes.client_id = oauth_clients.id)` probes inside
-/// one write transaction; authorization codes are never deleted, so without
-/// this index each probe scans every code ever issued, once per client.
-fn index_auth_codes_client_up(_ctx: &MigrationContext) -> Vec<String> {
-    vec!["CREATE INDEX IF NOT EXISTS idx_auth_codes_client ON auth_codes(client_id)".to_string()]
-}
-
-fn index_auth_codes_client_down(_ctx: &MigrationContext) -> Vec<String> {
-    vec!["DROP INDEX IF EXISTS idx_auth_codes_client".to_string()]
 }
 
 /// The real migration registry.
@@ -470,55 +434,13 @@ pub fn migrations() -> Vec<Migration> {
         Migration {
             version: BASELINE_VERSION + 5,
             name: "create_auth_tables",
-            summary: "adds the 7 auth tables (users, auth_tokens, oauth_clients, auth_codes, \
-                      store_grants, invites, access_requests) and their indexes, plus the \
-                      built-in localdb-cli OAuth2 client seed row",
+            summary: "adds the 9 auth tables (users, auth_tokens, oauth_clients, auth_codes, \
+                      auth_compromised_families, store_grants, invites, access_requests, \
+                      pending_bootstrap) and their indexes, plus the built-in localdb-cli \
+                      OAuth2 client seed row; downgrading past it drops every auth table and \
+                      all auth state with it",
             up: Up::Sql(create_auth_tables_up),
             down: Down::Sql(create_auth_tables_down),
-            needs_reindex: false,
-        },
-        Migration {
-            version: BASELINE_VERSION + 6,
-            name: "add_access_requests_collected_at_column",
-            summary: "adds access_requests.collected_at, the closed-mode invite-polling \
-                      collected-exactly-once guard",
-            up: Up::Sql(add_access_requests_collected_at_column_up),
-            down: Down::Sql(add_access_requests_collected_at_column_down),
-            needs_reindex: false,
-        },
-        Migration {
-            version: BASELINE_VERSION + 7,
-            name: "add_pending_bootstrap",
-            summary: "retain interrupted first-admin setup for recovery",
-            up: Up::Sql(|_| {
-                vec!["CREATE TABLE IF NOT EXISTS pending_bootstrap (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE)".into()]
-            }),
-            down: Down::Sql(|_| vec!["DROP TABLE pending_bootstrap".into()]),
-            needs_reindex: false,
-        },
-        Migration {
-            version: BASELINE_VERSION + 8,
-            name: "add_session_ancestry",
-            summary: "adds auth_tokens.minted_by_family and its index (the session family active \
-                      when an API key or session was minted, if any), auth_codes.minted_by_family \
-                      (the same ancestry carried on an authorization code), and \
-                      auth_compromised_families (a durable marker of every family a compromise \
-                      sweep has already revoked), so reuse-detected family revocation reaches \
-                      every session and key descended from a stolen credential — including a \
-                      session created by authorizing with it — and refuses to mint a new one \
-                      from an already-compromised ancestor",
-            up: Up::Sql(add_session_ancestry_up),
-            down: Down::Sql(add_session_ancestry_down),
-            needs_reindex: false,
-        },
-        Migration {
-            version: BASELINE_VERSION + 9,
-            name: "index_auth_codes_client",
-            summary: "adds idx_auth_codes_client on auth_codes(client_id), so dynamic client \
-                      registration's unused-client prune and eviction look up each client's \
-                      authorization codes by index instead of scanning every code ever issued",
-            up: Up::Sql(index_auth_codes_client_up),
-            down: Down::Sql(index_auth_codes_client_down),
             needs_reindex: false,
         },
     ]

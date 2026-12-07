@@ -29,7 +29,6 @@ pub async fn create_schema(
     create_sync_state(conn).await?;
     create_credentials(conn).await?;
     create_auth_tables(conn).await?;
-    conn.execute("CREATE TABLE IF NOT EXISTS pending_bootstrap (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE)", ()).await?;
     Ok(())
 }
 
@@ -322,15 +321,15 @@ async fn create_credentials(conn: &Connection) -> Result<(), libsql::Error> {
 }
 
 /// DDL for the auth subsystem: `users`, `auth_tokens`, `oauth_clients`,
-/// `auth_codes`, `store_grants`, `invites`, `access_requests`.
+/// `auth_codes`, `auth_compromised_families`, `store_grants`, `invites`,
+/// `access_requests` and `pending_bootstrap`, plus their indexes.
 ///
-/// Shared verbatim between fresh `create_schema` and the chain migration
-/// framework's `v6` entry (`create_auth_tables`,
+/// Every statement is byte-for-byte identical to the chain migration
+/// framework's `v9` entry (`create_auth_tables`,
 /// `store-libsql/src/migrations/chain.rs`) so both paths converge on an
-/// identical schema (the write-twice rule — see `docs/migrations.md`).
-/// All seven tables' DDL ships in this one migration, so the auth feature
-/// needs only one chain entry regardless of how many of its Rust-side
-/// pieces land afterward.
+/// identical schema (the write-twice rule — see `docs/migrations.md`): the
+/// drift guard compares `sqlite_master.sql` as SQLite stored it, which is the
+/// source text, whitespace included.
 async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS users (
@@ -343,28 +342,20 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
-    // The trailing `, minted_by_family TEXT)` (rather than a normally
-    // formatted `minted_by_family TEXT` column on its own indented line) is
-    // deliberate, not a typo: `PRAGMA user_version`-migrated stores get
-    // this column via chain.rs's `ALTER TABLE auth_tokens ADD COLUMN
-    // minted_by_family TEXT`, and SQLite's `ADD COLUMN` splices the new
-    // column definition in verbatim immediately before the original
-    // statement's closing parenthesis rather than reformatting the whole
-    // statement — see the identical convention on `access_requests` below
-    // for the fuller explanation.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS auth_tokens (
-            id            TEXT PRIMARY KEY NOT NULL,
-            user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            kind          TEXT NOT NULL,
-            secret_hash   TEXT NOT NULL UNIQUE,
-            expires_at    TEXT,
-            last_used_at  TEXT,
-            revoked_at    TEXT,
-            created_at    TEXT NOT NULL,
-            family_id     TEXT,
-            rotated_from  TEXT
-        , minted_by_family TEXT)",
+            id               TEXT PRIMARY KEY NOT NULL,
+            user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind             TEXT NOT NULL,
+            secret_hash      TEXT NOT NULL UNIQUE,
+            expires_at       TEXT,
+            last_used_at     TEXT,
+            revoked_at       TEXT,
+            created_at       TEXT NOT NULL,
+            family_id        TEXT,
+            rotated_from     TEXT,
+            minted_by_family TEXT
+        )",
         (),
     )
     .await?;
@@ -390,9 +381,7 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
 
     // OAuth2 dynamic client registration (RFC 7591): `server/src/auth/register.rs`'s
     // `/register` route calls `AuthService::register_client`, which inserts a
-    // row here via `create_oauth_client`. The table ships in this same
-    // migration as the rest of the auth feature so it needs only one chain
-    // entry (D13) regardless of when the write path landed.
+    // row here via `create_oauth_client`.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS oauth_clients (
             id            TEXT PRIMARY KEY NOT NULL,
@@ -412,17 +401,13 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     // `/authorize` issues a code for it; `redirect_uris` is left empty here
     // since the actual policy is enforced in `core`, not read from this row.
     conn.execute(
-        "INSERT OR IGNORE INTO oauth_clients (id, client_name, redirect_uris, created_at)
+        "INSERT OR IGNORE INTO oauth_clients (id, client_name, redirect_uris, created_at) \
          VALUES ('localdb-cli', 'localdb CLI', '[]', '1970-01-01T00:00:00Z')",
         (),
     )
     .await?;
 
     // OAuth2 authorization codes (code+PKCE flow, `server/src/auth/oauth.rs`).
-    // The trailing `, minted_by_family TEXT)` follows the same splice
-    // convention as `auth_tokens.minted_by_family` above: a
-    // `PRAGMA user_version`-migrated store gets this column via chain.rs's
-    // `ALTER TABLE auth_codes ADD COLUMN minted_by_family TEXT`.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS auth_codes (
             id                    TEXT PRIMARY KEY NOT NULL,
@@ -434,8 +419,9 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
             redirect_uri          TEXT NOT NULL,
             expires_at            TEXT NOT NULL,
             consumed_at           TEXT,
-            created_at            TEXT NOT NULL
-        , minted_by_family TEXT)",
+            created_at            TEXT NOT NULL,
+            minted_by_family      TEXT
+        )",
         (),
     )
     .await?;
@@ -502,17 +488,8 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
     )
     .await?;
 
-    // The trailing `, collected_at TEXT)` (rather than a normally formatted
-    // `collected_at TEXT` column on its own indented line) is deliberate,
-    // not a typo: `PRAGMA user_version`-migrated stores get this column via
-    // chain.rs's `v7` `ALTER TABLE access_requests ADD COLUMN collected_at
-    // TEXT`, and SQLite's `ADD COLUMN` splices the new column definition in
-    // verbatim immediately before the original statement's closing
-    // parenthesis rather than reformatting the whole statement. To satisfy
-    // the write-twice drift guard (`sqlite_master.sql` must be byte-for-byte
-    // identical between a fresh `create_schema` and baseline+chain), this
-    // literal reproduces that exact splice rather than the "natural"
-    // formatting a human would otherwise write.
+    // `collected_at` is the closed-mode invite poll's collected-exactly-once
+    // guard, set in the same transaction that mints the credential.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS access_requests (
             id                 TEXT PRIMARY KEY NOT NULL,
@@ -522,14 +499,26 @@ async fn create_auth_tables(conn: &Connection) -> Result<(), libsql::Error> {
             state              TEXT NOT NULL DEFAULT 'pending',
             resulting_user_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
             created_at         TEXT NOT NULL,
-            decided_at         TEXT
-        , collected_at TEXT)",
+            decided_at         TEXT,
+            collected_at       TEXT
+        )",
         (),
     )
     .await?;
 
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_access_requests_invite ON access_requests(invite_id)",
+        (),
+    )
+    .await?;
+
+    // Marker of an interrupted first-admin setup, kept so the setup can be
+    // recovered; the `singleton` check allows at most one row.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pending_bootstrap (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            user_id   TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE
+        )",
         (),
     )
     .await?;

@@ -808,7 +808,7 @@ inserting a newly validated registration, `AuthService::register_client` (via
    `client_id`), the earliest point in the OAuth2 flow this schema records client activity at,
    strictly before any token is ever minted from that code; no new column was needed. Because codes
    are never deleted, every "never completed an authorization" probe in steps 1-3 looks codes up by
-   `idx_auth_codes_client` (schema v13) rather than scanning the whole table per client.
+   `idx_auth_codes_client` (schema v9) rather than scanning the whole table per client.
 2. If the table is still at or past the cap, evict exactly as many of the oldest dynamically
    registered clients that have never completed an authorization (ties broken by `id`) as it takes
    for the table to land at the cap once the new registration is inserted —
