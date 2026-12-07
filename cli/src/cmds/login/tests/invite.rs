@@ -61,6 +61,62 @@ async fn perform_invite_login_open_mode_persists_api_key_and_creates_user() {
     );
 }
 
+/// A blank `--name` is refused before the redeem request, so the one-use
+/// invite stays unspent and no user is created: the same invite then
+/// redeems under a valid name.
+#[tokio::test]
+async fn perform_invite_login_with_a_blank_name_spends_nothing() {
+    let (dir, state, base_url) = spawn_test_daemon().await;
+    let admin = state
+        .auth()
+        .create_user("admin", Role::Admin)
+        .await
+        .unwrap();
+    let issued = state
+        .auth()
+        .create_invite(
+            localdb_core::auth::InviteMode::Open,
+            &[],
+            1,
+            None,
+            &admin.id,
+        )
+        .await
+        .unwrap();
+    let ctx = ctx_for(&dir);
+    let users_before = state.auth_store().list_users().await.unwrap().len();
+
+    let result = perform_invite_login(
+        &ctx,
+        &base_url,
+        &issued.secret,
+        Some("   "),
+        std::time::Duration::from_millis(10),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::InvalidRequest { .. })),
+        "a blank explicit name must be a usage error"
+    );
+    assert!(
+        state.auth_store().list_users().await.unwrap().len() == users_before,
+        "a refused name must create no user"
+    );
+
+    let retry = perform_invite_login(
+        &ctx,
+        &base_url,
+        &issued.secret,
+        Some("newbie"),
+        std::time::Duration::from_millis(10),
+    )
+    .await;
+    assert!(
+        retry.is_ok(),
+        "the one-use invite must still be unspent after the refused name"
+    );
+}
+
 #[tokio::test]
 async fn perform_invite_login_open_mode_wrong_token_fails() {
     let (dir, _state, base_url) = spawn_test_daemon().await;

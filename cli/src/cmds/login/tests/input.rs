@@ -249,3 +249,50 @@ async fn the_daemon_url_env_override_needs_no_config_file() {
         "--url still wins over the environment"
     );
 }
+
+/// The OS login name stands in only for an omitted `--name`: an explicit
+/// name that is blank, or fails the user-name rule some other way, is a
+/// usage error even when the environment would supply a valid name.
+#[test]
+fn an_explicit_invalid_name_never_falls_back_to_the_os_login_name() {
+    for (case, name) in [
+        ("empty", ""),
+        ("blank", "   "),
+        ("control character", "al\u{7}ice"),
+        ("user id shape", "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        ("dot segment", ".."),
+    ] {
+        let Err(error) = resolve_requested_name_with(Some(name), || Some("alice".to_string()))
+        else {
+            panic!("case {case}: the explicit name must be refused");
+        };
+        assert!(
+            matches!(error, Error::InvalidRequest { .. }),
+            "case {case}: expected invalid_request"
+        );
+        assert!(error.exit_code() == 2, "case {case}: expected exit 2");
+    }
+}
+
+#[test]
+fn the_requested_name_is_the_trimmed_explicit_name_else_the_os_login_name() {
+    let os_alice = || Some("alice".to_string());
+    assert_eq!(
+        resolve_requested_name_with(Some("  bob  "), os_alice).unwrap(),
+        "bob"
+    );
+    assert_eq!(
+        resolve_requested_name_with(None, os_alice).unwrap(),
+        "alice"
+    );
+    assert_eq!(
+        resolve_requested_name_with(None, || Some(" alice\t".to_string())).unwrap(),
+        "alice"
+    );
+    for (case, os_name) in [("unset", None), ("blank", Some("  ".to_string()))] {
+        let Err(error) = resolve_requested_name_with(None, || os_name) else {
+            panic!("case {case}: with no name at all the login must be refused");
+        };
+        assert!(error.exit_code() == 2, "case {case}: expected exit 2");
+    }
+}

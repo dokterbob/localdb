@@ -243,6 +243,44 @@ fn login_invite_from_a_pipe_reads_the_first_line_without_a_prompt() {
     assert_eq!(body["requested_name"], "alice");
 }
 
+/// An explicit `--name` that is blank is a usage error (exit 2) even with
+/// `$USER`/`%USERNAME%` set: it never falls back to the OS login name, and
+/// it is refused before any daemon is contacted, so no invite is spent. The
+/// test-owned listener at `--url` must never see a connection.
+#[test]
+fn login_invite_with_a_blank_name_exits_2_without_contacting_the_daemon() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let dir = TempDir::new().unwrap();
+    for name in ["", "   "] {
+        let output = cmd_with_dir(&dir)
+            .env("USER", "alice")
+            .env("USERNAME", "alice")
+            .args([
+                "login",
+                "--url",
+                &base_url,
+                "--invite",
+                "ldb_invite-unspent",
+                "--name",
+                name,
+            ])
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{name:?}: a blank explicit --name must be a usage error"
+        );
+    }
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "a refused name must not contact the daemon"
+    );
+}
+
 /// `--invite -` with nothing on stdin is a usage error (exit 2).
 #[test]
 fn login_invite_from_an_empty_pipe_is_a_usage_error() {

@@ -75,6 +75,14 @@ pub(crate) async fn run_login_async(
         exit_err(&e, ctx.json);
     }
 
+    // The invitee's name is checked before anything else can contact a
+    // daemon or read the token, so a name the daemon would refuse is a
+    // usage error that leaves the invite unspent.
+    let requested_name = match invite.map(|_| resolve_requested_name(name)).transpose() {
+        Ok(requested_name) => requested_name,
+        Err(e) => exit_err(&e, ctx.json),
+    };
+
     let base_url = resolve_login_base_url(ctx, url).await;
 
     if let Some(token) = invite {
@@ -90,7 +98,7 @@ pub(crate) async fn run_login_async(
             ctx,
             &base_url,
             &token,
-            name,
+            requested_name.as_deref(),
             std::time::Duration::from_secs(1),
         )
         .await
@@ -330,27 +338,38 @@ fn credentials_file_ready(ctx: &CliContext, action: &str) -> Result<std::path::P
 /// The requested user name for an invite redemption: `--name` if given,
 /// else the OS login name (`$USER`/`%USERNAME%`) as a friendly default so
 /// the common case doesn't require typing a name twice (once to log into
-/// the OS, once to join localdb). Empty/missing either way is a usage
-/// error (exit 2) — there is no further fallback that wouldn't be
-/// surprising.
+/// the OS, once to join localdb). The OS name stands in only for an omitted
+/// `--name`: an explicit one is the caller's choice, so one that is blank
+/// (or otherwise fails `validate_user_name`) is a usage error (exit 2)
+/// rather than a reason to join under some other name. Either way the name
+/// is validated here, before the daemon is contacted, so a rejected name
+/// never spends the invite.
 fn resolve_requested_name(name: Option<&str>) -> Result<String, Error> {
-    if let Some(n) = name {
-        let trimmed = n.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
-    }
-    if let Some(n) = std::env::var("USER")
-        .ok()
-        .or_else(|| std::env::var("USERNAME").ok())
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Ok(n.trim().to_string());
-    }
-    Err(Error::InvalidRequest {
-        message: "no name given and none could be inferred from the environment; pass --name"
-            .to_string(),
+    resolve_requested_name_with(name, || {
+        std::env::var("USER")
+            .ok()
+            .or_else(|| std::env::var("USERNAME").ok())
     })
+}
+
+/// [`resolve_requested_name`] with the OS login-name lookup injected, so a
+/// test can pin what the environment would supply without mutating the
+/// process environment.
+fn resolve_requested_name_with(
+    name: Option<&str>,
+    os_login_name: impl FnOnce() -> Option<String>,
+) -> Result<String, Error> {
+    let name = match name {
+        Some(n) => n.to_string(),
+        None => os_login_name()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::InvalidRequest {
+                message: "no name given and none could be inferred from the environment; \
+                          pass --name"
+                    .to_string(),
+            })?,
+    };
+    localdb_core::auth::validate_user_name(&name).map(str::to_string)
 }
 
 /// `localdb login --invite <token>` redeems the invite directly
