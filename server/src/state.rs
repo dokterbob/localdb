@@ -13,9 +13,9 @@ use localdb_core::{
     },
     get_document_detail_scoped,
     ingestion::now_rfc3339,
-    resolve_named_stores, store_factory, DeletionPolicy, DocumentDetail, DocumentInfo, Embedder,
-    Error, IndexJobScope, IndexJobStats, ProgressSink, SourceRow, Store, StoreBackend,
-    StoreBackendConfig, StoreRow, StoreVisibility,
+    store_factory, DeletionPolicy, DocumentDetail, DocumentInfo, Embedder, Error, IndexJobScope,
+    IndexJobStats, ProgressSink, SourceRow, Store, StoreBackend, StoreBackendConfig, StoreRow,
+    StoreVisibility,
 };
 use store_libsql::{LibsqlAuthStore, SqliteBackend};
 
@@ -715,16 +715,24 @@ impl AppState {
         source_row_to_record(source_row)
     }
 
-    /// List sources for a store.
-    pub async fn list_sources(&self, store_name: &str) -> Result<Vec<SourceRecord>, Error> {
-        let store = self
-            .inner
+    /// Look up a store's row by name.
+    ///
+    /// Returns `Error::StoreNotFound` if no store has that name. Handlers
+    /// resolve the name once through this (or `list_stores`) and hand the
+    /// row to the data calls below, so an authorization check and the data
+    /// it guards always concern the same store id.
+    pub async fn store_row(&self, name: &str) -> Result<StoreRow, Error> {
+        self.inner
             .backend
-            .get_store_by_name(store_name)
+            .get_store_by_name(name)
             .await?
             .ok_or_else(|| Error::StoreNotFound {
-                id: store_name.to_string(),
-            })?;
+                id: name.to_string(),
+            })
+    }
+
+    /// List the sources of an already-resolved store, by its id.
+    pub async fn list_sources(&self, store: &StoreRow) -> Result<Vec<SourceRecord>, Error> {
         self.inner
             .backend
             .list_sources(&store.id)
@@ -734,29 +742,22 @@ impl AppState {
             .collect()
     }
 
-    /// List a page of documents in a store, ordered by `uri`, optionally
-    /// filtered to a single source, plus the un-paginated total.
+    /// List a page of documents in an already-resolved store, ordered by
+    /// `uri`, optionally filtered to a single source, plus the un-paginated
+    /// total.
     ///
-    /// Returns `Error::StoreNotFound` if the store doesn't exist. An unknown
-    /// `source_id` is a pure filter, not an error — see
-    /// `StoreBackend::list_documents`'s doc comment. `limit`/`offset` are
-    /// forwarded to the backend, which performs the pagination in its own
-    /// query rather than this loading every document in the store.
+    /// Only `store.id` is consulted. An unknown `source_id` is a pure filter,
+    /// not an error — see `StoreBackend::list_documents`'s doc comment.
+    /// `limit`/`offset` are forwarded to the backend, which performs the
+    /// pagination in its own query rather than this loading every document
+    /// in the store.
     pub async fn list_documents(
         &self,
-        store_name: &str,
+        store: &StoreRow,
         source_id: Option<&str>,
         limit: Option<usize>,
         offset: usize,
     ) -> Result<(Vec<DocumentInfo>, u64), Error> {
-        let store = self
-            .inner
-            .backend
-            .get_store_by_name(store_name)
-            .await?
-            .ok_or_else(|| Error::StoreNotFound {
-                id: store_name.to_string(),
-            })?;
         let items = self
             .inner
             .backend
@@ -770,24 +771,19 @@ impl AppState {
         Ok((items, total))
     }
 
-    /// Look up a single document by id, optionally scoped to a caller-visible
-    /// set of store names.
+    /// Look up a single document by id, scoped to a caller-visible set of
+    /// already-resolved store ids.
     ///
-    /// `store_names` resolves through the same `resolve_named_stores` helper
-    /// `?store=` scoping uses elsewhere (`resolve_status_scope`) — an unknown
-    /// name is `Error::StoreNotFound` (→ 404). The resolved store ids are
-    /// then handed to `get_document_detail_scoped`, which applies its own
-    /// 0/1/many semantics: an empty list preserves the existing cross-store
-    /// ambiguity error, one id SQL-scopes the lookup, and more than one id
-    /// resolves unscoped followed by a membership check.
+    /// `get_document_detail_scoped` applies its own 0/1/many semantics: an
+    /// empty list preserves the cross-store ambiguity error, one id
+    /// SQL-scopes the lookup, and more than one id resolves unscoped followed
+    /// by a membership check.
     pub async fn get_document(
         &self,
         doc_id: &str,
-        store_names: &[String],
+        store_ids: &[String],
     ) -> Result<DocumentDetail, Error> {
-        let stores = resolve_named_stores(self.backend(), store_names).await?;
-        let store_ids: Vec<String> = stores.into_iter().map(|s| s.id).collect();
-        get_document_detail_scoped(self.backend(), doc_id, &store_ids, true).await
+        get_document_detail_scoped(self.backend(), doc_id, store_ids, true).await
     }
 
     /// Remove a source by ID.

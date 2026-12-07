@@ -770,7 +770,7 @@ async fn get_document_explicit_unreadable_store_still_returns_403() {
 /// decide between "not found" and "ambiguous", so a hidden-but-ambiguous id
 /// surfaced as `400 invalid_request` instead, and its message named the
 /// document as existing elsewhere. This is the two-or-more-readable-stores
-/// case (`readable_store_names` returns 2 names, no `?store=` param); the
+/// case (`readable_stores` returns 2 stores, no `?store=` param); the
 /// zero-readable-stores case is already covered by
 /// `get_document_without_store_grant_and_no_store_param_returns_404_not_403`.
 #[tokio::test]

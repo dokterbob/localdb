@@ -129,7 +129,7 @@ pub async fn get_status(
         // store's source listing failing (e.g. a corrupt or mid-migration
         // store) must not blank out the whole status report — it simply
         // doesn't contribute to `source_count`.
-        if let Ok(sources) = state.list_sources(&store.name).await {
+        if let Ok(sources) = state.list_sources(store).await {
             source_count += sources.len();
         }
 

@@ -66,7 +66,10 @@ async fn add_and_list_sources() {
         .await
         .unwrap();
 
-    let sources = state.list_sources("notes").await.unwrap();
+    let sources = state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap();
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].id, source.id);
 }
@@ -125,7 +128,10 @@ async fn remove_source_succeeds() {
         .await
         .unwrap();
     state.remove_source(&source.id).await.unwrap();
-    let sources = state.list_sources("notes").await.unwrap();
+    let sources = state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap();
     assert!(sources.is_empty());
 }
 
@@ -233,16 +239,55 @@ async fn remove_store_cascades_sources() {
         .await
         .unwrap();
 
-    let before = state.list_sources("scratch").await.unwrap();
+    let row = state.store_row("scratch").await.unwrap();
+    let before = state.list_sources(&row).await.unwrap();
     assert_eq!(before.len(), 2);
 
     state.remove_store("scratch").await.unwrap();
     assert!(
         matches!(
-            state.list_sources("scratch").await,
+            state.store_row("scratch").await,
             Err(Error::StoreNotFound { .. })
         ),
-        "removed store should not list sources"
+        "removed store should no longer resolve by name"
+    );
+    assert!(
+        state.list_sources(&row).await.unwrap().is_empty(),
+        "the removed store's sources should be gone with it"
     );
     assert!(state.backend().list_stores().await.unwrap().is_empty());
+}
+
+/// The data calls consult only the row they are handed: a row carrying
+/// `notes`' name but `other`'s id lists `other`'s (empty) sources and
+/// documents, never `notes`'. A handler's authorization check and its data
+/// read therefore concern the same store even if a store were swapped under
+/// the same name between two lookups.
+#[tokio::test]
+async fn data_calls_use_the_passed_rows_id_not_its_name() {
+    let (_dir, state) = make_state().await;
+    state.add_store("notes", "private").await.unwrap();
+    state.add_store("other", "private").await.unwrap();
+    state
+        .add_source(
+            "notes",
+            "path",
+            serde_json::json!({"root": "/tmp/notes"}),
+            "prose",
+            None,
+        )
+        .await
+        .unwrap();
+
+    let notes = state.store_row("notes").await.unwrap();
+    assert_eq!(state.list_sources(&notes).await.unwrap().len(), 1);
+
+    let swapped = localdb_core::StoreRow {
+        name: "notes".to_string(),
+        ..state.store_row("other").await.unwrap()
+    };
+    assert!(state.list_sources(&swapped).await.unwrap().is_empty());
+    let (docs, total) = state.list_documents(&swapped, None, None, 0).await.unwrap();
+    assert!(docs.is_empty());
+    assert_eq!(total, 0);
 }

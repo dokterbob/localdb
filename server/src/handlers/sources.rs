@@ -6,7 +6,6 @@ use axum::{
 use serde::Deserialize;
 
 use localdb_core::auth::Principal;
-use localdb_core::types::StoreVisibility;
 use localdb_core::Error as CoreError;
 
 use super::{parse_cursor, parse_limit, require_principal, PaginatedList, PaginationParams};
@@ -26,9 +25,8 @@ pub async fn list_sources(
     let offset = parse_cursor(pagination.cursor.as_deref())?;
     let limit = parse_limit(pagination.limit)?;
 
-    let store = state.get_store_by_name(&store_name).await?;
-    let visibility = StoreVisibility::parse(&store.visibility).unwrap_or(StoreVisibility::Private);
-    if !principal.can_read_store(&store.name, visibility) {
+    let store = state.store_row(&store_name).await?;
+    if !principal.can_read_store(&store.name, store.visibility.clone()) {
         return Err(ApiError(CoreError::Forbidden {
             message: format!(
                 "user '{}' cannot read sources of store '{store_name}'",
@@ -37,7 +35,7 @@ pub async fn list_sources(
         }));
     }
 
-    let all = state.list_sources(&store_name).await?;
+    let all = state.list_sources(&store).await?;
     let total = all.len();
     let page = all.into_iter().skip(offset).collect::<Vec<_>>();
     Ok(Json(PaginatedList::new(page, offset, limit, total)))

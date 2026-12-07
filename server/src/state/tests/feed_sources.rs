@@ -48,7 +48,11 @@ async fn add_feed_source_bad_url_is_rejected() {
         )
         .await;
     assert!(matches!(result, Err(Error::InvalidRequest { .. })));
-    assert!(state.list_sources("notes").await.unwrap().is_empty());
+    assert!(state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -68,7 +72,11 @@ async fn add_feed_source_max_entries_zero_is_rejected() {
         )
         .await;
     assert!(matches!(result, Err(Error::InvalidRequest { .. })));
-    assert!(state.list_sources("notes").await.unwrap().is_empty());
+    assert!(state
+        .list_sources(&state.store_row("notes").await.unwrap())
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -146,7 +154,14 @@ async fn add_source_same_url_across_kinds_is_rejected_known_limitation() {
         "expected InvalidRequest (duplicate URL across kinds), got: {:?}",
         result
     );
-    assert_eq!(state.list_sources("notes").await.unwrap().len(), 1);
+    assert_eq!(
+        state
+            .list_sources(&state.store_row("notes").await.unwrap())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
