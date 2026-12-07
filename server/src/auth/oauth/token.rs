@@ -164,15 +164,14 @@ async fn handle_auth_code_grant(state: &AppState, form: TokenForm) -> Response {
 
 /// An authorization-code exchange naming an unregistered `client_id`. A
 /// consumed code is still a replay — `client_id` is public, so naming an
-/// unknown one must not be a way around the sweep — and answers `400
-/// invalid_grant`, as a consumed code does whatever client presents it;
-/// any other code is left untouched and the request is `401
-/// invalid_client`.
+/// unknown one must not be a way around the sweep — and is swept here; any
+/// other code is left untouched. The answer is `401 invalid_client`
+/// whatever the code's state, so an unknown client cannot use the refusal
+/// to learn whether a code was redeemed.
 async fn unknown_client_response(state: &AppState, code: &str) -> Response {
     match state.auth().sweep_replayed_code(code).await {
-        Ok(true) => token_error(StatusCode::BAD_REQUEST, "invalid_grant", INVALID_CODE),
         Err(e) if crate::auth::is_internal_class_error(&e) => internal_token_error(),
-        Ok(false) | Err(_) => token_error(
+        Ok(()) | Err(_) => token_error(
             StatusCode::UNAUTHORIZED,
             "invalid_client",
             "unknown client_id",

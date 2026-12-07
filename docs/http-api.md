@@ -259,8 +259,10 @@ manually-typed client ID:
    Presenting a refresh token that a rotation already replaced is treated as theft and revokes the
    session, whichever `client_id` sends it. Likewise an authorization code is single-use: presenting
    it again while it is unexpired is `400 invalid_grant` and revokes the session the first exchange
-   obtained with it, since a replayed code has leaked — whatever `client_id` the replay names, even
-   an unregistered one.
+   obtained with it, since a replayed code has leaked — whatever `client_id` the replay names. A
+   replay naming an unregistered `client_id` revokes the session too, but is answered
+   `401 invalid_client` like any other request from an unknown client, so the answer does not reveal
+   whether the code was redeemed.
 
 **Base URL resolution.** `<base>` in every URL above is `server.public_url` when configured (trimmed
 of a trailing slash), or otherwise derived from the request's own `Host` header. Set

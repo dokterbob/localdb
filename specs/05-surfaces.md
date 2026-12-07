@@ -722,11 +722,11 @@ compromise closure of that session (its access and refresh tokens, keys minted u
 descendants, exactly as refresh-token reuse does) and answers `400 invalid_grant`. This holds
 whatever `client_id`, `redirect_uri` or `code_verifier` the replay carries (the consumed check runs
 before any of them) — even a `client_id` that names no registered client: an exchange naming an
-unknown client is `401 invalid_client` only when its code is not a consumed one; a consumed code is
-swept (if still unexpired) and answered `400 invalid_grant` like any other replay — and for a replay
-that loses the consume race to a concurrent exchange. The sweep marks the family compromised, and a
-token insert into a compromised family is refused like one naming it as `minted_by_family`, so a
-replay that lands before the first exchange inserts its tokens leaves no live session either. A
+unknown client still sweeps a consumed, unexpired code, but is always answered `401 invalid_client`,
+whatever the code's state, so the refusal never reveals whether the code was redeemed — and for a
+replay that loses the consume race to a concurrent exchange. The sweep marks the family compromised,
+and a token insert into a compromised family is refused like one naming it as `minted_by_family`, so
+a replay that lands before the first exchange inserts its tokens leaves no live session either. A
 consumed code presented after it expired is a stale credential: `invalid_grant`, no sweep.
 `POST /revoke` with an expired token (access, refresh or API key) answers `200` like any other
 invalid token (RFC 7009 §2.2) and revokes nothing — an expired refresh token cannot end the family's

@@ -12,7 +12,7 @@ use axum::{
     http::{Method, Request, StatusCode},
     Router,
 };
-use localdb_core::auth::Role;
+use localdb_core::auth::{AuthCodeRow, AuthStore as _, Role};
 use tower::ServiceExt;
 
 use common::{json_body, make_enforced_app, request_with_bearer};
@@ -344,9 +344,11 @@ async fn code_exchange_with_an_empty_parameter_is_invalid_request_and_spends_not
 
 /// A replay naming an unregistered client is still a replay: `client_id`
 /// is public, so an unknown one must not route around the sweep. The
-/// consumed code answers `invalid_grant` and its session is revoked.
+/// session minted from the code is revoked, yet the answer is the same
+/// `invalid_client` any unknown client gets, so it does not reveal that
+/// the code was redeemed.
 #[tokio::test]
-async fn replayed_code_naming_an_unknown_client_is_invalid_grant_and_revokes_the_session() {
+async fn replayed_code_naming_an_unknown_client_is_invalid_client_and_revokes_the_session() {
     let (_dir, state, app) = make_enforced_app().await;
     let (code, verifier) = authorize(app.clone(), &state, "replay-unknown-client").await;
     let first = exchange(app.clone(), &code, &verifier).await;
@@ -357,8 +359,8 @@ async fn replayed_code_naming_an_unknown_client_is_invalid_grant_and_revokes_the
 
     let (status, error) =
         error_of(exchange_as(app.clone(), &code, &verifier, "never-registered").await).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(error, "invalid_grant");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error, "invalid_client");
 
     assert_eq!(
         me_status(app.clone(), &access).await,
@@ -367,6 +369,56 @@ async fn replayed_code_naming_an_unknown_client_is_invalid_grant_and_revokes_the
     );
     let (status, _) = refresh(app, &refresh_token, Some(CLIENT_ID)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A consumed code that has since expired is a stale credential, not a
+/// leak: presented by an unknown client it is the same `invalid_client`,
+/// and the session it was redeemed into survives.
+#[tokio::test]
+async fn expired_consumed_code_naming_an_unknown_client_is_invalid_client_without_sweep() {
+    let (_dir, state, app) = make_enforced_app().await;
+    let user = state
+        .auth()
+        .create_user("unknown-client-expired", Role::Admin)
+        .await
+        .unwrap();
+    let (access, _refresh) = state
+        .auth()
+        .issue_session(&user.id, CLIENT_ID, None)
+        .await
+        .unwrap();
+    let (verifier, challenge) = localdb_core::auth::generate_pkce_pair();
+    let minted = localdb_core::auth::mint_secret();
+    state
+        .auth_store()
+        .create_auth_code(&AuthCodeRow {
+            id: "unknown-client-expired-code".to_string(),
+            client_id: CLIENT_ID.to_string(),
+            user_id: user.id.clone(),
+            code_hash: minted.hash.clone(),
+            code_challenge: challenge,
+            code_challenge_method: "S256".to_string(),
+            redirect_uri: REDIRECT_URI.to_string(),
+            expires_at: localdb_core::auth::rfc3339_from_now(-60),
+            consumed_at: Some(localdb_core::auth::rfc3339_from_now(-120)),
+            created_at: localdb_core::auth::rfc3339_from_now(-180),
+            minted_by_family: None,
+            issued_family_id: access.row.family_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    let (status, error) =
+        error_of(exchange_as(app.clone(), &minted.secret, &verifier, "never-registered").await)
+            .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error, "invalid_client");
+
+    assert_eq!(
+        me_status(app, &access.secret).await,
+        StatusCode::OK,
+        "an expired code's replay must not revoke the session it was redeemed into"
+    );
 }
 
 /// An unknown client presenting a code that was never redeemed is plain
