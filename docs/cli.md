@@ -33,15 +33,15 @@ Exit codes are stable API. See
 [specs/05-surfaces.md §5](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md#5-shared-error-taxonomy)
 for the full error taxonomy that drives them.
 
-| Code | Meaning                  | Example trigger                                                               |
-| ---- | ------------------------ | ----------------------------------------------------------------------------- |
-| `0`  | OK                       | Successful command                                                            |
-| `1`  | Internal error           | Bug or unrecoverable runtime failure                                          |
-| `2`  | Invalid usage or config  | Unknown subcommand, duplicate store, bad config file                          |
-| `3`  | Not found                | `store remove <name>` — store does not exist                                  |
-| `4`  | Conflict / locked        | `serve` when a daemon is already running on the same data dir                 |
-| `5`  | Unavailable              | Daemon unreachable (stale socket)                                             |
-| `6`  | Unauthorized / forbidden | Missing or invalid bearer token; token lacks the required role or store grant |
+| Code | Meaning                  | Example trigger                                                                           |
+| ---- | ------------------------ | ----------------------------------------------------------------------------------------- |
+| `0`  | OK                       | Successful command                                                                        |
+| `1`  | Internal error           | Bug or unrecoverable runtime failure                                                      |
+| `2`  | Invalid usage or config  | Unknown subcommand, duplicate store, bad config file                                      |
+| `3`  | Not found                | `store remove <name>` — store does not exist                                              |
+| `4`  | Conflict / locked        | `serve` when a daemon is already running on the same data dir                             |
+| `5`  | Unavailable              | `job list` with no daemon running, or `LOCALDB_DAEMON_URL` pointing where nothing listens |
+| `6`  | Unauthorized / forbidden | Missing or invalid bearer token; token lacks the required role or store grant             |
 
 ---
 
@@ -272,6 +272,8 @@ Commands:
   add     Add a new store
   list    List all stores
   remove  Remove a store
+  grant   Grant a user read access to a `shared` store (D7)
+  revoke  Revoke a user's read access to a store
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -389,11 +391,19 @@ flag never gets as far as asking you to confirm a deletion.
 ```
 Grant a user read access to a `shared` store (D7)
 
-Usage: localdb store grant <STORE> <USER>
+Usage: localdb store grant [OPTIONS] <STORE> <USER>
 
 Arguments:
   <STORE>  Store name
   <USER>   User name or ID
+
+Options:
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 Grants `<USER>` read access to `<STORE>`, which must be `shared`-visibility — `private` stores are
@@ -416,19 +426,29 @@ shape.)
 
 ```
 $ localdb store grant shared-docs alice
-Granted alice read access to 'shared-docs'
+Granted 'alice' access to store 'shared-docs'
 ```
+
+Through a daemon the line ends with a `(via daemon)` suffix.
 
 ### `localdb store revoke`
 
 ```
 Revoke a user's read access to a store
 
-Usage: localdb store revoke <STORE> <USER>
+Usage: localdb store revoke [OPTIONS] <STORE> <USER>
 
 Arguments:
   <STORE>  Store name
   <USER>   User name or ID
+
+Options:
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 Destructive, so it prompts for confirmation (`-y`/`--yes` skips the prompt; non-interactive without
@@ -447,8 +467,10 @@ Destructive, so it prompts for confirmation (`-y`/`--yes` skips the prompt; non-
 ```
 $ localdb store revoke shared-docs alice
 This revokes 'alice' access to store 'shared-docs'. Continue? [y/N] y
-Revoked alice's access to 'shared-docs'
+Revoked 'alice' access to store 'shared-docs'
 ```
+
+Through a daemon the last line ends with a `(via daemon)` suffix.
 
 ---
 
@@ -457,20 +479,21 @@ Revoked alice's access to 'shared-docs'
 Authenticate against a daemon and cache the resulting credential.
 
 ```
-Authenticate against a daemon via OAuth2 (authorization code + PKCE) and cache the resulting
-token in credentials.json
+Authenticate against a daemon via OAuth2 (authorization code + PKCE) and cache the resulting token in credentials.json
 
 Usage: localdb login [OPTIONS]
 
 Options:
-      --url <URL>              Daemon base URL (default: auto-detected running daemon)
-      --no-browser             Don't open a browser automatically. The sign-in URL is always
-                               printed; open it anywhere, then paste the address the browser ends
-                               on (or the code) back here if it cannot reach this machine
-      --invite <TOKEN|->        Redeem an invite token instead of an interactive login; `-`
-                                reads it from stdin
-      --name <NAME>             The requested user name for --invite (default: the OS login
-                                 name). Requires --invite
+      --config <PATH>     Path to config file (default: platform data dir / localdb / config.yaml)
+      --url <URL>         Daemon base URL (default: auto-detected running daemon)
+      --json              Emit JSON output instead of human-readable text
+      --no-browser        Don't open a browser automatically. The sign-in URL is always printed; open it anywhere, then paste the address the browser ends on (or the code) back here if it cannot reach this machine
+      --invite <TOKEN|->  Redeem an invite token instead of an interactive login (specs/05-surfaces.md §2): `open`-mode invites complete immediately; `closed`-mode invites wait and poll until an admin approves or denies. `-` reads the token from stdin, which keeps it out of argv, where other local users can see it. Mutually exclusive with `--no-browser` — no browser is involved at all
+  -s, --store <NAME>      Operate on these stores (repeatable); a filter, not a selector
+      --name <NAME>       The requested user name for `--invite` (default: the OS login name). Requires `--invite`
+  -y, --yes               Skip confirmation prompts for destructive operations
+  -h, --help              Print help (see more with '--help')
+  -V, --version           Print version
 ```
 
 `--url` must be an absolute `http`/`https` base URL without a user name or password, query or
@@ -597,7 +620,13 @@ Revoke the cached token for a daemon and clear it from credentials.json
 Usage: localdb logout [OPTIONS]
 
 Options:
-      --url <URL>  Daemon base URL (default: auto-detected running daemon)
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --url <URL>      Daemon base URL (default: auto-detected running daemon)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 Calls `POST /revoke` for the cached credentials (the refresh token first, which also revokes its
@@ -627,29 +656,45 @@ default and falls back to a direct database read/write when no daemon is reachab
 path when the daemon is unreachable or auth is locked out.
 
 ```
-Manage user accounts
+Manage user accounts. Every subcommand routes to a running daemon (admin bearer) by default and falls back to a direct database read/write when no daemon is reachable; `add` also accepts `--direct-db` to bypass a running daemon for lockout recovery
 
-Usage: localdb user <COMMAND>
+Usage: localdb user [OPTIONS] <COMMAND>
 
 Commands:
-  add       Create a user account
+  add       Create a user account. Routed to a running daemon (admin bearer) by default; falls back to a direct database write when no daemon is reachable
   list      List all user accounts
   remove    Remove a user account
   set-role  Change a user's role
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 ### `localdb user add`
 
 ```
+Create a user account. Routed to a running daemon (admin bearer) by default; falls back to a direct database write when no daemon is reachable
+
 Usage: localdb user add [OPTIONS] <NAME>
 
 Arguments:
   <NAME>  User name (unique)
 
 Options:
-      --admin       Create the user with the admin role (default: member)
-      --direct-db   Write directly to the database even if a daemon is running
-                    (lockout recovery)
+      --admin          Create the user with the admin role (default: member)
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --direct-db      Write directly to the database even if a daemon is running (lockout recovery — bypasses the daemon rather than refusing)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 `--direct-db` is the deliberate break-glass escape hatch: it forces the direct-DB write even while a
@@ -659,23 +704,29 @@ busy-timeout already make concurrent access with a live daemon safe.
 
 ```
 $ localdb user add alice --admin
-Created user alice (admin)
+Added user 'alice' (admin) with id 01K...
+Create an API key for them with: localdb key create --user alice
 ```
 
 ### `localdb user list` / `localdb user remove` / `localdb user set-role`
 
 ```
 $ localdb user list
-alice (admin)
-bob (member)
+alice [admin] 01K...
+bob [member] 01K...
+
+$ localdb user set-role bob admin
+Set role of 'bob' to admin
 
 $ localdb user remove bob
 This permanently removes user 'bob' and revokes their credentials. Continue? [y/N] y
-Removed user bob
-
-$ localdb user set-role bob admin
-Set bob's role to admin
+Removed user: bob
 ```
+
+The samples for `user`, `key` and `invite` show the output without a daemon unless noted. Through a
+daemon, the confirmation line of a command that changes something (`user add`/`remove`/`set-role`,
+`key create`/`revoke`, `invite create`/`revoke`/`approve`/`deny`) ends with a `(via daemon)` suffix;
+the listings are unchanged.
 
 `user remove` is destructive, so it prompts for confirmation (`-y`/`--yes` skips the prompt;
 non-interactive without `--yes` is `invalid_request`, exit 2) — the same rule `store remove`
@@ -693,25 +744,41 @@ user. Routed to a running daemon by default (admin bearer, unless minting your o
 to a direct database read/write when no daemon is reachable.
 
 ```
-Manage API keys
+Manage API keys. Every subcommand routes to a running daemon by default (admin bearer, except minting your own key) and falls back to a direct database read/write when no daemon is reachable; `create` also accepts `--direct-db` to bypass a running daemon for lockout recovery
 
-Usage: localdb key <COMMAND>
+Usage: localdb key [OPTIONS] <COMMAND>
 
 Commands:
-  create  Mint an API key for a user
+  create  Mint an API key for a user. The secret is shown exactly once. Routed to a running daemon by default (admin bearer, unless minting a key for yourself); falls back to a direct database write when no daemon is reachable
   list    List API keys (metadata only — never secrets)
   revoke  Revoke an API key by its ID
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 ### `localdb key create`
 
 ```
+Mint an API key for a user. The secret is shown exactly once. Routed to a running daemon by default (admin bearer, unless minting a key for yourself); falls back to a direct database write when no daemon is reachable
+
 Usage: localdb key create [OPTIONS] --user <USER>
 
 Options:
-      --user <USER>   The user name to mint the key for
-      --direct-db     Write directly to the database even if a daemon is running
-                      (lockout recovery)
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --user <USER>    The user name to mint the key for
+      --direct-db      Write directly to the database even if a daemon is running (lockout recovery — bypasses the daemon rather than refusing)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 The secret is shown **exactly once** — copy it immediately, it cannot be retrieved again. Minting a
@@ -719,23 +786,25 @@ key for yourself is always allowed without admin; minting one for another user r
 
 ```
 $ localdb key create --user alice
-Created API key for alice: ldb_...
-(This secret is shown once. Store it securely.)
+API key for 'alice': ldb_...
+Store this now — it is shown only once and cannot be recovered.
 ```
 
 ### `localdb key list` / `localdb key revoke`
 
 ```
 $ localdb key list --user alice
-01K... alice created:2026-07-01T12:00:00Z last_used:2026-07-08T09:00:00Z
+01K...
 
 $ localdb key revoke 01K...
-Revoked key 01K...
+Revoked key: 01K...
 ```
 
 Without `--user`, `key list` lists every user's keys. The owner is only shown when the listing
 actually spans more than one user — a single-user listing (via `--user`, or because only one user
-has any keys) omits it, since every row's owner is already implied:
+has any keys) omits it, since every row's owner is already implied. A revoked key stays listed,
+marked `(revoked)`. Timestamps (`created_at`, `last_used_at`, `expires_at`, `revoked_at`) appear
+only with `--json`:
 
 ```
 $ localdb key list
@@ -751,30 +820,45 @@ Manage invites and pending access requests (admin only, T6) — lets a new user 
 creating their account directly.
 
 ```
-Manage invites and pending access requests
+Manage invites and pending access requests (admin only)
 
-Usage: localdb invite <COMMAND>
+Usage: localdb invite [OPTIONS] <COMMAND>
 
 Commands:
-  create    Create an invite
+  create    Create an invite. Prints a show-once token and a ready-made consent URL
   list      List all invites (no secrets)
   revoke    Revoke an invite by ID
-  requests  List pending (and decided) access requests
+  requests  List pending (and decided) access requests from closed-mode invites
   approve   Approve a pending access request, creating its user
   deny      Deny a pending access request
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
 ```
 
 ### `localdb invite create`
 
 ```
+Create an invite. Prints a show-once token and a ready-made consent URL
+
 Usage: localdb invite create [OPTIONS]
 
 Options:
-      --mode <MODE>          "open" (redeem creates the user immediately) or "closed" (redeem
-                              files a pending access request for admin approval) [default: open]
-      --expires <EXPIRES>    Expiry as a human-readable duration (e.g. "7d", "24h", "30m");
-                              omit for no expiry
+      --config <PATH>        Path to config file (default: platform data dir / localdb / config.yaml)
+      --mode <MODE>          `open` (redeem creates the user immediately) or `closed` (redeem files a pending access request for admin approval) [default: open]
+      --expires <EXPIRES>    Expiry as a human-readable duration (e.g. "7d", "24h", "30m"); omit for no expiry
+      --json                 Emit JSON output instead of human-readable text
       --max-uses <MAX_USES>  How many times this invite may be redeemed [default: 1]
+  -s, --store <NAME>         Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes                  Skip confirmation prompts for destructive operations
+  -h, --help                 Print help (see more with '--help')
+  -V, --version              Print version
 ```
 
 The global `--store`/`-s` (repeatable) names the stores the invite grants the resulting user read
@@ -782,36 +866,45 @@ access to; they must be `shared` stores. The invite records the stores' ids: a s
 the invite is redeemed is silently dropped from it, and a store re-added under the same name is not
 part of it.
 
-Prints a show-once plaintext token plus a ready-made join URL (`{base}/join?invite=<token>`) a human
-can open directly in a browser — the standalone join page, not the OAuth consent page, since the
-invitee has no OAuth client and needs no CLI.
+Prints a show-once plaintext token. Through a daemon it also prints a ready-made join URL
+(`{base}/join?invite=<token>`) a human can open directly in a browser — the standalone join page,
+not the OAuth consent page, since the invitee has no OAuth client and needs no CLI.
 
 ```
 $ localdb invite create --mode open --store shared-docs --expires 7d
-Invite created: ldb_...
+Created invite 01K... (via daemon)
+Token: ldb_...
+Store this now — it is shown only once and cannot be recovered.
 Consent URL: http://127.0.0.1:7700/join?invite=ldb_...
+```
+
+Without a daemon there is no `(via daemon)` suffix, and the last line is instead:
+
+```text
+Start a daemon and visit <daemon base url>/join?invite=ldb_... to redeem it.
 ```
 
 ### `localdb invite list` / `revoke` / `requests` / `approve` / `deny`
 
 ```
 $ localdb invite list
-01K... open shared-docs max_uses=1 uses=0 expires=2026-07-15T12:00:00Z
+01K... [open] uses 0/1
 
 $ localdb invite revoke 01K...
-Revoked invite 01K...
+Revoked invite: 01K...
 
 $ localdb invite requests
-01K... requester=carol state=pending
+01K... 'carol' [pending]
 
 $ localdb invite approve 01K...
-Approved; user carol created
+Approved request 01K...: user 'carol' created
 
 $ localdb invite deny 01K...
 Denied request 01K...
 ```
 
-With `--json`, `invite list` (and `invite create`) report each invite's stores as `{id, name}`
+A revoked invite stays listed, marked `(revoked)`. The text listing does not show stores or expiry;
+with `--json`, `invite list` (and `invite create`) report each invite's stores as `{id, name}`
 objects under `store_grants`, the same shape as the daemon's `GET /v1/invites`:
 
 ```json
@@ -1222,8 +1315,8 @@ Options:
       --json                Emit JSON output instead of human-readable text
       --strict              Exit with code 2 if any document failed extraction (never aborts mid-run)
       --delete              Remove indexed documents that no longer exist at their source
-      --refetch             Bypass the feed entry recheck gate and force a full recheck
   -s, --store <NAME>        Operate on these stores (repeatable); a filter, not a selector
+      --refetch             Re-check every feed entry with the origin, ignoring the recheck floor and the feed document's cached validators
   -y, --yes                 Skip confirmation prompts for destructive operations
   -h, --help                Print help (see more with '--help')
   -V, --version             Print version
@@ -1282,8 +1375,7 @@ Hybrid search with citations
 Usage: localdb search [OPTIONS] <QUERY>...
 
 Arguments:
-  <QUERY>...  Natural language query; may be given unquoted as multiple words. A query word
-              starting with `-` must be protected with `--`
+  <QUERY>...  Natural language query; may be given unquoted as multiple words. A query word starting with `-` must be protected with `--`
 
 Options:
       --config <PATH>
@@ -1292,26 +1384,34 @@ Options:
           Maximum number of results to return (must be >= 1) [default: 3]
       --dedup <DEDUP>
           Passage grouping: off, text, or text_and_vector [default: text_and_vector]
-      --content-length <CONTENT_LENGTH>
-          Max characters of snippet text shown per result in human-readable output [default: 1000]
       --json
           Emit JSON output instead of human-readable text
+      --content-length <CONTENT_LENGTH>
+          Max characters of snippet text shown per result in human-readable output [default: 1000]
   -s, --store <NAME>
           Operate on these stores (repeatable); a filter, not a selector
+      --path <PATH>
+          Restrict to resources whose URI starts with this prefix (e.g. "file:///docs/"). No date or duration parsing is applied. Matched with SQL LIKE, so a literal `%` or `_` in the prefix acts as a wildcard
   -y, --yes
           Skip confirmation prompts for destructive operations
-      --path <PATH>
-          Restrict to resources whose URI starts with this prefix
       --mime <MIME>
-          Restrict to resources with this exact MIME type
-      --added-after / --added-before <VALUE>
-          Bound on when a resource was first indexed
-      --updated-after / --updated-before <VALUE>
-          Bound on when the store last wrote a resource's stored state
-      --modified-after / --modified-before <VALUE>
-          Bound on the source's own claimed last-modified time
-      --document-after / --document-before <VALUE>
-          Bound on a document's own claimed date (Dublin Core dc:date)
+          Restrict to resources with this exact MIME type (e.g. "text/markdown"). Matched literally — no date or duration parsing
+      --added-after <ADDED_AFTER>
+          Lower bound (inclusive) on the added date — when this resource was first indexed. Accepts a full RFC 3339 datetime, a partial date (YYYY, YYYY-MM, YYYY-MM-DD), or a relative duration such as "7d" or "30m", which always resolves to now minus the duration regardless of which bound it fills. Note: "M" means months and "m" means minutes in the duration grammar — both parse successfully, so a mistaken capital silently produces a bound roughly 44,000 times further out. NULL rule: a resource with no value on this axis is excluded, regardless of the bound
+      --added-before <ADDED_BEFORE>
+          Upper bound (inclusive) on the added date — when this resource was first indexed. Same value grammar as --added-after. NULL rule: a resource with no value on this axis is excluded, regardless of the bound
+      --updated-after <UPDATED_AFTER>
+          Lower bound (inclusive) on the updated date — when the store last wrote this resource's stored state. Same value grammar as --added-after. NULL rule: a resource with no value on this axis is excluded, regardless of the bound
+      --updated-before <UPDATED_BEFORE>
+          Upper bound (inclusive) on the updated date — when the store last wrote this resource's stored state. Same value grammar as --added-after. NULL rule: a resource with no value on this axis is excluded, regardless of the bound
+      --modified-after <MODIFIED_AFTER>
+          Lower bound (inclusive) on the modified date — the source's own claim of when this resource was last changed. Same value grammar as --added-after. NULL rule: a resource with no claimed modification time is excluded, regardless of the bound
+      --modified-before <MODIFIED_BEFORE>
+          Upper bound (inclusive) on the modified date — the source's own claim of when this resource was last changed. Same value grammar as --added-after. NULL rule: a resource with no claimed modification time is excluded, regardless of the bound
+      --document-after <DOCUMENT_AFTER>
+          Lower bound (inclusive) on the document date — the document's own claimed date (Dublin Core dc:date). Same value grammar as --added-after. NULL rule: a resource with no claimed document date is excluded, regardless of the bound. Coverage: a resource has one only when its source carried one — HTML (JSON-LD or a dcterms.date/date meta), Markdown front matter, Office (dcterms:created), PDF (/CreationDate or XMP xmp:CreateDate), and feed entries (published/updated). Plain text carries none, and any format's metadata may simply omit it
+      --document-before <DOCUMENT_BEFORE>
+          Upper bound (inclusive) on the document date — the document's own claimed date (Dublin Core dc:date). Same value grammar as --added-after. NULL rule: a resource with no claimed document date is excluded, regardless of the bound. Coverage: a resource has one only when its source carried one — HTML (JSON-LD or a dcterms.date/date meta), Markdown front matter, Office (dcterms:created), PDF (/CreationDate or XMP xmp:CreateDate), and feed entries (published/updated). Plain text carries none, and any format's metadata may simply omit it
   -h, --help
           Print help (see more with '--help')
   -V, --version
@@ -1651,7 +1751,7 @@ migration walkthrough and the migration-authoring guide, and
 for the design.
 
 ```
-Inspect or migrate the database schema (specs/05-surfaces.md §2.1)
+Inspect or migrate the database schema
 
 Usage: localdb db [OPTIONS] <COMMAND>
 
@@ -2138,13 +2238,15 @@ For the full HTTP API reference see [docs/http-api.md](http-api.md).
   Stopping the daemon before `localdb index` is no longer necessary. Daemon-side reads
   (`/v1/search`, `/v1/documents/{id}`, `/v1/status`) see the same data, because the daemon opens the
   same unified database (`<data_dir>/localdb.db`) as the CLI.
-- **Stale socket after kill.** If the daemon process is killed without a clean shutdown,
-  `daemon.sock` is not removed. Subsequent CLI commands report `daemon: running` but searches fail
-  with `exit 5` (`daemon is unreachable`). Fix by removing the stale socket file:
-
-  ```
-  rm <data_dir>/daemon.sock
-  ```
+- **Discovery files outlive the daemon.** A daemon stopped by a signal (Ctrl-C/`SIGINT`, `SIGTERM`,
+  `SIGKILL`) leaves `<data_dir>/daemon.sock` and `<data_dir>/daemon.url` behind. The next command
+  that looks for a daemon, if it finds that nothing accepts a TCP connection at the recorded URL,
+  deletes both files and runs in embedded mode (`job list`, `job cancel`, and `login` and `logout`
+  without `--url` or `LOCALDB_DAEMON_URL`, need a daemon and exit `5`). The check is only that TCP
+  connection, so if another program has since taken the port, commands are sent to it, credentials
+  included, and fail. Where other local users could bind that port, remove both files after stopping
+  the daemon; see
+  [Leftover `daemon.sock` / `daemon.url`](http-api.md#leftover-daemonsock--daemonurl).
 
 ---
 
@@ -2174,7 +2276,7 @@ Options:
   -s, --store <NAME>
           Operate on these stores (repeatable); a filter, not a selector.
 
-          Omitted, this means "all stores" for `search`, `status`, `store list`, `source list`, `source remove <ULID>`, `index` and `mcp`; the store named `default` for `source add` and the `add` alias (exit 2 if absent). `source remove <path|url>` requires it (exit 2 without it). It is rejected outright (exit 2) by `init`, `serve`, `store add`, `store remove` and the `db` subcommands, which are not store-scoped. An explicit name is always validated: unknown is exit 3. See `--help` on the specific subcommand for its exact rule.
+          Omitted, this means "all stores" for `search`, `status`, `store list`, `source list`, `source remove <ULID>`, `index` and `mcp`; the store named `default` for `source add` and the `add` alias (exit 2 if absent). `source remove <path|url>` requires it (exit 2 without it). It is rejected outright (exit 2) by `init`, `serve`, `store add`, `store remove` and the `db` subcommands, which are not store-scoped. For `invite create` it names the stores the invite grants. An explicit name is always validated: unknown is exit 3. See `--help` on the specific subcommand for its exact rule.
 
   -y, --yes
           Skip confirmation prompts for destructive operations

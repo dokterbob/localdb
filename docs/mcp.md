@@ -979,17 +979,16 @@ Both surface on stderr **by default**, no `RUST_LOG` needed — `localdb`'s defa
 `warn,pdf_oxide=off` (set in `localdb/src/main.rs`), which passes `warn`-level events through. Set
 `RUST_LOG=debug` (or `RUST_LOG=localdb=debug`) for more detail.
 
-### `daemon is unreachable` (exit 5) / stale socket
+### `daemon is unreachable` (exit 5)
 
-If the daemon was killed with `SIGKILL` (or crashed), it may leave a stale `daemon.sock` file in the
-data directory. Remove it:
+`localdb mcp` could not connect to the daemon it was told to use: `LOCALDB_DAEMON_URL` points where
+nothing listens, or the daemon went away between discovery and the proxy connection. Unset or
+correct the variable, or start `localdb mcp` again.
 
-```
-rm <data_dir>/daemon.sock
-```
-
-After removing the socket, `localdb status` should report `daemon: not running (embedded mode)` and
-the MCP server will start normally.
+A `daemon.sock` left behind by a stopped daemon does not cause this and needs no manual removal: if
+nothing accepts a connection at the recorded URL, the files are deleted and the MCP server starts in
+embedded mode. See
+[Leftover `daemon.sock` / `daemon.url`](http-api.md#leftover-daemonsock--daemonurl).
 
 ### `not authenticated; run localdb login or set LOCALDB_API_KEY` (exit 6)
 
