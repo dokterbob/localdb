@@ -324,6 +324,30 @@ fn refresh_rate_limited() -> Error {
     }
 }
 
+/// The bearer configured through `LOCALDB_API_KEY`, if any; an empty value
+/// counts as unset.
+fn env_api_key(ctx: &CliContext) -> Option<&str> {
+    ctx.api_key.as_deref().filter(|key| !key.is_empty())
+}
+
+/// The error for a `401` that no refresh recovered from. The one place its
+/// wording lives, so every daemon-attached command and the MCP proxy
+/// explain the same state the same way: no credential sent, a rejected
+/// `LOCALDB_API_KEY` (which `localdb login` alone cannot fix, since the
+/// variable overrides the cached login), or a rejected cached credential.
+pub(crate) fn unauthorized_error(ctx: &CliContext, credential_sent: bool) -> Error {
+    let message = if !credential_sent {
+        "not authenticated; run `localdb login` or set LOCALDB_API_KEY"
+    } else if env_api_key(ctx).is_some() {
+        "LOCALDB_API_KEY rejected or expired; set a valid key, or unset it and run `localdb login`"
+    } else {
+        "credentials rejected or expired; run `localdb login` to re-authenticate"
+    };
+    Error::Unauthorized {
+        message: message.to_string(),
+    }
+}
+
 /// Attempt a refresh-grant exchange for the refresh token stored (if any)
 /// under exactly `base_url` — the daemon's base URL, never a request URL —
 /// against that daemon's `/token` endpoint, persisting the rotated pair on
@@ -391,7 +415,7 @@ pub(crate) async fn refresh_cached_bearer(
     base_url: &str,
     rejected: Option<&str>,
 ) -> Result<Option<String>, Error> {
-    if let Some(key) = ctx.api_key.as_deref().filter(|key| !key.is_empty()) {
+    if let Some(key) = env_api_key(ctx) {
         return Ok(rejected.is_none().then(|| key.to_string()));
     }
     let Some(config_file) = resolved_config_file(ctx) else {
@@ -472,7 +496,7 @@ pub(crate) async fn refresh_cached_bearer(
 /// or is revoked out of band), the job-attach SSE path, and the MCP
 /// daemon-proxy's `current()` bearer.
 pub(crate) async fn fresh_bearer_for_url(ctx: &CliContext, base_url: &str) -> Option<String> {
-    if let Some(key) = ctx.api_key.as_deref().filter(|key| !key.is_empty()) {
+    if let Some(key) = env_api_key(ctx) {
         return Some(key.to_string());
     }
     // A proactive refresh never fails: it falls back to the current token.
@@ -511,14 +535,13 @@ pub(crate) async fn daemon_request_async(
                 send_once(&client, method, url, body.as_ref(), Some(&new_access)).await?;
             return if status2.is_success() {
                 Ok(json2)
+            } else if status2 == reqwest::StatusCode::UNAUTHORIZED {
+                Err(unauthorized_error(ctx, true))
             } else {
                 Err(daemon_response_error(status2, &json2))
             };
         }
-        return Err(Error::Unauthorized {
-            message: "credentials rejected or expired; run `localdb login` to re-authenticate"
-                .to_string(),
-        });
+        return Err(unauthorized_error(ctx, bearer.is_some()));
     }
 
     if status.is_success() {

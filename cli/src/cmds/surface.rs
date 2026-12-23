@@ -136,6 +136,51 @@ pub(crate) async fn run_serve_async(ctx: &CliContext) {
     }
 }
 
+/// Connect the MCP proxy to the daemon at `base_url`, scoped to
+/// `ctx.stores`, mapping each way that can fail to the error (and so the
+/// exit code) every other daemon-attached command reports for it.
+///
+/// `CliBearerSource` resolves and refreshes the credential itself on every
+/// call the upstream transport makes — no prefetch here — so a token
+/// refreshed by another `localdb` process mid-session, or one that expires
+/// partway through this one, is picked up without this stdio process ever
+/// reconnecting.
+async fn connect_proxy(
+    ctx: &CliContext,
+    base_url: &str,
+) -> Result<mcp::proxy::ProxyHandler, Error> {
+    use mcp::proxy::{ProxyConnectError, ProxyHandler};
+
+    let source = std::sync::Arc::new(CliBearerSource {
+        ctx: ctx.clone(),
+        base_url: base_url.to_string(),
+    });
+    ProxyHandler::connect_with_auth(base_url, &ctx.stores, Some(source))
+        .await
+        .map_err(|error| match error {
+            ProxyConnectError::StoreNotFound(name) => Error::StoreNotFound { id: name },
+            ProxyConnectError::Unauthorized { credential_sent } => {
+                crate::daemon_client::unauthorized_error(ctx, credential_sent)
+            }
+            ProxyConnectError::RefreshRateLimited => Error::RateLimited {
+                message: "the daemon rate-limited the token refresh; your login is kept, retry \
+                          shortly"
+                    .to_string(),
+            },
+            ProxyConnectError::Unreachable(e) => {
+                // `DaemonUnreachable` carries no cause, so log the transport
+                // error: at `warn!` it shows under the default filter
+                // (`localdb/src/main.rs`) without `RUST_LOG=debug`.
+                tracing::warn!(
+                    daemon_url = %base_url,
+                    error = %e,
+                    "mcp proxy: failed to connect to daemon"
+                );
+                Error::DaemonUnreachable
+            }
+        })
+}
+
 /// `localdb mcp` — run the MCP server on stdio (specs/05-surfaces.md §4).
 pub fn run_mcp(ctx: &CliContext, allow_write: bool) {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -143,10 +188,7 @@ pub fn run_mcp(ctx: &CliContext, allow_write: bool) {
 }
 
 pub(crate) async fn run_mcp_async(ctx: &CliContext, allow_write: bool) {
-    use mcp::{
-        proxy::{ProxyConnectError, ProxyHandler},
-        McpHandler,
-    };
+    use mcp::McpHandler;
 
     // specs/05-surfaces.md §4: v1 registers no mutating tool on any
     // transport, so `--allow-write` currently changes nothing — the tool set
@@ -208,56 +250,10 @@ pub(crate) async fn run_mcp_async(ctx: &CliContext, allow_write: bool) {
             }
         }
 
-        // `CliBearerSource` resolves and refreshes the credential itself on
-        // every call the upstream transport makes — no prefetch here — so a
-        // token refreshed by another `localdb` process mid-session, or one
-        // that expires partway through this one, is picked up without this
-        // stdio process ever reconnecting.
-        let source: std::sync::Arc<dyn mcp::proxy::BearerSource> =
-            std::sync::Arc::new(CliBearerSource {
-                ctx: ctx.clone(),
-                base_url: base_url.clone(),
-            });
-        let handler =
-            match ProxyHandler::connect_with_auth(&base_url, &ctx.stores, Some(source)).await {
-                Ok(handler) => handler,
-                Err(ProxyConnectError::StoreNotFound(name)) => {
-                    exit_err(&Error::StoreNotFound { id: name }, ctx.json);
-                }
-                Err(ProxyConnectError::Unauthorized) => {
-                    exit_err(
-                        &Error::Unauthorized {
-                            message: "not authenticated; run `localdb login` or set \
-                                      LOCALDB_API_KEY"
-                                .to_string(),
-                        },
-                        ctx.json,
-                    );
-                }
-                Err(ProxyConnectError::RefreshRateLimited) => {
-                    exit_err(
-                        &Error::RateLimited {
-                            message: "the daemon rate-limited the token refresh; your login is \
-                                      kept, retry shortly"
-                                .to_string(),
-                        },
-                        ctx.json,
-                    );
-                }
-                Err(ProxyConnectError::Unreachable(e)) => {
-                    // The underlying transport/handshake error (`e`) is otherwise
-                    // discarded — `exit_err` below only ever prints the generic
-                    // "daemon is unreachable" message, giving no clue *why* the
-                    // proxy hop failed. `warn!` so it surfaces under the default `warn,pdf_oxide=off` filter
-                    // (`localdb/src/main.rs`) without needing `RUST_LOG=debug`.
-                    tracing::warn!(
-                        daemon_url = %base_url,
-                        error = %e,
-                        "mcp proxy: failed to connect to daemon"
-                    );
-                    exit_err(&Error::DaemonUnreachable, ctx.json);
-                }
-            };
+        let handler = match connect_proxy(ctx, &base_url).await {
+            Ok(handler) => handler,
+            Err(e) => exit_err(&e, ctx.json),
+        };
         if let Err(e) = mcp::serve_proxied_stdio(handler).await {
             exit_err(
                 &Error::Internal {

@@ -774,16 +774,61 @@ async fn proxy_connect_rejects_unauthorized_upstream_with_unauthorized_not_unrea
         let _ = axum::serve(listener, app).await;
     });
 
-    let bearer: Arc<dyn mcp::proxy::BearerSource> =
-        Arc::new(mcp::proxy::StaticBearer("ldb_test".to_string()));
-    let err = ProxyHandler::connect_with_auth(&base_url, &[], Some(bearer))
-        .await
-        .err()
-        .expect("a 401 at connect must fail");
+    let sources: [(Option<Arc<dyn mcp::proxy::BearerSource>>, bool); 4] = [
+        (None, false),
+        (Some(Arc::new(NoBearerSource)), false),
+        (
+            Some(Arc::new(mcp::proxy::StaticBearer("ldb_test".to_string()))),
+            true,
+        ),
+        // The replacement is rejected in turn.
+        (Some(Arc::new(RotatingBearerSource)), true),
+    ];
+    for (bearer, expected) in sources {
+        let err = ProxyHandler::connect_with_auth(&base_url, &[], bearer)
+            .await
+            .err()
+            .expect("a 401 at connect must fail");
+        match err {
+            mcp::ProxyConnectError::Unauthorized { credential_sent } => {
+                assert_eq!(credential_sent, expected);
+            }
+            other => panic!("expected Unauthorized (-> exit 6), got {other:?}"),
+        }
+    }
+}
 
-    match err {
-        mcp::ProxyConnectError::Unauthorized => {}
-        other => panic!("expected Unauthorized (-> exit 6), got {other:?}"),
+/// A `BearerSource` with no credential to offer.
+struct NoBearerSource;
+
+#[async_trait::async_trait]
+impl mcp::proxy::BearerSource for NoBearerSource {
+    async fn current(&self) -> Option<String> {
+        None
+    }
+
+    async fn refresh(
+        &self,
+        _rejected: &str,
+    ) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
+        Ok(None)
+    }
+}
+
+/// A `BearerSource` that replaces a rejected token with a different one.
+struct RotatingBearerSource;
+
+#[async_trait::async_trait]
+impl mcp::proxy::BearerSource for RotatingBearerSource {
+    async fn current(&self) -> Option<String> {
+        Some("ldb_old".to_string())
+    }
+
+    async fn refresh(
+        &self,
+        _rejected: &str,
+    ) -> Result<Option<String>, mcp::proxy::RefreshRateLimited> {
+        Ok(Some("ldb_new".to_string()))
     }
 }
 
@@ -868,7 +913,12 @@ async fn proxy_scoped_connect_reports_a_rejected_bearer_during_scope_resolution(
     let result =
         ProxyHandler::connect_with_auth(&base_url, &["books".to_string()], Some(bearer)).await;
     assert!(
-        matches!(result, Err(mcp::ProxyConnectError::Unauthorized)),
+        matches!(
+            result,
+            Err(mcp::ProxyConnectError::Unauthorized {
+                credential_sent: true
+            })
+        ),
         "a rejected bearer with no replacement must read as unauthorized"
     );
 }
