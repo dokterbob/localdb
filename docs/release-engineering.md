@@ -32,16 +32,17 @@ tag vX.Y.Z ─→ release.yml (dist):
 edit the config and regenerate (`dist generate --check` guards drift). The custom jobs live in
 hand-maintained `workflow_call` workflows:
 
-- `release-checks.yml` — dynamic-dependency allowlist (`ldd`/`otool -L`), GLIBC ≤ 2.35 floor on the
-  binary **and** the embedded ONNX Runtime (extracted at runtime by a real tiny index run), and a
-  `--version` smoke. Gates the tap publish. (dist 0.32 offers no pre-`host` hook, so the GitHub
-  Release itself is created regardless — a failed check means: fix, delete the release/tag, re-tag.)
+- `release-checks.yml` — dynamic-dependency allowlist (`ldd`/`otool -L`), a declared minimum of
+  macOS 14.0 on the macOS binary, GLIBC ≤ 2.35 floor on the binary **and** the embedded ONNX Runtime
+  (extracted at runtime by a real tiny index run), and a `--version` smoke. Gates the tap publish.
+  (dist 0.32 offers no pre-`host` hook, so the GitHub Release itself is created regardless — a
+  failed check means: fix, delete the release/tag, re-tag.)
 - `homebrew-tap-publish.yml` — renders `homebrew/localdb.rb.erb` via `homebrew/render.rb` from
   dist's final `dist-manifest.json` (URLs/sha256s verbatim) and pushes `Formula/localdb.rb` to
   `dokterbob/homebrew-localdb`. Single writer of the tap. Needs the `HOMEBREW_TAP_TOKEN` secret
   (fine-grained PAT, `contents: write` on the tap).
 - `smoke-test.yml` — `smoke_test.sh` (install → init → index → search) on ubuntu-22.04 (the
-  glibc-2.35 floor, ≈ Mint 21.x), ubuntu-latest and macos-latest. Post-announce, informational.
+  glibc-2.35 floor, ≈ Mint 21.x), ubuntu-latest and macos-26. Post-announce, informational.
 
 ## Version and changelog policy
 
@@ -83,15 +84,28 @@ hand-maintained `workflow_call` workflows:
 
 ## Release targets
 
-| Platform            | Target triple               | Runner             | Notes                  |
-| ------------------- | --------------------------- | ------------------ | ---------------------- |
-| macOS Apple Silicon | `aarch64-apple-darwin`      | `macos-15`         | CoreML built in        |
-| Linux x86_64        | `x86_64-unknown-linux-gnu`  | `ubuntu-22.04`     | glibc-2.35 floor       |
-| Linux arm64         | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | native build, no cross |
+| Platform            | Target triple               | Runner             | Notes                               |
+| ------------------- | --------------------------- | ------------------ | ----------------------------------- |
+| macOS Apple Silicon | `aarch64-apple-darwin`      | `macos-26`         | CoreML built in, minimum macOS 14.0 |
+| Linux x86_64        | `x86_64-unknown-linux-gnu`  | `ubuntu-22.04`     | glibc-2.35 floor                    |
+| Linux arm64         | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | native build, no cross              |
 
 Runner pinning lives in `[dist.github-custom-runners]` in `dist-workspace.toml`. The ubuntu-22.04
 pins are the glibc-floor mechanism (issue #133): our own Rust code inherits the build machine's
 glibc floor. Pinning also keeps dist off its default zigbuild cross path for aarch64.
+
+The macOS floor does **not** come from the runner. `.cargo/config.toml` sets
+`MACOSX_DEPLOYMENT_TARGET = "14.0"` for every cargo build in the repo, and both rustc and the `cc`
+crate read it. Without it, rustc targets 11.0 while `cc` compiles the C and C++ dependencies for
+whatever SDK version the build machine has, so the binary's declared minimum would not cover the C
+code inside it. 14.0 matches the minimum declared by the embedded ONNX Runtime library. An exported
+`MACOSX_DEPLOYMENT_TARGET` takes precedence over the file. `cargo install --git` does not read a
+repository's `.cargo/config.toml`, so such a build is only meant for the machine it was built on.
+
+Not every dependency's build script reruns when the deployment target changes, so an existing
+`target/` can keep C objects built for another version. Release builds start from an empty `target/`
+and the CoreML CI job's cache key includes `.cargo/config.toml`; locally, `cargo clean -p <crate>`
+rebuilds a stale one.
 
 Artifacts are built with the `dist` cargo profile (`[profile.dist]`: release + `strip = true`).
 
@@ -126,7 +140,9 @@ accept untested version skew. Embedded keeps one artifact and one tested combo e
 - **Linux (both arches, natively)**: `ldd` allowlist (platform baseline only), `objdump -T` GLIBC ≤
   2.35 on the binary and the runtime-extracted `libonnxruntime`.
 - **macOS**: `otool -L` allowlist — only `/usr/lib/`, `/System/Library/`, `@rpath`, `@loader_path`
-  (CoreML/Foundation frameworks live under `/System/Library/` and pass).
+  (CoreML/Foundation frameworks live under `/System/Library/` and pass) — and `vtool -show-build`
+  must report `minos 14.0`. This checks the declared minimum; it does not run the binary on
+  macOS 14.
 - `--version` must report a commit SHA (vergen; `unknown` would mean a git-less pipeline build).
 
 ## Install channels

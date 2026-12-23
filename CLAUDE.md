@@ -112,6 +112,10 @@ first if it is wrong.
   `default-features = false` deliberately) — `download-binaries` reintroduces pyke.io's prebuilt
   archive, which gave release binaries a `GLIBC_2.38` floor and broke startup on glibc-2.35 distros
   (Mint 21, Ubuntu 22.04); see `docs/architecture.md` §"ONNX Runtime loading".
+- **The macOS deployment target is pinned to 14.0** in `.cargo/config.toml` (`[env]`), so Rust and
+  the C/C++ dependencies share one minimum whatever machine builds them; `release-checks.yml` fails
+  a release binary that declares anything else. Raise or lower it in both places, plus
+  `docs/install.md`.
 - **HTTP daemon is experimental**: reads (`/v1/search`, `/v1/documents/{id}`, `/v1/status`) DO see
   CLI-indexed data — the daemon opens the same unified `localdb.db` as the CLI, not an in-memory
   store, and there is no separate write-lock (SQLite WAL + `busy_timeout=5000` serialise concurrent

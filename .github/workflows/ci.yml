@@ -153,7 +153,7 @@ jobs:
     name: CoreML backend (macOS)
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.code == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
@@ -168,10 +168,15 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          # Toolchain hash in the prefix — see the clippy job.
-          key: ${{ runner.os }}-cargo-coreml-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
+          # Toolchain hash in the prefix — see the clippy job. The runner image
+          # (keep it equal to `runs-on`) and the cargo config, which pins the
+          # deployment target, are in the prefix too: `target/` holds C/C++
+          # objects that depend on both, and not every build script reruns when
+          # they change.
+          # yamllint disable-line rule:line-length
+          key: ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-coreml-${{ hashFiles('rust-toolchain.toml') }}-
+            ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
       - name: Build embed with local-coreml
         run: cargo build -p localdb-embed --features local-coreml
       - name: Run embed tests with local-coreml
@@ -221,7 +226,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-26
             target: aarch64-apple-darwin
           # Pinned to ubuntu-22.04 (not ubuntu-latest): our own Rust code inherits the
           # build machine's glibc floor, and this job now actually links (see the `cargo
