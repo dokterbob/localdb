@@ -219,10 +219,11 @@ the same structure. See
   (HTTP to daemon)     open store in-process
 ```
 
-On every invocation, CLI and MCP probe a unix socket at `<data_dir>/daemon.sock`. If a daemon is
-running and responsive, the command routes over HTTP. If not, the store is opened in-process (libsql
-database; embeddings come from the configured embedder, defaulting to the local ONNX model). No
-configuration is needed for the common case. See
+On invocation, CLI and MCP look for `<data_dir>/daemon.sock` and, if it is there, open a TCP
+connection to the URL recorded in `daemon.url`. If it is accepted, the command routes over HTTP. If
+not, the leftover files are removed and the store is opened in-process (libsql database; embeddings
+come from the configured embedder, defaulting to the local ONNX model). No configuration is needed
+for the common case. See
 [specs/01-architecture.md](https://github.com/dokterbob/localdb/blob/main/specs/01-architecture.md)
 §3.
 
@@ -370,7 +371,7 @@ the former; `paths.data` the latter). Both are created implicitly on first use (
   localdb.db                   # SQLite (WAL): unified database
   localdb.db-wal               # WAL sidecar (libsql managed)
   localdb.db-shm               # shared-memory sidecar (libsql managed)
-  daemon.sock                  # unix socket (present only while daemon runs)
+  daemon.sock                  # discovery socket; a stopped daemon can leave it until the next probe
 ```
 
 The default `data_dir` on macOS is `~/Library/Application Support/localdb/data`. Override with

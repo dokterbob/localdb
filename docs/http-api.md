@@ -1873,7 +1873,7 @@ HTTP status codes follow the shared error taxonomy in
 | `store_not_found` / `source_not_found` / `resource_not_found` / `job_not_found` | 404         | Unknown entity                                                                                                                                                 |
 | `runtime_state_locked`                                                          | 409         | Unified database locked by another process (SQLite `busy_timeout` exceeded)                                                                                    |
 | `daemon_running`                                                                | 409         | A second daemon was started against the same data dir                                                                                                          |
-| `daemon_unreachable`                                                            | 502         | Daemon socket exists but is not responding                                                                                                                     |
+| `daemon_unreachable`                                                            | 502         | No daemon answers where one is required or configured                                                                                                          |
 | `invalid_config`                                                                | 422         | Config failed validation                                                                                                                                       |
 | `invalid_request`                                                               | 400         | Bad request body or arguments                                                                                                                                  |
 | `unsupported_format`                                                            | 422         | Extractor cannot handle the file                                                                                                                               |
@@ -1910,24 +1910,33 @@ exit: 4
 
 there is already a daemon process running. Stop it before starting a new one.
 
-### Stale `daemon.sock` / `daemon.url` after an ungraceful shutdown
+### Leftover `daemon.sock` / `daemon.url`
 
-If the daemon process is killed (e.g. with `kill <pid>` or a crash), the Unix socket file at
-`<data_dir>/daemon.sock` and the discovery URL file at `<data_dir>/daemon.url` are **not cleaned
-up**. The CLI will then report the daemon as running and `localdb search` will exit with:
+A daemon stopped by a signal (Ctrl-C/`SIGINT`, `SIGTERM`, `SIGKILL`) does not remove
+`<data_dir>/daemon.sock` or `<data_dir>/daemon.url`. This normally needs no action. When a CLI
+command (including `localdb mcp`) looks for a daemon and finds `daemon.sock`, it opens a TCP
+connection to the URL in `daemon.url` (`http://127.0.0.1:7700` if that file is missing). If nothing
+accepts it within 2 seconds, the command deletes both files and runs in embedded mode. `job list`,
+`job cancel`, and `login` and `logout` without `--url` or `LOCALDB_DAEMON_URL`, have no embedded
+mode and exit `5` (`daemon is unreachable`). A new `localdb serve` replaces a leftover socket.
 
-```
-error: daemon is unreachable
-exit: 5
-```
+Two cases behave differently:
 
-Fix: remove the stale files manually, then CLI commands will fall back to embedded mode.
+- **Another program is listening on the recorded port.** The check is only the TCP connection, so
+  both files are kept and commands are sent to that program. With an unrelated HTTP server there,
+  `localdb status` and `localdb search` fail with:
 
-```
-rm <data_dir>/daemon.sock <data_dir>/daemon.url
-```
+  ```
+  error: internal error (correlation_id=daemon_http): daemon returned 404: daemon error
+  exit: 1
+  ```
 
-After removal `localdb status` will show `daemon: not running (embedded mode)`.
+  Other programs may produce other errors. The files are kept for as long as something accepts
+  connections on that port.
+
+- **`LOCALDB_DAEMON_URL` is set.** It bypasses the files entirely. If nothing listens there,
+  commands that contact the daemon exit `5` (`daemon is unreachable`); unset the variable or correct
+  it.
 
 Authentication errors: `unauthorized` maps to HTTP 401, `forbidden` to HTTP 403; both use CLI exit
 code 6.
