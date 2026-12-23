@@ -115,6 +115,9 @@ fn workspace_license_is_agpl() {
 /// The runner image every macOS job names.
 const MACOS_RUNNER: &str = "macos-26";
 
+/// The oldest macOS the release binary declares support for.
+const MACOS_MIN_OS: &str = "14.0";
+
 /// The dist-generated release workflow must exist at
 /// `.github/workflows/release.yml`.
 #[test]
@@ -259,6 +262,32 @@ fn macos_jobs_all_use_the_pinned_runner_image() {
     assert!(
         dist.contains(&format!("aarch64-apple-darwin = \"{MACOS_RUNNER}\"")),
         "dist-workspace.toml must build the macOS target on {MACOS_RUNNER}",
+    );
+}
+
+/// The macOS deployment target is pinned for every cargo build, and the
+/// release gate checks the built binary against the same version.
+#[test]
+fn macos_deployment_target_is_pinned_and_checked() {
+    let root = workspace_root();
+    let cargo_config = std::fs::read_to_string(root.join(".cargo/config.toml"))
+        .expect(".cargo/config.toml must exist");
+    assert!(
+        cargo_config
+            .lines()
+            .any(|line| line == format!("MACOSX_DEPLOYMENT_TARGET = \"{MACOS_MIN_OS}\"")),
+        ".cargo/config.toml must pin MACOSX_DEPLOYMENT_TARGET to {MACOS_MIN_OS}",
+    );
+
+    let checks = std::fs::read_to_string(root.join(".github/workflows/release-checks.yml"))
+        .expect("release-checks.yml must exist");
+    assert!(
+        checks.contains("vtool -show-build \"$BINARY\""),
+        "release-checks.yml must read the macOS binary's declared minimum OS",
+    );
+    assert!(
+        checks.contains(&format!("EXPECTED_MINOS: \"{MACOS_MIN_OS}\"")),
+        "release-checks.yml must expect a minimum OS of {MACOS_MIN_OS}",
     );
 }
 

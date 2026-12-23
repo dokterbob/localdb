@@ -168,10 +168,14 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          # Toolchain hash in the prefix — see the clippy job.
-          key: ${{ runner.os }}-cargo-coreml-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
+          # Toolchain hash in the prefix — see the clippy job. The runner image
+          # (keep it equal to `runs-on`) and the cargo config, which pins the
+          # deployment target, are in the prefix too: `target/` holds C/C++
+          # objects that depend on both, and not every build script reruns when
+          # they change.
+          key: ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-coreml-${{ hashFiles('rust-toolchain.toml') }}-
+            ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
       - name: Build embed with local-coreml
         run: cargo build -p localdb-embed --features local-coreml
       - name: Run embed tests with local-coreml
