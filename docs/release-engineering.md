@@ -119,8 +119,12 @@ Artifacts are built with the `dist` cargo profile (`[profile.dist]`: release + `
 
 **How CoreML gets into the macOS binary** — `cli/Cargo.toml` declares a
 `[target.'cfg(target_os = "macos")'.dependencies]` block that depends on `embed` with
-`features = ["local-coreml"]`. Cargo unions this with the base `local-onnx` feature, so on macOS
-`embed` builds with both. No `--features` flag is needed anywhere.
+`features = ["local-coreml"]`. A second target table enables `local-onnx` everywhere except
+`x86_64-apple-darwin`. Cargo unions the two, so on Apple Silicon `embed` builds with both. No
+`--features` flag is needed anywhere.
+
+Intel Macs are not a release target. A source build there compiles CoreML only, because the pinned
+ONNX Runtime package has no macOS x64 library.
 
 Models are downloaded from HuggingFace at runtime on first use (~706 MB for the default model) and
 cached under `paths.models`. Nothing is bundled in the binary.
@@ -220,4 +224,6 @@ does work — dist only needs the tag — but the changelog and version pins won
   feature and CUDA release artifact are tracked separately.
 - **launchd / systemd units outside brew**: `brew services` covers Homebrew installs; bare-tarball
   installs still have no unit files. See `specs/06-roadmap.md §5`.
+- **Intel Mac** (`x86_64-apple-darwin`): source-build only, without the ONNX backend; no CI job or
+  release artifact. CoreML is compiled in, but embedding with it on Intel hardware is unverified.
 - **Windows**: no target yet.

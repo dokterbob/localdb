@@ -124,12 +124,12 @@ Pass it to any command with `--config /path/to/config.yaml`.
 
 ## Troubleshooting
 
-| Symptom                                                     | Cause                                                             | Fix                                                                        |
-| ----------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `error: store not found: handbook` (exit 3)                 | The store has not been created (stores are not declared in YAML)  | `localdb store add handbook`, then `localdb source add … --store handbook` |
-| `database schema version N is behind this build` (exit 2)   | The database predates this binary's schema; `open` never migrates | Run `localdb db migrate` (check first with `localdb db status`)            |
-| `error: daemon is unreachable` (exit 5)                     | Stale `daemon.sock` left after a daemon crash or `SIGKILL`        | `rm <data_dir>/daemon.sock`                                                |
-| Empty search results                                        | Store has not been indexed yet                                    | Run `localdb index --store <name>`                                         |
-| `error: invalid request: store 'X' already exists` (exit 2) | `store add` called for a store that already exists                | Use the existing store; list stores with `localdb store list`              |
-| `source add /does/not/exist` fails (exit 2)                 | Path existence is validated at add time                           | Fix the path; only existing files/directories can be registered            |
-| First search/index takes minutes                            | One-time ~706 MB embedding-model download on first use            | Wait for the download to finish; later runs reuse the cached model         |
+| Symptom                                                     | Cause                                                                        | Fix                                                                        |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `error: store not found: handbook` (exit 3)                 | The store has not been created (stores are not declared in YAML)             | `localdb store add handbook`, then `localdb source add … --store handbook` |
+| `database schema version N is behind this build` (exit 2)   | The database predates this binary's schema; `open` never migrates            | Run `localdb db migrate` (check first with `localdb db status`)            |
+| `error: daemon is unreachable` (exit 5)                     | No daemon for `job list`/`cancel`, or `LOCALDB_DAEMON_URL` points at nothing | Start `localdb serve`, or unset/correct `LOCALDB_DAEMON_URL`               |
+| Empty search results                                        | Store has not been indexed yet                                               | Run `localdb index --store <name>`                                         |
+| `error: invalid request: store 'X' already exists` (exit 2) | `store add` called for a store that already exists                           | Use the existing store; list stores with `localdb store list`              |
+| `source add /does/not/exist` fails (exit 2)                 | Path existence is validated at add time                                      | Fix the path; only existing files/directories can be registered            |
+| First search/index takes minutes                            | One-time ~706 MB embedding-model download on first use                       | Wait for the download to finish; later runs reuse the cached model         |

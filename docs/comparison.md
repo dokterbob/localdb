@@ -51,7 +51,8 @@ matches all at once:
   `store add`, `source add`, `index`, `search` (see the
   [README quickstart](https://github.com/dokterbob/localdb/blob/main/README.md#quickstart), which
   also shows an optional `status` check); the default embedding backend auto-selects CoreML on Apple
-  Silicon and falls back to ONNX elsewhere; no API key is required to start.
+  Silicon and falls back to ONNX elsewhere (except in Intel Mac source builds, which have no ONNX
+  backend and where CoreML is unverified); no API key is required to start.
 - **Agent-first, not chat-first.** The CLI and MCP server are the primary surfaces, not a bolted-on
   integration layer. This has been validated in practice against multiple agentic clients — Codex,
   Claude Code, Claude Desktop, and Hermes Agent — and across both cloud model providers (Anthropic,

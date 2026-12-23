@@ -320,7 +320,9 @@ defaults:
 ```
 
 > **Default embedder:** `provider: local`, `model: pplx-embed-context-v1-0.6b`. `local` auto-picks a
-> backend: CoreML (ANE/GPU) on Apple Silicon macOS builds, ONNX (CPU) everywhere else — see
+> backend: CoreML (ANE/GPU) on Apple Silicon macOS builds, ONNX (CPU) elsewhere. Intel Macs (source
+> builds only) have no ONNX backend, so `local` has no fallback there, `local-onnx` is unavailable,
+> and CoreML is unverified. See
 > [specs/03-config.md §7](https://github.com/dokterbob/localdb/blob/main/specs/03-config.md#7-local-embedding-provider-selection-local--local-coreml--local-onnx)
 > to force one explicitly with `local-coreml`/`local-onnx`. The first indexing or search operation
 > (including `source add`'s auto-index) downloads the model (~706 MB) from the public HuggingFace
@@ -421,10 +423,10 @@ The HTTP daemon (`localdb serve`) is an **experimental preview** in v1. Key limi
   polling) whenever a daemon is running, with output identical to embedded mode; concurrent writers
   (CLI and daemon alike) serialise via SQLite WAL + `busy_timeout=5000`. Daemon-side reads
   (`/v1/search`, `/v1/documents/{id}`, `/v1/status`) see the same data.
-- **Stale socket after a crash.** If the daemon process is killed (not stopped cleanly), the unix
-  socket `<data_dir>/daemon.sock` is not cleaned up. Subsequent CLI commands report
-  `daemon: running` and searches exit with `error: daemon is unreachable` (exit 5). Fix:
-  `rm <data_dir>/daemon.sock`.
+- **Discovery files outlive the daemon.** A daemon stopped by a signal leaves
+  `<data_dir>/daemon.sock` and `daemon.url` behind. The next command that looks for a daemon removes
+  them if nothing accepts a connection at the recorded URL; see
+  [Leftover `daemon.sock` / `daemon.url`](http-api.md#leftover-daemonsock--daemonurl).
 
 ---
 

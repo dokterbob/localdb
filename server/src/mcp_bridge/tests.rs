@@ -31,7 +31,7 @@ async fn build_available_stores_succeeds_even_when_embedder_provider_unavailable
     // build — unlike `local`, whose availability depends on which
     // workspace members are compiled alongside `server` (`cargo build
     // --workspace` unifies `embed`'s `local-onnx`/`local-coreml`
-    // features in from `cli`'s unconditional/macOS-gated dependency
+    // features in from `cli`'s target-gated dependency
     // edges, so `local` can silently succeed here too).
     //
     // Construction is lazy, so this succeeds unconditionally — the
