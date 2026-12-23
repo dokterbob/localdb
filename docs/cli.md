@@ -2239,12 +2239,13 @@ For the full HTTP API reference see [docs/http-api.md](http-api.md).
   (`/v1/search`, `/v1/documents/{id}`, `/v1/status`) see the same data, because the daemon opens the
   same unified database (`<data_dir>/localdb.db`) as the CLI.
 - **Discovery files outlive the daemon.** A daemon stopped by a signal (Ctrl-C/`SIGINT`, `SIGTERM`,
-  `SIGKILL`) leaves `<data_dir>/daemon.sock` and `<data_dir>/daemon.url` behind. No manual cleanup
-  is normally needed: the next command that looks for a daemon finds that nothing accepts a TCP
-  connection at the recorded URL, deletes both files and runs in embedded mode (`job list`,
-  `job cancel`, and `login` and `logout` without `--url` or `LOCALDB_DAEMON_URL`, need a daemon and
-  exit `5`). The check is only that TCP connection, so if another program has since taken the port,
-  commands are sent to it and fail; see
+  `SIGKILL`) leaves `<data_dir>/daemon.sock` and `<data_dir>/daemon.url` behind. The next command
+  that looks for a daemon, if it finds that nothing accepts a TCP connection at the recorded URL,
+  deletes both files and runs in embedded mode (`job list`, `job cancel`, and `login` and `logout`
+  without `--url` or `LOCALDB_DAEMON_URL`, need a daemon and exit `5`). The check is only that TCP
+  connection, so if another program has since taken the port, commands are sent to it, credentials
+  included, and fail. Where other local users could bind that port, remove both files after stopping
+  the daemon; see
   [Leftover `daemon.sock` / `daemon.url`](http-api.md#leftover-daemonsock--daemonurl).
 
 ---

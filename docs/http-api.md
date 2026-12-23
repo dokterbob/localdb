@@ -1913,12 +1913,12 @@ there is already a daemon process running. Stop it before starting a new one.
 ### Leftover `daemon.sock` / `daemon.url`
 
 A daemon stopped by a signal (Ctrl-C/`SIGINT`, `SIGTERM`, `SIGKILL`) does not remove
-`<data_dir>/daemon.sock` or `<data_dir>/daemon.url`. This normally needs no action. When a CLI
-command (including `localdb mcp`) looks for a daemon and finds `daemon.sock`, it opens a TCP
-connection to the URL in `daemon.url` (`http://127.0.0.1:7700` if that file is missing). If nothing
-accepts it within 2 seconds, the command deletes both files and runs in embedded mode. `job list`,
-`job cancel`, and `login` and `logout` without `--url` or `LOCALDB_DAEMON_URL`, have no embedded
-mode and exit `5` (`daemon is unreachable`). A new `localdb serve` replaces a leftover socket.
+`<data_dir>/daemon.sock` or `<data_dir>/daemon.url`. When a CLI command (including `localdb mcp`)
+looks for a daemon and finds `daemon.sock`, it opens a TCP connection to the URL in `daemon.url`
+(`http://127.0.0.1:7700` if that file is missing). If nothing accepts it within 2 seconds, the
+command deletes both files and runs in embedded mode. `job list`, `job cancel`, and `login` and
+`logout` without `--url` or `LOCALDB_DAEMON_URL`, have no embedded mode and exit `5`
+(`daemon is unreachable`). A new `localdb serve` replaces a leftover socket.
 
 Two cases behave differently:
 
@@ -1933,6 +1933,11 @@ Two cases behave differently:
 
   Other programs may produce other errors. The files are kept for as long as something accepts
   connections on that port.
+
+  What is sent includes the CLI's credentials: the cached login or `LOCALDB_API_KEY` goes out as the
+  bearer on each request. On a machine where another local user can bind the recorded port, leftover
+  files therefore let that user's program receive them. Removing both files, or starting the daemon
+  again, closes this: without `daemon.sock` the CLI does not connect to the recorded port.
 
 - **`LOCALDB_DAEMON_URL` is set.** It bypasses the files entirely. If nothing listens there,
   commands that contact the daemon exit `5` (`daemon is unreachable`); unset the variable or correct
