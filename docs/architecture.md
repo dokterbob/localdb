@@ -58,9 +58,9 @@ embeddings (`PerplexityEmbedder`), and Voyage (`VoyageEmbedder`). All implement 
 `Embedder` trait from `core`, which groups chunks by document so contextualized/late-chunking models
 can use the surrounding document as context. The CLI wires the embedder via `embed::create_embedder`
 from the config policy; the default is `local` / `pplx-embed-context-v1-0.6b`. The `local` provider
-auto-selects the CoreML (ANE/GPU) backend on Apple Silicon macOS when built with
-`--features local-coreml`, falling back to ONNX (CPU) otherwise; `local-coreml` / `local-onnx` force
-a backend. The two backends emit index-interchangeable vectors. See
+auto-selects the CoreML (ANE/GPU) backend on macOS, where `cli` compiles it in, falling back to ONNX
+(CPU) otherwise (Intel Mac builds have no ONNX backend to fall back to); `local-coreml` /
+`local-onnx` force a backend. The two backends emit index-interchangeable vectors. See
 [specs/04-search-pipeline.md](https://github.com/dokterbob/localdb/blob/main/specs/04-search-pipeline.md)
 §4 and the [Platform notes](#platform-notes) below.
 
@@ -378,13 +378,13 @@ The default `data_dir` on macOS is `~/Library/Application Support/localdb/data`.
 
 The `models/` directory (configured via `paths.models`) is populated on the first indexing or search
 operation (including `source add`'s auto-index) when the default `local` embedder downloads
-`pplx-embed-context-v1-0.6b` (~706 MB ONNX) from HuggingFace. On Apple Silicon macOS built with
-`--features local-coreml`, the CoreML bundle is additionally fetched from
-`dokterbob/pplx-embed-coreml` (XET-deduped via `hf-hub` 1.0). Subsequent runs use the cached model.
+`pplx-embed-context-v1-0.6b` (~706 MB ONNX) from HuggingFace. On macOS, `local` fetches the CoreML
+bundle instead, from `dokterbob/pplx-embed-coreml` (XET-deduped via `hf-hub` 1.0). Subsequent runs
+use the cached model.
 
-`--features local-onnx` builds (the default on Linux; the ONNX fallback on macOS) additionally
-populate `<cache_dir>/localdb/ort/<version>/` on first use with the embedded ONNX Runtime shared
-library — a separate, sibling directory to `models/`, not configurable via `paths.*`. See
+`local-onnx` builds (the default on Linux; the ONNX fallback on Apple Silicon) additionally populate
+`<cache_dir>/localdb/ort/<version>/` on first use with the embedded ONNX Runtime shared library — a
+separate, sibling directory to `models/`, not configurable via `paths.*`. See
 [Platform notes: ONNX Runtime loading](#platform-notes).
 
 ---
@@ -407,37 +407,42 @@ library — a separate, sibling directory to `models/`, not configurable via `pa
 ## Platform notes
 
 **CoreML embedding backend (macOS / Apple Silicon).** The default `pplx-embed-context-v1-0.6b` model
-can run on Apple's ANE/GPU via a CoreML backend in `embed`, behind the opt-in `local-coreml` cargo
-feature (macOS-only; every code path is
-`#[cfg(all(target_os = "macos", feature = "local-coreml"))]`). Build it with
-`cargo build -p localdb --features local-coreml`. Because the feature pulls edition-2024
-dependencies (`hf-hub` 1.0), it requires **Rust ≥ 1.85** — but that floor is subsumed: since the
-`pdf_oxide` PDF parser landed, the workspace `rust-version` is **1.88** on every platform
-(`pdf_oxide` itself declares `rust-version = "1.88"`, and it pulls `image` 0.25, which needs the
-same). Default builds (feature off) are unaffected and remain ONNX-only — Linux and CI default
-builds never touch any CoreML code.
+can run on Apple's ANE/GPU via a CoreML backend in `embed`, behind the `local-coreml` cargo feature
+(macOS-only; every code path is `#[cfg(all(target_os = "macos", feature = "local-coreml"))]`).
+`cli/Cargo.toml` enables it on every macOS target, so no `--features` flag is needed. Because the
+feature pulls edition-2024 dependencies (`hf-hub` 1.0), it requires **Rust ≥ 1.85** — but that floor
+is subsumed: since the `pdf_oxide` PDF parser landed, the workspace `rust-version` is **1.88** on
+every platform (`pdf_oxide` itself declares `rust-version = "1.88"`, and it pulls `image` 0.25,
+which needs the same). Linux builds are ONNX-only and never touch any CoreML code.
 
 The default `local` provider auto-selects CoreML on Apple Silicon when the feature is built and the
-bundle loads, otherwise falls back to ONNX (CPU). `local-coreml` forces CoreML (hard error if
-unavailable); `local-onnx` forces ONNX. CoreML and ONNX vectors are index-interchangeable (same
-`model_id`, 1024-dim, `Binary`; measured ~0.995–0.9995 cosine parity, ~98–99% per-dimension sign
-agreement), so switching backends needs no reindex. See
+bundle loads, otherwise falls back to ONNX (CPU), except on Intel Macs (below). `local-coreml`
+forces CoreML (hard error if unavailable); `local-onnx` forces ONNX. CoreML and ONNX vectors are
+index-interchangeable (same `model_id`, 1024-dim, `Binary`; measured ~0.995–0.9995 cosine parity,
+~98–99% per-dimension sign agreement), so switching backends needs no reindex. See
 [specs/03-config.md](https://github.com/dokterbob/localdb/blob/main/specs/03-config.md) §7 and
 [specs/04-search-pipeline.md](https://github.com/dokterbob/localdb/blob/main/specs/04-search-pipeline.md)
 §4.
 
-**ONNX Runtime loading (`local-onnx`, all platforms).** `embed`'s `ort` dependency uses the
-`load-dynamic` feature — the `localdb` executable links no ONNX Runtime ABI at all and instead
-`dlopen`s a shared library at a path chosen at runtime. `embed/build.rs` downloads Microsoft's
-official NuGet package `Microsoft.ML.OnnxRuntime` (pinned to 1.24.4), verifies it against a pinned
-sha256, extracts the shared library for the build's target platform (`linux-x64`, `linux-arm64`,
-`osx-arm64`) from it, and embeds that library into the `embed` crate via `include_bytes!`. On first
-construction of any local-ONNX embedder, `embed::ort_runtime::ensure_ort_initialized` extracts that
-embedded library to `<cache_dir>/localdb/ort/<version>/` (mirroring the model-cache convention;
-idempotent — skipped if an up-to-date copy is already there) and calls `ort::init_from` on it before
-any other `ort` API is touched. Embedding the runtime grows the `localdb` binary by roughly 12–20 MB
-depending on platform (measured: +11.8 MiB on macOS arm64, where it also replaced the previous
-statically-linked archive); the compressed release tarballs grow less.
+**Intel Macs (`x86_64-apple-darwin`)** can build localdb from source but are not a release target.
+`cli/Cargo.toml` leaves `local-onnx` off there because the pinned ONNX Runtime package has no macOS
+x64 library. CoreML is compiled in, but embedding with it on Intel hardware is unverified; if it
+fails to load, `local` returns an error instead of falling back. Hosted providers do not depend on
+either backend.
+
+**ONNX Runtime loading (`local-onnx`, all platforms except Intel Macs).** `embed`'s `ort` dependency
+uses the `load-dynamic` feature — the `localdb` executable links no ONNX Runtime ABI at all and
+instead `dlopen`s a shared library at a path chosen at runtime. `embed/build.rs` downloads
+Microsoft's official NuGet package `Microsoft.ML.OnnxRuntime` (pinned to 1.24.4), verifies it
+against a pinned sha256, extracts the shared library for the build's target platform (`linux-x64`,
+`linux-arm64`, `osx-arm64`) from it, and embeds that library into the `embed` crate via
+`include_bytes!`. On first construction of any local-ONNX embedder,
+`embed::ort_runtime::ensure_ort_initialized` extracts that embedded library to
+`<cache_dir>/localdb/ort/<version>/` (mirroring the model-cache convention; idempotent — skipped if
+an up-to-date copy is already there) and calls `ort::init_from` on it before any other `ort` API is
+touched. Embedding the runtime grows the `localdb` binary by roughly 12–20 MB depending on platform
+(measured: +11.8 MiB on macOS arm64, where it also replaced the previous statically-linked archive);
+the compressed release tarballs grow less.
 
 Two overrides exist for power users / distro packagers who want to supply their own ONNX Runtime
 instead of the embedded one:

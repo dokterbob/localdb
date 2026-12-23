@@ -114,6 +114,15 @@ Verify the install:
 localdb --version
 ```
 
+### Intel Macs
+
+There are no Intel Mac (`x86_64-apple-darwin`) binaries, but the commands above build localdb from
+source without the local ONNX backend. CoreML is compiled in, but local embedding with it is
+**unverified on Intel Macs**, and there is no fallback if it fails. A
+[hosted embedding provider](configuration.md#providers) does not depend on it.
+
+### Install from git
+
 You can also install directly from the git repository without cloning:
 
 ```bash

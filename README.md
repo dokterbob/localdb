@@ -30,9 +30,10 @@ network — for seven years.
 
 **Status:** hybrid search uses real dense embeddings via the default local model
 (`pplx-embed-context-v1-0.6b`, ONNX on CPU by default; CoreML ANE/GPU on Apple Silicon macOS
-automatically); the first indexing or search operation — including `add`'s auto-index — downloads
-~706 MB from HuggingFace (no API key required). The HTTP daemon remains experimental, with
-authentication required by default on non-loopback binds. See
+automatically; Intel Mac source builds have no ONNX backend and CoreML is unverified there); the
+first indexing or search operation — including `add`'s auto-index — downloads ~706 MB from
+HuggingFace (no API key required). The HTTP daemon remains experimental, with authentication
+required by default on non-loopback binds. See
 [docs/architecture.md#known-gaps](docs/architecture.md#known-gaps) for the full list of what's not
 there yet.
 

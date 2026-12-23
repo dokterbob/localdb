@@ -8,6 +8,11 @@ use std::path::Path;
 
 use crate::error::EmbedError;
 
+// Each feature combination without `local-onnx` uses only some of the messages.
+#[cfg(any(test, not(feature = "local-onnx")))]
+#[allow(dead_code)]
+mod no_onnx;
+
 type BoxedEmbedder = Box<dyn Embedder>;
 
 struct ShapeRule {
@@ -305,11 +310,7 @@ fn create_coreml_unavailable() -> Result<BoxedEmbedder, EmbedError> {
 
 #[cfg(not(feature = "local-onnx"))]
 fn create_onnx_unavailable() -> Result<BoxedEmbedder, EmbedError> {
-    Err(EmbedError::Internal(
-        "provider 'local-onnx' requires the 'local-onnx' feature flag. \
-         Rebuild with `--features local-onnx` or choose a hosted provider."
-            .to_string(),
-    ))
+    Err(no_onnx::onnx_unavailable(no_onnx::INTEL_MAC))
 }
 
 #[cfg(feature = "local-onnx")]
@@ -365,7 +366,7 @@ fn create_local_auto(
                     }
                     #[cfg(not(feature = "local-onnx"))]
                     {
-                        return Err(e);
+                        return Err(no_onnx::coreml_failed(e, no_onnx::INTEL_MAC));
                     }
                 }
             }
@@ -376,12 +377,7 @@ fn create_local_auto(
         }
         #[cfg(not(feature = "local-onnx"))]
         {
-            return Err(EmbedError::Internal(format!(
-                "provider 'local' with model '{}' needs the 'local-onnx' feature \
-                 (only 'pplx-embed-context-v1-0.6b' is available via CoreML). \
-                 Rebuild with `--features local-onnx`.",
-                policy.model
-            )));
+            return Err(no_onnx::model_needs_onnx(&policy.model, no_onnx::INTEL_MAC));
         }
     }
 
@@ -394,12 +390,7 @@ fn create_local_auto(
         #[cfg(not(feature = "local-onnx"))]
         {
             let _ = (policy, models_dir);
-            return Err(EmbedError::Internal(
-                "provider 'local' requires a local backend: rebuild with \
-                 `--features local-onnx` (all platforms) or `--features local-coreml` \
-                 (macOS), or choose a hosted provider."
-                    .to_string(),
-            ));
+            return Err(no_onnx::no_local_backend(no_onnx::INTEL_MAC));
         }
     }
 }
