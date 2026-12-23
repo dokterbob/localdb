@@ -248,3 +248,134 @@ async fn current_does_not_use_an_origin_credential_for_a_daemon_under_a_path() {
         "the origin's own daemon still gets the origin's credential"
     );
 }
+
+/// The daemon side of a `logout` that lands while a scoped connect's
+/// `list_stores` is in flight.
+#[derive(Clone)]
+struct LogoutMidRequest {
+    credentials_file: std::path::PathBuf,
+    base_url: String,
+    /// Signalled when an event-stream GET arrives without a bearer.
+    anonymous_get: std::sync::Arc<tokio::sync::Notify>,
+    /// Whether `list_stores` carried a bearer and was answered only after
+    /// such a GET.
+    interleaved: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Rejects `list_stores` with a `401`, but first removes the credential it
+/// carried and waits (at most 10s) for the background event stream to ask
+/// again without one. Every authenticated GET gets a stream that ends at
+/// once, so the client keeps re-requesting it and each request looks the
+/// credential up afresh.
+async fn logout_during_list_stores(
+    axum::extract::State(daemon): axum::extract::State<LogoutMidRequest>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::{
+        http::{header, Method, StatusCode},
+        response::IntoResponse as _,
+    };
+
+    let unauthorized = || {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response()
+    };
+    let authenticated = request.headers().contains_key(header::AUTHORIZATION);
+    if request.method() == Method::GET {
+        if authenticated {
+            return (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                "retry: 10\n\n",
+            )
+                .into_response();
+        }
+        daemon.anonymous_get.notify_one();
+        return unauthorized();
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    if String::from_utf8_lossy(&bytes).contains("tools/call") {
+        crate::credentials::remove_entry(&daemon.credentials_file, &daemon.base_url).unwrap();
+        let signalled = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            daemon.anonymous_get.notified(),
+        )
+        .await
+        .is_ok();
+        daemon.interleaved.store(
+            authenticated && signalled,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        return unauthorized();
+    }
+    next.run(axum::extract::Request::from_parts(parts, bytes.into()))
+        .await
+}
+
+/// `localdb -s notes mcp` whose `list_stores` is rejected reports on the
+/// credential that request carried, even when the background event stream
+/// has since been requested without one.
+#[tokio::test]
+async fn a_rejected_scoped_connect_reports_the_credential_its_own_request_sent() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let dir = TempDir::new().unwrap();
+    let config_file = dir.path().join("config.yaml");
+    std::fs::write(&config_file, "version: 1\n").unwrap();
+    let credentials_file = crate::credentials::credentials_path(&config_file);
+    crate::credentials::write_entry(
+        &credentials_file,
+        &base_url,
+        crate::credentials::CredentialEntry {
+            access_token: Some("ldb_cached".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let daemon = LogoutMidRequest {
+        credentials_file,
+        base_url: base_url.clone(),
+        anonymous_get: Default::default(),
+        interleaved: Default::default(),
+    };
+    let service = mcp::build_streamable_http_service(
+        std::sync::Arc::new(mcp::StaticStoreProvider::new(vec![])),
+        std::sync::Arc::new(mcp::tools::StoresBackend::new(&[])),
+        std::sync::Arc::new(localdb_core::FakeEmbedder::new(1)),
+        vec![],
+        Some(localdb_core::auth::Principal::local_trust()),
+    );
+    let app = axum::Router::new().nest_service("/mcp", service).layer(
+        axum::middleware::from_fn_with_state(daemon.clone(), logout_during_list_stores),
+    );
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let ctx = CliContext {
+        stores: vec!["notes".to_string()],
+        ..ctx_with_config(&config_file)
+    };
+    let error = connect_proxy(&ctx, &base_url)
+        .await
+        .err()
+        .expect("the daemon rejects list_stores");
+    server.abort();
+
+    assert!(
+        daemon.interleaved.load(std::sync::atomic::Ordering::SeqCst),
+        "test setup: an anonymous GET must land while an authenticated list_stores is in flight"
+    );
+    assert_eq!(error.exit_code(), 6, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("credentials rejected or expired"),
+        "list_stores carried a credential, got: {error}"
+    );
+}

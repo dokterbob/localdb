@@ -1,0 +1,15 @@
+# Cargo settings for every build in this repo: local, CI and release.
+
+[env]
+# The oldest macOS a build supports. rustc and the `cc` crate both read this,
+# but fall back differently without it: rustc to 11.0, `cc` to the version of
+# the installed SDK. The binary would then declare 11.0 while the C and C++
+# code inside it assumed the build machine's macOS. 14.0 is the floor of the
+# embedded ONNX Runtime library, so nothing lower could be honoured anyway.
+#
+# Not `force`d: a value exported by the caller wins, so a packager can target a
+# newer macOS. Rust and C still agree, because both read the same variable, and
+# release-checks.yml rejects a release binary whose minimum is not 14.0.
+#
+# Linux builds ignore the variable.
+MACOSX_DEPLOYMENT_TARGET = "14.0"

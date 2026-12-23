@@ -994,10 +994,17 @@ embedded mode. See
 
 When `localdb mcp` proxies to a daemon running with `server.auth: required`, it sends whatever
 credential it has — a cached token from `localdb login`, or `LOCALDB_API_KEY` — on the connect
-handshake itself. If the daemon rejects that handshake with `401`, `localdb mcp` exits 6 with this
-message rather than the generic "daemon is unreachable" (exit 5): the daemon answered, and answered
-that the connection has no valid credential, which `localdb login` or `LOCALDB_API_KEY` fixes — not
-a reachability problem a retry or a daemon restart would.
+handshake itself. This message means it had none to send. If the daemon rejects a credential that
+was sent, the message names it instead:
+
+- `credentials rejected or expired; run localdb login to re-authenticate` — the cached login.
+- `LOCALDB_API_KEY rejected or expired; set a valid key, or unset it and run localdb login` — the
+  environment variable, which overrides any cached login while it is set to a non-empty value.
+
+All three exit 6 rather than reporting the generic "daemon is unreachable" (exit 5): the daemon
+answered, and answered that the connection has no valid credential — not a reachability problem a
+retry or a daemon restart would fix. Every other daemon-attached command (`localdb search`,
+`localdb status`, …) reports the same three messages.
 
 ### A remote HTTP MCP client reports "needs authentication"
 
