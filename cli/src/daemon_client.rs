@@ -163,7 +163,7 @@ pub fn probe_daemon(data_dir: &Path, daemon_url_override: Option<&str>) -> Daemo
 /// Expiry margin for proactively refreshing a still-valid access token
 /// before it is actually used: a request that would otherwise land just
 /// past expiry (network latency, clock skew) gets a fresh token instead of
-/// a guaranteed 401. Applied by `refresh_cached_bearer`'s `needs_refresh`
+/// a guaranteed 401. Applied by the `needs_refresh`
 /// check, shared by every call site through `fresh_bearer_for_url`.
 const REFRESH_MARGIN_SECS: i64 = 30;
 
@@ -422,20 +422,11 @@ pub(crate) async fn refresh_cached_bearer(
         return Ok(None);
     };
     let path = crate::credentials::credentials_path(&config_file);
-    let needs_refresh = |entry: &crate::credentials::CredentialEntry| {
-        let current = entry.access_token.as_deref().or(entry.secret.as_deref());
-        let due = entry.access_token.is_some()
-            && entry
-                .access_expires_at
-                .as_deref()
-                .is_some_and(|at| localdb_core::auth::expires_within(at, REFRESH_MARGIN_SECS));
-        due || rejected.is_some_and(|old| current == Some(old))
-    };
     // Ordinary reads need no writable directory or lock: rename makes them atomic.
     let Some(entry) = crate::credentials::lookup_entry(&path, base_url) else {
         return Ok(None);
     };
-    if !needs_refresh(&entry) {
+    if !needs_refresh(&entry, rejected) {
         return Ok(entry.access_token.or(entry.secret));
     }
     let current = entry.access_token.clone().or_else(|| entry.secret.clone());
@@ -451,12 +442,37 @@ pub(crate) async fn refresh_cached_bearer(
         // daemon already rejected must never be reused.
         return Ok(if rejected.is_none() { current } else { None });
     };
+    refresh_under_lock(&lock, base_url, rejected).await
+}
+
+/// Whether `entry`'s bearer must be replaced before use: its access token
+/// expires within `REFRESH_MARGIN_SECS`, or it is the bearer the daemon just
+/// `rejected`.
+fn needs_refresh(entry: &crate::credentials::CredentialEntry, rejected: Option<&str>) -> bool {
+    let current = entry.access_token.as_deref().or(entry.secret.as_deref());
+    let due = entry.access_token.is_some()
+        && entry
+            .access_expires_at
+            .as_deref()
+            .is_some_and(|at| localdb_core::auth::expires_within(at, REFRESH_MARGIN_SECS));
+    due || rejected.is_some_and(|old| current == Some(old))
+}
+
+/// The part of `refresh_cached_bearer` that runs with the credential lock
+/// held: re-read the entry, redeem its refresh token if it still needs one,
+/// and persist the rotated pair. Borrows the lock so the caller keeps holding
+/// it until the result is final.
+async fn refresh_under_lock(
+    lock: &crate::credentials::CredentialLock,
+    base_url: &str,
+    rejected: Option<&str>,
+) -> Result<Option<String>, Error> {
     let Some(entry) = lock.lookup(base_url) else {
         return Ok(None);
     };
     let current = entry.access_token.clone().or_else(|| entry.secret.clone());
     // A process that waited for the lock must recheck the replacement entry.
-    if needs_refresh(&entry) {
+    if needs_refresh(&entry, rejected) {
         if let Some(refresh) = entry.refresh_token {
             match redeem_refresh_token(base_url, &refresh).await {
                 Ok((access, updated)) => {
