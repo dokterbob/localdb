@@ -50,15 +50,21 @@ fn version_flag_exits_zero_with_semver() {
         .success()
         .stdout(predicate::str::contains("localdb"));
 
-    // The version line must contain a digit.version pattern (semver).
+    // The version line must contain a semver version, optionally with a
+    // prerelease suffix: dot-separated numbers, then `-` and anything.
     let stdout = String::from_utf8_lossy(&out.get_output().stdout);
     let has_semver = stdout.split_whitespace().any(|tok| {
-        let parts: Vec<&str> = tok.split('.').collect();
-        parts.len() >= 2 && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit()))
+        let core = tok.split_once('-').map_or(tok, |(core, _)| core);
+        let parts: Vec<&str> = core.split('.').collect();
+        parts.len() >= 2
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
     });
     assert!(
         has_semver,
-        "--version output must contain a semver-like version (e.g. 0.1.0); got: {stdout}",
+        "--version output must contain a semver version, optionally with a prerelease suffix \
+         (e.g. 0.3.0-rc.1); got: {stdout}",
     );
 }
 
