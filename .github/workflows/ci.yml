@@ -173,6 +173,7 @@ jobs:
           # deployment target, are in the prefix too: `target/` holds C/C++
           # objects that depend on both, and not every build script reruns when
           # they change.
+          # yamllint disable-line rule:line-length
           key: ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
