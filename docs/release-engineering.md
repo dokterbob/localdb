@@ -41,7 +41,7 @@ hand-maintained `workflow_call` workflows:
   `dokterbob/homebrew-localdb`. Single writer of the tap. Needs the `HOMEBREW_TAP_TOKEN` secret
   (fine-grained PAT, `contents: write` on the tap).
 - `smoke-test.yml` — `smoke_test.sh` (install → init → index → search) on ubuntu-22.04 (the
-  glibc-2.35 floor, ≈ Mint 21.x), ubuntu-latest and macos-latest. Post-announce, informational.
+  glibc-2.35 floor, ≈ Mint 21.x), ubuntu-latest and macos-26. Post-announce, informational.
 
 ## Version and changelog policy
 
@@ -85,7 +85,7 @@ hand-maintained `workflow_call` workflows:
 
 | Platform            | Target triple               | Runner             | Notes                  |
 | ------------------- | --------------------------- | ------------------ | ---------------------- |
-| macOS Apple Silicon | `aarch64-apple-darwin`      | `macos-15`         | CoreML built in        |
+| macOS Apple Silicon | `aarch64-apple-darwin`      | `macos-26`         | CoreML built in        |
 | Linux x86_64        | `x86_64-unknown-linux-gnu`  | `ubuntu-22.04`     | glibc-2.35 floor       |
 | Linux arm64         | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | native build, no cross |
 

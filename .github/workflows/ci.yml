@@ -153,7 +153,7 @@ jobs:
     name: CoreML backend (macOS)
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.code == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
@@ -221,7 +221,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-26
             target: aarch64-apple-darwin
           # Pinned to ubuntu-22.04 (not ubuntu-latest): our own Rust code inherits the
           # build machine's glibc floor, and this job now actually links (see the `cargo

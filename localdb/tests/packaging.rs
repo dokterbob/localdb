@@ -112,6 +112,9 @@ fn workspace_license_is_agpl() {
 // T12-AC2: release pipeline shape — dist config + custom workflows
 // ---------------------------------------------------------------------------
 
+/// The runner image every macOS job names.
+const MACOS_RUNNER: &str = "macos-26";
+
 /// The dist-generated release workflow must exist at
 /// `.github/workflows/release.yml`.
 #[test]
@@ -220,6 +223,43 @@ fn custom_workflows_exist_and_are_wired() {
             "release.yml must wire the {job} job (regenerate with `dist generate`)",
         );
     }
+}
+
+/// Every macOS job runs on one explicitly named image, so the build machine
+/// only changes when this repo changes it. Covers runner labels wherever they
+/// appear (`runs-on`, matrix entries, cache keys, comments).
+#[test]
+fn macos_jobs_all_use_the_pinned_runner_image() {
+    let root = workspace_root();
+    let mut files: Vec<_> = std::fs::read_dir(root.join(".github/workflows"))
+        .expect("workflow directory must exist")
+        .map(|entry| entry.expect("workflow entry must be readable").path())
+        .collect();
+    files.push(root.join("dist-workspace.toml"));
+
+    for path in files {
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("cannot read {}", path.display()));
+        for (start, _) in content.match_indices("macos-") {
+            let label: String = content[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+                .collect();
+            assert_eq!(
+                label.trim_end_matches(['-', '.']),
+                MACOS_RUNNER,
+                "{} names a macOS runner other than {MACOS_RUNNER}",
+                path.display(),
+            );
+        }
+    }
+
+    let dist = std::fs::read_to_string(root.join("dist-workspace.toml"))
+        .expect("dist-workspace.toml must exist");
+    assert!(
+        dist.contains(&format!("aarch64-apple-darwin = \"{MACOS_RUNNER}\"")),
+        "dist-workspace.toml must build the macOS target on {MACOS_RUNNER}",
+    );
 }
 
 /// The release-plz workflow (rolling bump+changelog PR; tag on merge) must
