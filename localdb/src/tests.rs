@@ -565,3 +565,20 @@ fn invite_create_grants_the_global_store_flag() {
         ));
     }
 }
+
+#[test]
+fn search_dedup_cli_default_and_modes() {
+    for mode in ["off", "text", "text_and_vector"] {
+        let parsed = Cli::try_parse_from(["localdb", "search", "query", "--dedup", mode]).unwrap();
+        let Command::Search { dedup, .. } = parsed.command else {
+            panic!("search expected")
+        };
+        assert_eq!(dedup.to_string(), mode);
+    }
+    let parsed = Cli::try_parse_from(["localdb", "search", "query"]).unwrap();
+    let Command::Search { dedup, .. } = parsed.command else {
+        panic!("search expected")
+    };
+    assert_eq!(dedup.to_string(), "text_and_vector");
+    assert!(Cli::try_parse_from(["localdb", "search", "query", "--dedup", "approximate"]).is_err());
+}
