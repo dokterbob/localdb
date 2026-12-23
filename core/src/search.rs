@@ -104,9 +104,9 @@ pub struct StoreHandle {
 pub enum SearchDedup {
     /// Return independently ranked occurrences.
     Off,
-    /// Group equal stored text.
+    /// Group text that is equal after whitespace and Unicode normalization.
     Text,
-    /// Group equal stored text or eligible equal stored vectors.
+    /// Group text equal after whitespace and Unicode normalization, or eligible equal stored vectors.
     #[default]
     TextAndVector,
 }
@@ -425,7 +425,7 @@ pub fn shape_citation(fused: FusedChunkEntry, store_id: String, store_name: Stri
 /// 3. Pool each leg's per-store results into one globally rank-ordered list,
 ///    then run a single global RRF pass keyed on `(store_id, chunk_id)`.
 /// 4. Apply the no-op rerank seam.
-/// 5. Group exact passages, take top-N representatives, and shape compact citations.
+/// 5. Group matching passages, take top-N representatives, and shape compact citations.
 ///
 /// See specs/04-search-pipeline.md §5.
 pub struct SearchOrchestrator;

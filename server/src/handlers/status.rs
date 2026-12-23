@@ -69,10 +69,12 @@ pub struct StatusResponse {
 }
 
 /// Capability advertised by [`StatusResponse::features`] when `POST
-/// /v1/search` honours [`localdb_core::SearchFilters`].
+/// /v1/search` honours the `dedup` passage-grouping mode
+/// ([`localdb_core::SearchDedup`]).
 pub const FEATURE_SEARCH_DEDUP: &str = "search_dedup";
 
-/// Search-filter request support.
+/// Capability advertised by [`StatusResponse::features`] when `POST
+/// /v1/search` honours [`localdb_core::SearchFilters`].
 pub const FEATURE_SEARCH_FILTERS: &str = "search_filters";
 
 /// Capability advertised by [`StatusResponse::features`] when `POST

@@ -438,12 +438,12 @@ A complete compact vector-match response (synthetic identifiers and scores) reta
           "const": "off"
         },
         {
-          "description": "Group equal stored text.",
+          "description": "Group text that is equal after whitespace and Unicode normalization.",
           "type": "string",
           "const": "text"
         },
         {
-          "description": "Group equal stored text or eligible equal stored vectors.",
+          "description": "Group text equal after whitespace and Unicode normalization, or eligible equal stored vectors.",
           "type": "string",
           "const": "text_and_vector"
         }
