@@ -429,7 +429,7 @@ $ localdb store grant shared-docs alice
 Granted 'alice' access to store 'shared-docs'
 ```
 
-Through a daemon the line ends in ` (via daemon)`.
+Through a daemon the line ends with a `(via daemon)` suffix.
 
 ### `localdb store revoke`
 
@@ -470,7 +470,7 @@ This revokes 'alice' access to store 'shared-docs'. Continue? [y/N] y
 Revoked 'alice' access to store 'shared-docs'
 ```
 
-Through a daemon the last line ends in ` (via daemon)`.
+Through a daemon the last line ends with a `(via daemon)` suffix.
 
 ---
 
@@ -725,8 +725,8 @@ Removed user: bob
 
 The samples for `user`, `key` and `invite` show the output without a daemon unless noted. Through a
 daemon, the confirmation line of a command that changes something (`user add`/`remove`/`set-role`,
-`key create`/`revoke`, `invite create`/`revoke`/`approve`/`deny`) ends in ` (via daemon)`; the
-listings are unchanged.
+`key create`/`revoke`, `invite create`/`revoke`/`approve`/`deny`) ends with a `(via daemon)` suffix;
+the listings are unchanged.
 
 `user remove` is destructive, so it prompts for confirmation (`-y`/`--yes` skips the prompt;
 non-interactive without `--yes` is `invalid_request`, exit 2) — the same rule `store remove`
@@ -880,7 +880,7 @@ Consent URL: http://127.0.0.1:7700/join?invite=ldb_...
 
 Without a daemon there is no `(via daemon)` suffix, and the last line is instead:
 
-```
+```text
 Start a daemon and visit <daemon base url>/join?invite=ldb_... to redeem it.
 ```
 

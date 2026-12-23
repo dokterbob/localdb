@@ -1926,7 +1926,7 @@ Two cases behave differently:
   both files are kept and commands are sent to that program. With an unrelated HTTP server there,
   `localdb status` and `localdb search` fail with:
 
-  ```
+  ```text
   error: internal error (correlation_id=daemon_http): daemon returned 404: daemon error
   exit: 1
   ```
