@@ -8,6 +8,7 @@
 #
 # Checks, ported from the legacy hand-rolled release.yml:
 #   - dynamic-dependency allowlist (ldd on Linux, otool -L on macOS)
+#   - minimum macOS of exactly 14.0 declared by the macOS binary
 #   - GLIBC floor <= 2.35 (Ubuntu 22.04) on the binary AND on the embedded
 #     ONNX Runtime, which the binary extracts to the cache dir on first use
 #   - `--version` smoke (binary runs at all, reports a commit SHA)
@@ -39,7 +40,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
@@ -92,6 +93,24 @@ jobs:
             fi
             echo "macOS dynamic dependency check passed."
           fi
+
+      - name: Verify minimum macOS version
+        # The deployment target is pinned in .cargo/config.toml. This catches a
+        # build that did not pick the pin up, or had it overridden.
+        if: runner.os == 'macOS'
+        env:
+          EXPECTED_MINOS: "14.0"
+        run: |
+          set -euo pipefail
+          BUILD_INFO=$(xcrun vtool -show-build "$BINARY")
+          echo "$BUILD_INFO"
+          MINOS=$(awk '$1 == "minos" { print $2 }' <<< "$BUILD_INFO" | sort -u)
+          if [ "$MINOS" != "$EXPECTED_MINOS" ]; then
+            echo "ERROR: macOS binary declares minimum macOS '${MINOS:-<none found>}', expected '$EXPECTED_MINOS'." >&2
+            echo "Check MACOSX_DEPLOYMENT_TARGET in .cargo/config.toml and in the build environment." >&2
+            exit 1
+          fi
+          echo "Minimum macOS version check passed."
 
       - name: Version smoke
         run: |

@@ -168,14 +168,15 @@ pub enum ProxyConnectError {
     /// call failed for a reason other than authentication ->
     /// `daemon_unreachable`, exit 5.
     Unreachable(anyhow::Error),
-    /// The upstream rejected the bearer of the connect handshake, or of the
-    /// scoped connect's `list_stores`, with a 401 and there was no
-    /// replacement to retry with -> unauthenticated, exit 6. Distinct from
+    /// The upstream answered the connect handshake, or the scoped connect's
+    /// `list_stores`, with a 401 that no replacement bearer got past ->
+    /// unauthenticated, exit 6. `credential_sent` says whether that very
+    /// request carried a bearer. Distinct from
     /// `Unreachable`: the daemon answered, and answered that the caller has
     /// no valid credential, which is a problem `localdb login`/
     /// `LOCALDB_API_KEY` fixes, not one that goes away by retrying or
     /// restarting the daemon.
-    Unauthorized,
+    Unauthorized { credential_sent: bool },
     /// The upstream rejected the handshake's or `list_stores`' bearer and
     /// that request's refresh was rate-limited -> `rate_limited`, exit 5.
     /// The refresh credential is unspent, so the login is intact and a
@@ -190,7 +191,7 @@ impl std::fmt::Display for ProxyConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unreachable(e) => write!(f, "mcp proxy: upstream unreachable: {e}"),
-            Self::Unauthorized => write!(
+            Self::Unauthorized { .. } => write!(
                 f,
                 "mcp proxy: upstream rejected the connection as unauthenticated"
             ),
@@ -244,8 +245,9 @@ fn connect_error_from_service(error: ServiceError) -> ProxyConnectError {
 
 /// What a failed request's error chain says about its bearer:
 /// `RefreshRateLimited` when it was rejected and its refresh rate-limited,
-/// `Unauthorized` when it was rejected with no replacement to retry with,
-/// `None` when the failure was about something else.
+/// `Unauthorized` when the request was rejected for its bearer, or for
+/// having none, and no replacement got it through, `None` when the failure
+/// was about something else.
 fn credential_failure(error: &(dyn std::error::Error + 'static)) -> Option<ProxyConnectError> {
     let mut cause = Some(error);
     while let Some(current) = cause {
@@ -256,8 +258,17 @@ fn credential_failure(error: &(dyn std::error::Error + 'static)) -> Option<Proxy
             if auth::is_refresh_rate_limited(http_error) {
                 return Some(ProxyConnectError::RefreshRateLimited);
             }
+            if auth::is_bearer_rejected(http_error) {
+                return Some(ProxyConnectError::Unauthorized {
+                    credential_sent: true,
+                });
+            }
+            // `RefreshingHttpClient` marks every POST whose bearer is
+            // rejected for good, and the plain client never sends one.
             if auth::is_auth_rejection(http_error) {
-                return Some(ProxyConnectError::Unauthorized);
+                return Some(ProxyConnectError::Unauthorized {
+                    credential_sent: false,
+                });
             }
         }
         cause = current.source();
@@ -306,8 +317,9 @@ impl ProxyHandler {
     /// constructed, the upstream handshake fails (e.g. the daemon went down
     /// between `probe_daemon` succeeding in `cli` and this call), or its
     /// `list_stores` answer cannot be parsed;
-    /// [`ProxyConnectError::Unauthorized`] if the handshake's or
-    /// `list_stores`' bearer was rejected with no replacement;
+    /// [`ProxyConnectError::Unauthorized`] if the handshake or
+    /// `list_stores` was rejected for a missing bearer, or for one with no
+    /// accepted replacement;
     /// [`ProxyConnectError::RefreshRateLimited`] (via `connect_with_auth`)
     /// if the handshake's or `list_stores`' bearer was rejected and that
     /// request's refresh was rate-limited;

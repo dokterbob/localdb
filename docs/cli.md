@@ -2295,4 +2295,6 @@ Bad config files exit `2` with a path-precise message. Common cases:
 | Not valid YAML                | `invalid config: invalid type: map, expected field identifier at line 1 column 2`                                                   |
 
 Authentication errors: `unauthorized` maps to HTTP 401, `forbidden` to HTTP 403; both use CLI exit
-code 6.
+code 6. For a `401`, a daemon-attached command says which credential to fix: `not authenticated`
+when none was sent, `LOCALDB_API_KEY rejected or expired` when the environment variable was refused,
+and `credentials rejected or expired` when the cached login was.

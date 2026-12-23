@@ -12,6 +12,9 @@ The release workflow produces binaries for:
 | Linux x86_64        | `x86_64-unknown-linux-gnu`  | ONNX CPU                                 |
 | Linux arm64         | `aarch64-unknown-linux-gnu` | ONNX CPU                                 |
 
+The macOS binary requires **macOS 14 or later**. That is the minimum the binary declares, and the
+release workflow checks it.
+
 The macOS binary includes CoreML acceleration automatically — no `--features` flag or config change
 is required.
 

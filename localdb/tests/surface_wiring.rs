@@ -525,6 +525,85 @@ fn mcp_routes_to_daemon_when_local_db_schema_is_incompatible() {
     }
 }
 
+/// Against a daemon that requires authentication, `localdb mcp` and an
+/// ordinary daemon-attached command explain a `401` identically: by which
+/// credential was sent, if any. Always exit 6.
+#[test]
+fn mcp_and_status_explain_a_401_by_the_credential_sent() {
+    let daemon_dir = TempDir::new().unwrap();
+    write_config(&daemon_dir, "server:\n  port: 0\n  auth: required\n");
+    let mut daemon = std::process::Command::new(assert_cmd::cargo::cargo_bin("localdb"))
+        .arg("serve")
+        .env("LOCALDB_CONFIG", daemon_dir.path().join("config.yaml"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn localdb serve");
+    // Held until the end: the daemon prints more than the announce line.
+    let mut reader = BufReader::new(daemon.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read announce line");
+    let addr = line.split("http://").nth(1).expect("announced URL").trim();
+    let base_url = format!("http://{addr}");
+
+    let anonymous = TempDir::new().unwrap();
+    write_config(&anonymous, "");
+    let logged_in = TempDir::new().unwrap();
+    write_config(&logged_in, "");
+    let credentials = logged_in.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        format!(r#"{{"version":1,"credentials":{{"{base_url}":{{"secret":"ldb_stale"}}}}}}"#),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let mut outcomes = Vec::new();
+    for (dir, api_key, expected) in [
+        (
+            &anonymous,
+            "",
+            "not authenticated; run `localdb login` or set LOCALDB_API_KEY",
+        ),
+        (
+            &logged_in,
+            "",
+            "credentials rejected or expired; run `localdb login` to re-authenticate",
+        ),
+        (
+            &logged_in,
+            "ldb_wrong",
+            "LOCALDB_API_KEY rejected or expired; set a valid key, or unset it and run \
+             `localdb login`",
+        ),
+    ] {
+        for command in ["status", "mcp"] {
+            let output = cmd_with_dir(dir)
+                .env("LOCALDB_DAEMON_URL", &base_url)
+                .env("LOCALDB_API_KEY", api_key)
+                .arg(command)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            outcomes.push((command, expected, output.status.code(), stderr));
+        }
+    }
+    daemon.kill().ok();
+    daemon.wait().ok();
+
+    for (command, expected, code, stderr) in outcomes {
+        assert_eq!(code, Some(6), "{command}: {stderr}");
+        assert!(
+            stderr.contains(expected),
+            "{command}: expected {expected:?}, got: {stderr}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HTTP daemon
 // ---------------------------------------------------------------------------

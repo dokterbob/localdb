@@ -891,7 +891,12 @@ async fn proxy_connect_reports_a_rate_limited_refresh_as_such() {
     });
     let result = mcp::proxy::ProxyHandler::connect_with_auth(&base, &[], Some(unrefreshable)).await;
     assert!(
-        matches!(result, Err(mcp::ProxyConnectError::Unauthorized)),
+        matches!(
+            result,
+            Err(mcp::ProxyConnectError::Unauthorized {
+                credential_sent: true
+            })
+        ),
         "a refresh with no replacement is still unauthorized"
     );
     server_task.abort();
