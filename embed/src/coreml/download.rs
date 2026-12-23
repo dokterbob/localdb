@@ -234,6 +234,12 @@ pub(crate) fn select_context_files(
 // Bundle download
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "local-onnx")]
+const NO_BUCKET_ALTERNATIVE: &str =
+    "alternatively use provider: local-onnx, model: pplx-embed-context-v1-0.6b.";
+#[cfg(not(feature = "local-onnx"))]
+const NO_BUCKET_ALTERNATIVE: &str = "alternatively choose a hosted provider.";
+
 /// Download the selected context bundle at a pinned revision.
 ///
 /// - `repo`: HF repo id (`owner/name`).
@@ -269,8 +275,7 @@ pub(crate) async fn download_bundle(
     if selected.is_empty() || buckets.is_empty() {
         return Err(EmbedError::ModelMissing(format!(
             "no context buckets in {repo} manifest match requested sizes {want:?}. \
-             The repo may not yet publish a context bucket; alternatively use \
-             provider: local-onnx, model: pplx-embed-context-v1-0.6b."
+             The repo may not yet publish a context bucket; {NO_BUCKET_ALTERNATIVE}"
         )));
     }
 

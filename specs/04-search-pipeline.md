@@ -860,15 +860,15 @@ The default `pplx-embed-context-v1-0.6b` runs on two interchangeable local backe
 - **ONNX (CPU):** the reference path. Late-chunking is run in `embed`: the model emits token
   embeddings, then Rust does mean-pooling over each chunk's token span and `tanh` int8 quantization
   before binarization.
-- **CoreML (ANE/GPU):** macOS-only, behind the opt-in `local-coreml` cargo feature (requires Rust ≥
-  1.85, subsumed by the workspace's 1.88 floor). Executes on Apple Silicon's ANE/GPU via
-  `objc2-core-ml`. Pooling and `tanh` int8 quantization happen **inside the model** — it consumes a
-  `pool_matrix` input and outputs int8 `(32, 1024)` directly, so the in-Rust mean-pool + quant of
-  the ONNX path is not needed. The CoreML bundle is the context (late-chunking) variant, downloaded
-  from HF repo `dokterbob/pplx-embed-coreml` (pinned revision) via `hf-hub` 1.0, whose built-in XET
-  transfers deduplicate the shared ~1.15 GB encoder weights across sequence-length buckets. Buckets
-  are fixed ANE sequence lengths `L ∈ {512, 1024, 2048, 4096}` (whichever are published — currently
-  only `context/L512-int8`) plus an optional dynamic GPU catch-all.
+- **CoreML (ANE/GPU):** macOS-only, behind the `local-coreml` cargo feature (requires Rust ≥ 1.85,
+  subsumed by the workspace's 1.88 floor). Executes on Apple Silicon's ANE/GPU via `objc2-core-ml`.
+  Pooling and `tanh` int8 quantization happen **inside the model** — it consumes a `pool_matrix`
+  input and outputs int8 `(32, 1024)` directly, so the in-Rust mean-pool + quant of the ONNX path is
+  not needed. The CoreML bundle is the context (late-chunking) variant, downloaded from HF repo
+  `dokterbob/pplx-embed-coreml` (pinned revision) via `hf-hub` 1.0, whose built-in XET transfers
+  deduplicate the shared ~1.15 GB encoder weights across sequence-length buckets. Buckets are fixed
+  ANE sequence lengths `L ∈ {512, 1024, 2048, 4096}` (whichever are published — currently only
+  `context/L512-int8`) plus an optional dynamic GPU catch-all.
 
 Both backends are **index-interchangeable**: same `model_id`, 1024-dim, `Binary` encoding,
 sign-compatible vectors. Measured on Apple Silicon (CoreML fp16/ANE vs ONNX fp32/CPU on identical

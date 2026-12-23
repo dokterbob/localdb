@@ -97,15 +97,18 @@ first if it is wrong.
   auto-selects CoreML (ANE/GPU) automatically — the macOS binary enables `embed`'s `local-coreml`
   feature by default via `cli/Cargo.toml`'s `[target.'cfg(target_os = "macos")'.dependencies]`, so
   no `--features` flag is needed. It falls back to ONNX otherwise; CoreML/ONNX vectors are
-  index-interchangeable (force a backend with `local-coreml` / `local-onnx`). The first indexing or
-  search operation (including `source add`'s auto-index) triggers a one-time ~706 MB download; no
-  API key or license click-through is required. Alternative local model: `model: bge-small-en-v1.5`
-  (384-dim, much smaller). Hosted alternatives: `provider: perplexity` with
-  `model: pplx-embed-context-v1` (requires API key), or `provider: openai-compatible`.
+  index-interchangeable (force a backend with `local-coreml` / `local-onnx`). `cli/Cargo.toml`
+  enables `local-onnx` on every target except Intel Macs (`x86_64-apple-darwin`), which are
+  source-build only: CoreML is compiled in there but unverified, with no ONNX fallback. The first
+  indexing or search operation (including `source add`'s auto-index) triggers a one-time ~706 MB
+  download; no API key or license click-through is required. Alternative local model:
+  `model: bge-small-en-v1.5` (384-dim, much smaller). Hosted alternatives: `provider: perplexity`
+  with `model: pplx-embed-context-v1` (requires API key), or `provider: openai-compatible`.
 - **ONNX Runtime is loaded dynamically, never statically linked**: `embed`'s `ort` dependency uses
   `load-dynamic`, and `embed/build.rs` downloads Microsoft's official NuGet package
   `Microsoft.ML.OnnxRuntime` (pinned version, sha256-verified) and extracts the shared library for
-  every `local-onnx` target — Linux x64, Linux aarch64, and macOS aarch64 alike.
+  every `local-onnx` target — Linux x64, Linux aarch64, and macOS aarch64 alike. The package has no
+  macOS x64 library, so `local-onnx` does not build for Intel Macs and `cli` leaves it off there.
   `embed::ort_runtime::ensure_ort_initialized` extracts it to the user's cache dir and calls
   `ort::init_from` before any other `ort` API is touched. Never re-enable `ort`'s
   `download-binaries` or any `api-*` default feature (`embed/Cargo.toml` pins

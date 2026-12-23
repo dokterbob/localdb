@@ -320,7 +320,9 @@ defaults:
 ```
 
 > **Default embedder:** `provider: local`, `model: pplx-embed-context-v1-0.6b`. `local` auto-picks a
-> backend: CoreML (ANE/GPU) on Apple Silicon macOS builds, ONNX (CPU) everywhere else — see
+> backend: CoreML (ANE/GPU) on Apple Silicon macOS builds, ONNX (CPU) elsewhere. Intel Macs (source
+> builds only) have no ONNX backend, so `local` has no fallback there, `local-onnx` is unavailable,
+> and CoreML is unverified. See
 > [specs/03-config.md §7](https://github.com/dokterbob/localdb/blob/main/specs/03-config.md#7-local-embedding-provider-selection-local--local-coreml--local-onnx)
 > to force one explicitly with `local-coreml`/`local-onnx`. The first indexing or search operation
 > (including `source add`'s auto-index) downloads the model (~706 MB) from the public HuggingFace

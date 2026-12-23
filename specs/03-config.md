@@ -57,6 +57,7 @@ defaults: # global indexing policy; stores inherit
       # Local provider variants (see §7):
       #   local (default): AUTO — on Apple Silicon macOS built with the local-coreml
       #     feature, uses the CoreML ANE/GPU backend; otherwise falls back to ONNX (CPU).
+      #     Intel Mac builds have no ONNX backend (no fallback, no local-onnx; see §7).
       #   local-coreml: force CoreML; hard error if unavailable (no fallback).
       #   local-onnx: force ONNX (CPU). Existing local-onnx configs keep working unchanged.
       # Local alternatives: model: pplx-embed-v1-0.6b (1024-dim, non-context, gated — needs
@@ -261,15 +262,18 @@ or one that expired mid-flight) as a backstop.
 The default local model `pplx-embed-context-v1-0.6b` can run on two backends; three `provider`
 values select between them:
 
-| Provider          | Backend          | Behavior                                                                                                                                                                                                                                                           |
-| ----------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `local` (default) | auto             | On Apple Silicon macOS built with the `local-coreml` cargo feature, when the CoreML bundle is loadable, runs on the **CoreML (ANE/GPU)** backend. Otherwise — non-macOS, feature not built, or a CoreML load failure — transparently falls back to **ONNX (CPU)**. |
-| `local-coreml`    | CoreML (ANE/GPU) | Forces CoreML. **Hard error** if unavailable (non-macOS, feature off, or load failure) — there is no fallback.                                                                                                                                                     |
-| `local-onnx`      | ONNX (CPU)       | Forces ONNX. Existing `local-onnx` configs keep working unchanged.                                                                                                                                                                                                 |
+| Provider          | Backend          | Behavior                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `local` (default) | auto             | On Apple Silicon macOS built with the `local-coreml` cargo feature, when the CoreML bundle is loadable, runs on the **CoreML (ANE/GPU)** backend. Otherwise — non-macOS, feature not built, or a CoreML load failure — transparently falls back to **ONNX (CPU)**. Intel Mac builds have no ONNX backend, so there is no fallback there; CoreML is unverified on that hardware. |
+| `local-coreml`    | CoreML (ANE/GPU) | Forces CoreML. **Hard error** if unavailable (non-macOS, feature off, or load failure) — there is no fallback.                                                                                                                                                                                                                                                                  |
+| `local-onnx`      | ONNX (CPU)       | Forces ONNX. Existing `local-onnx` configs keep working unchanged. Unavailable in Intel Mac builds.                                                                                                                                                                                                                                                                             |
 
-The CoreML backend is macOS-only and gated behind the opt-in `local-coreml` cargo feature; default
-builds are ONNX-only and unaffected. Building `--features local-coreml` requires **Rust ≥ 1.85** —
-subsumed in practice by the workspace floor of **1.88**, which `pdf_oxide` sets for every build.
+Each backend is a cargo feature of `embed`, enabled per target by `cli/Cargo.toml`: `local-coreml`
+on macOS, `local-onnx` on every target except Intel Macs (`x86_64-apple-darwin`), for which the
+pinned ONNX Runtime package has no library. An Intel Mac build therefore has no ONNX fallback:
+`local-onnx` is a hard error, and so is `local` when CoreML fails to load. CoreML embedding on Intel
+hardware is unverified. Building `--features local-coreml` requires **Rust ≥ 1.85** — subsumed in
+practice by the workspace floor of **1.88**, which `pdf_oxide` sets for every build.
 
 **Index interchangeability.** Both backends share `model_id = pplx-embed-context-v1-0.6b`, are
 1024-dim, and emit binary-quantized vectors (`VectorEncoding::Binary`). Only the sign survives
