@@ -26,9 +26,9 @@ jobs:
         # (≈ Linux Mint 21.x) end-to-end (extraction + dlopen + index +
         # search), not just at link time.
         # ubuntu-latest: a current Linux, for good measure.
-        # macos-latest: the embedded-runtime mechanism is identical on macOS,
+        # macos-26: the embedded-runtime mechanism is identical on macOS,
         # so it gets the same end-to-end proof.
-        os: [ubuntu-22.04, ubuntu-latest, macos-latest]
+        os: [ubuntu-22.04, ubuntu-latest, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
