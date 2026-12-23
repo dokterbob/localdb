@@ -1532,6 +1532,13 @@ CLI exit codes: `0` ok, `1` internal, `2` invalid usage/config, `3` not found, `
 `5` unavailable (daemon/provider/model, or rate-limited by the daemon's own limiter or upstream),
 `6` unauthorized/forbidden.
 
+A daemon-attached command (including the `localdb mcp` proxy's connect, §4.2) that a `401` ends
+words its `unauthorized` message by the credential the request carried, always exiting 6: none sent
+— "not authenticated", pointing at `localdb login` or `LOCALDB_API_KEY`; a rejected
+`LOCALDB_API_KEY` — names the variable, since it overrides any cached login while set to a non-empty
+value; a rejected cached credential that no refresh recovered — "credentials rejected or expired",
+pointing at `localdb login`.
+
 `chunk_not_found` is MCP-local, not part of the core taxonomy above: it is authored directly by the
 `get_chunks` tool's anchor-resolution paths (§4.1) rather than a `core::Error` variant, so it never
 appears on an HTTP response body or a job's `error_code`, and has no CLI exit code of its own.

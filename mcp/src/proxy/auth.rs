@@ -61,6 +61,26 @@ impl std::fmt::Display for RefreshRateLimited {
 
 impl std::error::Error for RefreshRateLimited {}
 
+/// The upstream rejected a request that carried a bearer, and no
+/// replacement got it through.
+///
+/// [`RefreshingHttpClient::post_message`] fails such a POST with it (inside
+/// [`StreamableHttpError::Io`]), so whoever made the request learns from its
+/// own error that a credential was sent. A POST sent without one keeps
+/// rmcp's own `401` error. Nothing shared between requests could tell the
+/// two apart: the background event stream looks its bearer up on its own
+/// schedule, and the stored credential can change in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BearerRejected;
+
+impl std::fmt::Display for BearerRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the upstream rejected the bearer")
+    }
+}
+
+impl std::error::Error for BearerRejected {}
+
 /// A fixed bearer token, never refreshed — for a caller that holds its own
 /// secret outside the credentials-file refresh flow (a static
 /// `LOCALDB_API_KEY`, a test harness minting its own key).
@@ -130,6 +150,7 @@ impl StreamableHttpClient for RefreshingHttpClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         let sent = self.source.current().await;
+        let credential_sent = sent.is_some();
         let first = <reqwest::Client as StreamableHttpClient>::post_message(
             &self.inner,
             uri.clone(),
@@ -139,7 +160,7 @@ impl StreamableHttpClient for RefreshingHttpClient {
             custom_headers.clone(),
         )
         .await;
-        match first {
+        let outcome = match first {
             Err(err) if is_auth_rejection(&err) => match self.retry_token(sent).await {
                 Ok(Some(new)) => {
                     <reqwest::Client as StreamableHttpClient>::post_message(
@@ -157,6 +178,12 @@ impl StreamableHttpClient for RefreshingHttpClient {
                     Err(StreamableHttpError::Io(std::io::Error::other(rate_limited)))
                 }
             },
+            other => other,
+        };
+        match outcome {
+            Err(err) if credential_sent && is_auth_rejection(&err) => Err(StreamableHttpError::Io(
+                std::io::Error::other(BearerRejected),
+            )),
             other => other,
         }
     }
@@ -201,9 +228,13 @@ impl StreamableHttpClient for RefreshingHttpClient {
         )
         .await;
         match first {
-            // A rate-limited refresh ends the stream with the upstream's own
-            // rejection: nothing waits on this background request's
-            // outcome, so there is no caller to tell the two apart for.
+            // Whatever became of the bearer, a rejected GET keeps rmcp's
+            // own error and never carries a marker: rmcp's reconnect logic
+            // gives up on its `AuthRequired` error (a `401` with a
+            // challenge) and would retry a marker as a transient failure.
+            // A GET can also resume a request's response stream. When that
+            // one is rejected, the caller gets rmcp's stream-closed error
+            // for the request, which says nothing about the credential.
             Err(err) if is_auth_rejection(&err) => match self.retry_token(sent).await {
                 Ok(Some(new)) => {
                     <reqwest::Client as StreamableHttpClient>::get_stream(
@@ -245,6 +276,15 @@ pub(super) fn is_refresh_rate_limited(error: &StreamableHttpError<reqwest::Error
     matches!(
         error,
         StreamableHttpError::Io(io) if io.get_ref().is_some_and(|e| e.is::<RefreshRateLimited>())
+    )
+}
+
+/// True when a request failed because the bearer it carried was rejected for
+/// good: the [`BearerRejected`] `post_message` fails that request with.
+pub(super) fn is_bearer_rejected(error: &StreamableHttpError<reqwest::Error>) -> bool {
+    matches!(
+        error,
+        StreamableHttpError::Io(io) if io.get_ref().is_some_and(|e| e.is::<BearerRejected>())
     )
 }
 
