@@ -344,7 +344,6 @@ fn create_onnx(
     }
 }
 
-#[allow(clippy::needless_return)]
 fn create_local_auto(
     policy: &EmbeddingPolicy,
     models_dir: Option<&Path>,
@@ -354,7 +353,7 @@ fn create_local_auto(
         if policy.model == "pplx-embed-context-v1-0.6b" {
             let cache_dir = models_dir.map(|p| p.to_path_buf());
             match crate::pplx_context_coreml::PplxContextCoreMLEmbedder::new(cache_dir, true) {
-                Ok(embedder) => return Ok(Box::new(embedder)),
+                Ok(embedder) => Ok(Box::new(embedder)),
                 Err(e) => {
                     #[cfg(feature = "local-onnx")]
                     {
@@ -362,22 +361,23 @@ fn create_local_auto(
                             error = %e,
                             "CoreML embedder unavailable; falling back to ONNX"
                         );
-                        return create_onnx(policy, models_dir);
+                        create_onnx(policy, models_dir)
                     }
                     #[cfg(not(feature = "local-onnx"))]
                     {
-                        return Err(no_onnx::coreml_failed(e, no_onnx::INTEL_MAC));
+                        Err(no_onnx::coreml_failed(e, no_onnx::INTEL_MAC))
                     }
                 }
             }
-        }
-        #[cfg(feature = "local-onnx")]
-        {
-            return create_onnx(policy, models_dir);
-        }
-        #[cfg(not(feature = "local-onnx"))]
-        {
-            return Err(no_onnx::model_needs_onnx(&policy.model, no_onnx::INTEL_MAC));
+        } else {
+            #[cfg(feature = "local-onnx")]
+            {
+                create_onnx(policy, models_dir)
+            }
+            #[cfg(not(feature = "local-onnx"))]
+            {
+                Err(no_onnx::model_needs_onnx(&policy.model, no_onnx::INTEL_MAC))
+            }
         }
     }
 
@@ -385,12 +385,12 @@ fn create_local_auto(
     {
         #[cfg(feature = "local-onnx")]
         {
-            return create_onnx(policy, models_dir);
+            create_onnx(policy, models_dir)
         }
         #[cfg(not(feature = "local-onnx"))]
         {
             let _ = (policy, models_dir);
-            return Err(no_onnx::no_local_backend(no_onnx::INTEL_MAC));
+            Err(no_onnx::no_local_backend(no_onnx::INTEL_MAC))
         }
     }
 }
