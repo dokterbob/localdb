@@ -4,6 +4,7 @@
 //!
 //! Every search hit, on every surface (HTTP, CLI, MCP), resolves to this structure.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{ContentId, UlidId};
@@ -11,7 +12,7 @@ use crate::metadata::Metadata;
 use crate::types::Span;
 
 /// A store reference embedded in a citation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationStore {
     /// Store ID (ULID).
     pub id: UlidId,
@@ -20,7 +21,7 @@ pub struct CitationStore {
 }
 
 /// Per-leg scores for the hybrid search result.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Score {
     /// Fused RRF score (primary ranking key).
     pub fused: f64,
@@ -33,7 +34,7 @@ pub struct Score {
 }
 
 /// Provenance summary for a citation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationProvenance {
     /// Acquisition time (RFC 3339 string).
     pub fetched_at: String,
@@ -42,36 +43,35 @@ pub struct CitationProvenance {
 }
 
 /// The block a citation's chunk originated from.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationBlock {
     /// Block sequence number within the resource (0-indexed).
     pub seq: u32,
     /// Block kind string (e.g. "text", "heading").
     ///
-    /// `None` for chunks indexed before the Resource/Block architecture.
+    /// Null for chunks indexed without block information.
     #[serde(default)]
     pub kind: Option<String>,
-    /// 1-indexed page number for paginated source formats (#103, today PDF).
-    /// `None` for non-paginated formats and pre-page-plumbing chunks. Omitted
-    /// from JSON when absent.
+    /// 1-indexed page number, for paginated source formats. Omitted when
+    /// absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
 }
 
 /// The chunk's position within its parent block.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ChunkPosition {
     /// Chunk position within the block (0-indexed).
     pub seq_in_block: u32,
 }
 
 /// Refined sub-block location for a citation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationLocation {
     /// Block-relative byte offsets into the parent block's text.
     pub span: Span,
-    /// For message-window chunks (#129): all block seqs participating in the
-    /// window. Omitted from JSON entirely when empty (single-block chunks).
+    /// For message-window chunks: all block seqs participating in the window.
+    /// Omitted when empty (single-block chunks).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub window_block_seqs: Vec<u32>,
 }
@@ -81,7 +81,8 @@ pub struct CitationLocation {
 /// Not a stored entity — it is a view over Chunk + Document.
 ///
 /// See specs/02-domain-model.md §6.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "A matching passage and where it came from.")]
 pub struct Citation {
     /// Chunk ID (content-addressed blake3).
     pub chunk_id: ContentId,
@@ -133,7 +134,7 @@ pub struct Citation {
 }
 
 /// A direct match against the representative.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DuplicateReason {
     /// Exactly equal stored passage text.
@@ -146,21 +147,21 @@ pub enum DuplicateReason {
 }
 
 /// Store-qualified reference to an earlier explicit text owner within a group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationChunkRef {
     pub store_id: String,
     pub chunk_id: String,
 }
 
 /// A matching occurrence with reasons relative to the representative.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationDuplicate {
     pub reasons: Vec<DuplicateReason>,
     pub citation: CitationOccurrence,
 }
 
 /// Nonrecursive alternate citation preserving occurrence-specific fields.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CitationOccurrence {
     /// Chunk ID (content-addressed blake3).
     pub chunk_id: ContentId,

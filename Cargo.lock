@@ -3177,6 +3177,7 @@ dependencies = [
  "axum",
  "futures",
  "http",
+ "jsonschema",
  "localdb-core",
  "reqwest 0.13.5",
  "rmcp",

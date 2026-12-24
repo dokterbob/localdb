@@ -10,6 +10,8 @@
 //! through unchanged end to end: stdio caller -> `ProxyHandler` -> real HTTP
 //! -> upstream `McpHandler`.
 
+mod support;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -23,128 +25,12 @@ use rmcp::{
 
 use localdb_core::{
     ids::{chunk_id, content_hash, new_ulid, resource_id},
-    metadata::Metadata,
     store::{ChunkRecord, FakeStore, RetrievalStore},
     types::Span,
-    DocumentInfo, Error, FakeEmbedder, SourceRow, StoreBackend, StoreBackendConfig, StoreRow,
-    TableSize,
+    FakeEmbedder,
 };
 use mcp::{proxy::ProxyHandler, AvailableStore, StoreDescriptor};
-
-// ---------------------------------------------------------------------------
-// A `StoreBackend` whose only real behavior is `list_documents`/
-// `count_documents` — `mcp::tools::StoresBackend` (used by every other proxy
-// test in this file) deliberately leaves those `unimplemented!()`, since it
-// only exists to back `get_document`'s two calls
-// (`find_document`/`retrieval_store`). Modeled on `core/src/documents/
-// tests.rs`'s own `FakeBackend`.
-// ---------------------------------------------------------------------------
-
-struct DocumentRegistryBackend {
-    documents: std::collections::HashMap<String, Vec<DocumentInfo>>,
-}
-
-#[async_trait::async_trait]
-impl StoreBackend for DocumentRegistryBackend {
-    async fn open(_config: StoreBackendConfig) -> Result<Self, Error> {
-        unimplemented!("never constructed via the trait's own open()")
-    }
-    async fn upsert_store(&self, _store: &StoreRow) -> Result<(), Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn delete_store(&self, _id: &str) -> Result<bool, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn get_store(&self, _id: &str) -> Result<Option<StoreRow>, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn get_store_by_name(&self, _name: &str) -> Result<Option<StoreRow>, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn list_stores(&self) -> Result<Vec<StoreRow>, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn upsert_source(&self, _source: &SourceRow) -> Result<(), Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn delete_source(&self, _id: &str) -> Result<bool, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn get_source(&self, _id: &str) -> Result<Option<SourceRow>, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn list_sources(&self, _store_id: &str) -> Result<Vec<SourceRow>, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn find_source_by_root_or_url(
-        &self,
-        _value: &str,
-        _store_id: &str,
-    ) -> Result<Option<SourceRow>, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-
-    async fn update_source_feed_cache(
-        &self,
-        _id: &str,
-        _feed_etag: Option<&str>,
-        _feed_last_modified: Option<&str>,
-        _feed_inputs_digest: Option<&str>,
-    ) -> Result<bool, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn find_document(
-        &self,
-        _doc_id: &str,
-        _store_id: Option<&str>,
-    ) -> Result<Option<DocumentInfo>, Error> {
-        unimplemented!("not exercised by list_documents")
-    }
-    async fn list_documents(
-        &self,
-        store_id: &str,
-        _source_id: Option<&str>,
-        _limit: Option<usize>,
-        _offset: usize,
-    ) -> Result<Vec<DocumentInfo>, Error> {
-        Ok(self.documents.get(store_id).cloned().unwrap_or_default())
-    }
-    async fn count_documents(
-        &self,
-        store_id: &str,
-        _source_id: Option<&str>,
-    ) -> Result<u64, Error> {
-        Ok(self.documents.get(store_id).map(|d| d.len()).unwrap_or(0) as u64)
-    }
-    async fn retrieval_store(&self, store_id: &str) -> Result<Arc<dyn RetrievalStore>, Error> {
-        Err(Error::StoreNotFound {
-            id: store_id.to_string(),
-        })
-    }
-    async fn largest_tables(&self, _limit: usize) -> Result<Vec<TableSize>, Error> {
-        Ok(Vec::new())
-    }
-}
-
-fn make_document_info(id: &str, store_id: &str, uri: &str) -> DocumentInfo {
-    DocumentInfo {
-        store_id: store_id.to_string(),
-        id: id.to_string(),
-        source_id: "src-1".to_string(),
-        ingestor_kind: "path".to_string(),
-        uri: uri.to_string(),
-        title: None,
-        mime: None,
-        content_hash: "hash".to_string(),
-        fetched_at: "2026-01-01T00:00:00Z".to_string(),
-        origin_store: store_id.to_string(),
-        policy_version: "v1".to_string(),
-        metadata: Metadata::default(),
-        date_original: None,
-        date_parsed: None,
-        index_updated_at: None,
-    }
-}
+use support::{json_of, relayed_json_of};
 
 /// Build one `AvailableStore` seeded with a single chunk, returning it
 /// alongside the seeded document's id (for `get_chunks`/`get_document` round
@@ -197,12 +83,7 @@ async fn seeded_store(store_id: &str, store_name: &str, text: &str) -> (Availabl
 }
 
 /// Serve the given stores as a real upstream MCP-over-HTTP "daemon", backed
-/// by `mcp::tools::StoresBackend` — the shared test double every proxy test
-/// but the `list_documents`-success one uses. `StoresBackend` only backs
-/// `get_document`'s two calls (`find_document`/`retrieval_store`);
-/// `list_documents`/`count_documents` are `unimplemented!()` on it, so a
-/// test that needs a real `list_documents` answer from upstream must use
-/// `serve_upstream_with_backend` with a backend of its own instead.
+/// by `mcp::tools::StoresBackend`.
 ///
 /// Returns its bare base URL (no `/mcp` suffix — matches `probe_daemon`'s
 /// `DaemonState::Running::base_url` shape, which `ProxyHandler::connect`
@@ -210,16 +91,6 @@ async fn seeded_store(store_id: &str, store_name: &str, text: &str) -> (Availabl
 async fn serve_upstream(stores: Vec<AvailableStore>) -> String {
     let backend: Arc<dyn localdb_core::StoreBackend> =
         Arc::new(mcp::tools::StoresBackend::new(&stores));
-    serve_upstream_with_backend(stores, backend).await
-}
-
-/// Serve the given stores as a real upstream MCP-over-HTTP "daemon" over an
-/// explicit `StoreBackend`, for tests that need a tool `StoresBackend`
-/// doesn't fully back (e.g. `list_documents`).
-async fn serve_upstream_with_backend(
-    stores: Vec<AvailableStore>,
-    backend: Arc<dyn localdb_core::StoreBackend>,
-) -> String {
     serve_router(upstream_mounted_at("/mcp", stores, backend)).await
 }
 
@@ -283,67 +154,11 @@ async fn start_two_store_daemon() -> (String, String, String) {
     )
 }
 
-/// Start a two-store upstream (`books`/`hydra`, same ids/names as
-/// `start_two_store_daemon`) backed by `DocumentRegistryBackend`, so
-/// `list_documents` returns real data instead of panicking on
-/// `StoresBackend`'s `unimplemented!()`. Each store holds one document.
-async fn start_two_store_daemon_with_documents() -> String {
-    let books = AvailableStore::new(
-        StoreDescriptor {
-            id: "id-books".to_string(),
-            name: "books".to_string(),
-            visibility: "private".to_string(),
-        },
-        Box::new(FakeStore::new()),
-    );
-    let hydra = AvailableStore::new(
-        StoreDescriptor {
-            id: "id-hydra".to_string(),
-            name: "hydra".to_string(),
-            visibility: "private".to_string(),
-        },
-        Box::new(FakeStore::new()),
-    );
-
-    let mut documents = std::collections::HashMap::new();
-    documents.insert(
-        "id-books".to_string(),
-        vec![make_document_info(
-            "doc-books-1",
-            "id-books",
-            "file:///books/1.md",
-        )],
-    );
-    documents.insert(
-        "id-hydra".to_string(),
-        vec![make_document_info(
-            "doc-hydra-1",
-            "id-hydra",
-            "file:///hydra/1.md",
-        )],
-    );
-    let backend: Arc<dyn StoreBackend> = Arc::new(DocumentRegistryBackend { documents });
-
-    serve_upstream_with_backend(vec![books, hydra], backend).await
-}
-
 /// Connect a proxy scoped to `books` against a two-store upstream.
 async fn scoped_to_books(base_url: &str) -> ProxyHandler {
     ProxyHandler::connect(base_url, &["books".to_string()])
         .await
         .expect("a scope naming an existing store should connect")
-}
-
-/// Parse the JSON payload out of a tool result's single text content item.
-///
-/// Most tools return pure JSON (`tools::success_json`), but `search` returns
-/// `{json}\n\n---\n{human text rendering}` in one item — so split on that
-/// separator before parsing rather than assuming the whole item is JSON.
-fn result_json(result: &rmcp::model::CallToolResult) -> serde_json::Value {
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let json_part = text.split("\n\n---\n").next().unwrap_or(&text);
-    serde_json::from_str(json_part)
-        .unwrap_or_else(|e| panic!("tool result should carry JSON text content ({e}): {text}"))
 }
 
 /// Serve `handler` on one half of an in-memory duplex pipe and connect a
@@ -395,12 +210,7 @@ async fn proxy_forwards_tool_list_and_calls_unchanged() {
         .await
         .expect("call_tool(list_stores) should succeed through the proxy");
     assert_ne!(list_stores_result.is_error, Some(true));
-    let text = list_stores_result.content[0]
-        .as_text()
-        .unwrap()
-        .text
-        .clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+    let parsed = json_of(&list_stores_result);
     let stores = parsed["stores"].as_array().expect("stores array");
     assert_eq!(stores.len(), 1);
     assert_eq!(stores[0]["name"], "proxy-store");
@@ -414,8 +224,7 @@ async fn proxy_forwards_tool_list_and_calls_unchanged() {
         .await
         .expect("call_tool(get_chunks) should succeed through the proxy");
     assert_ne!(get_chunks_result.is_error, Some(true));
-    let text = get_chunks_result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+    let parsed = json_of(&get_chunks_result);
     assert_eq!(parsed["resource_id"], doc_id);
     assert_eq!(parsed["total_chunks"], 1);
 
@@ -476,7 +285,7 @@ async fn proxy_scoped_list_stores_hides_out_of_scope_stores() {
         .expect("list_stores succeeds through a scoped proxy");
     assert_ne!(result.is_error, Some(true));
 
-    let stores = result_json(&result)["stores"]
+    let stores = json_of(&result)["stores"]
         .as_array()
         .expect("stores array")
         .clone();
@@ -508,7 +317,7 @@ async fn proxy_scoped_search_injects_scope_when_stores_absent() {
         .expect("search succeeds through a scoped proxy");
     assert_ne!(result.is_error, Some(true));
 
-    let citations = result_json(&result)["citations"]
+    let citations = relayed_json_of(&result)["citations"]
         .as_array()
         .expect("citations array")
         .clone();
@@ -544,7 +353,7 @@ async fn proxy_scoped_search_rejects_out_of_scope_store_name() {
         .expect("the rejection is a tool result, not a transport failure");
 
     assert_eq!(result.is_error, Some(true));
-    let parsed = result_json(&result);
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"], "invalid_request");
     let message = parsed["error"]["message"].as_str().unwrap();
     assert!(message.contains("hydra"), "{message}");
@@ -582,7 +391,7 @@ async fn proxy_scoped_get_document_rejects_out_of_scope_explicit_store() {
             Some(true),
             "store='{store_value}' is outside the scope and must be refused"
         );
-        let parsed = result_json(&result);
+        let parsed = json_of(&result);
         assert_eq!(parsed["error"]["code"], "invalid_request");
         assert!(
             !parsed.to_string().contains("hydra store"),
@@ -628,7 +437,7 @@ async fn proxy_scoped_list_documents_omitted_store_errors_instead_of_picking_fir
 /// into a tool that can never succeed when scoped.
 #[tokio::test]
 async fn proxy_scoped_list_documents_explicit_in_scope_store_works() {
-    let base_url = start_two_store_daemon_with_documents().await;
+    let (base_url, _books_doc, _hydra_doc) = start_two_store_daemon().await;
     let client = client_for(scoped_to_books(&base_url).await).await;
 
     let args = serde_json::json!({ "store": "books" })
@@ -644,9 +453,9 @@ async fn proxy_scoped_list_documents_explicit_in_scope_store_works() {
         result.is_error,
         Some(true),
         "an in-scope explicit store must not be rejected: {:?}",
-        result_json(&result)
+        json_of(&result)
     );
-    let parsed = result_json(&result);
+    let parsed = json_of(&result);
     assert_eq!(parsed["store"]["name"], "books");
     assert_eq!(parsed["total"], 1);
 
@@ -671,7 +480,7 @@ async fn proxy_scoped_list_documents_rejects_out_of_scope_store() {
         .expect("the rejection is a tool result, not a transport failure");
 
     assert_eq!(result.is_error, Some(true));
-    let parsed = result_json(&result);
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"], "invalid_request");
     let message = parsed["error"]["message"].as_str().unwrap();
     assert!(message.contains("hydra"), "{message}");
@@ -699,7 +508,7 @@ async fn proxy_unscoped_relays_verbatim() {
         .call_tool(CallToolRequestParams::new("list_stores"))
         .await
         .expect("list_stores succeeds");
-    let names: std::collections::HashSet<String> = result_json(&listed)["stores"]
+    let names: std::collections::HashSet<String> = json_of(&listed)["stores"]
         .as_array()
         .unwrap()
         .iter()
@@ -724,7 +533,7 @@ async fn proxy_unscoped_relays_verbatim() {
         result.is_error,
         Some(true),
         "an unscoped proxy must not reject any store: {:?}",
-        result_json(&result)
+        json_of(&result)
     );
 
     let _ = client.cancel().await;
@@ -1078,7 +887,7 @@ async fn proxy_scoped_refuses_tools_without_a_scoping_rule() {
         .await
         .expect("the refusal is a tool result authored by the proxy");
     assert_eq!(result.is_error, Some(true));
-    let parsed = result_json(&result);
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"], "invalid_request");
     assert!(parsed["error"]["message"]
         .as_str()
@@ -1190,7 +999,7 @@ async fn scoped_proxy_preserves_compact_groups_and_excludes_matching_outside_cop
         .await
         .unwrap();
     assert_ne!(result.is_error, Some(true));
-    let value = result_json(&result);
+    let value = relayed_json_of(&result);
     assert_eq!(value["total_candidates"], 4);
     assert_eq!(value["total_results"], 1);
     let group = &value["citations"][0];

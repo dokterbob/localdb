@@ -1,9 +1,10 @@
-use super::citation_headline;
+use super::{citation_headline, render_duplicate_occurrences};
 use localdb_core::citation::{
     ChunkPosition, Citation, CitationBlock, CitationLocation, CitationProvenance, CitationStore,
     Score,
 };
 use localdb_core::types::Span;
+use localdb_core::DuplicateReason;
 
 fn citation_with(page: Option<u32>, heading: Vec<String>) -> Citation {
     Citation {
@@ -60,6 +61,53 @@ fn headline_combines_heading_path_and_page() {
         vec!["Intro".to_string(), "Setup".to_string()],
     ));
     assert_eq!(line, "file:///docs/paper.pdf > Intro > Setup (p.3)");
+}
+
+#[test]
+fn render_duplicate_occurrences_names_every_reason() {
+    let representative = citation_with(None, vec![]);
+    let mut variant = citation_with(None, vec![]);
+    variant.chunk_id = "c2".to_string();
+    variant.snippet = " text ".to_string();
+    let group = representative.with_duplicates([
+        (
+            variant.clone(),
+            vec![
+                DuplicateReason::NormalizedText,
+                DuplicateReason::ExactVector,
+            ],
+        ),
+        (variant, vec![DuplicateReason::ExactText]),
+    ]);
+    let text = render_duplicate_occurrences(&group);
+    assert!(
+        text.contains("; normalized text, identical stored vector)"),
+        "got: {text}"
+    );
+    assert!(text.contains("; exact text)"), "got: {text}");
+}
+
+#[test]
+fn render_duplicate_occurrences_header_agrees_with_count() {
+    let representative = citation_with(None, vec![]);
+    let variant = citation_with(None, vec![]);
+    let one = representative
+        .clone()
+        .with_duplicates([(variant.clone(), vec![DuplicateReason::ExactText])]);
+    let text = render_duplicate_occurrences(&one);
+    assert!(
+        text.starts_with("   1 additional matching occurrence in retrieved candidates:\n"),
+        "got: {text}"
+    );
+    let two = representative.with_duplicates([
+        (variant.clone(), vec![DuplicateReason::ExactText]),
+        (variant, vec![DuplicateReason::ExactText]),
+    ]);
+    let text = render_duplicate_occurrences(&two);
+    assert!(
+        text.starts_with("   2 additional matching occurrences in retrieved candidates:\n"),
+        "got: {text}"
+    );
 }
 
 #[tokio::test]

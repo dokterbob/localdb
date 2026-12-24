@@ -5,53 +5,27 @@
 //! `args.rs` (rmcp's `Parameters<T>` extractor deserializes `tools/call`
 //! JSON into these before a tool method ever runs — see `handler.rs`), does
 //! its own semantic/business validation, calls into `core` search/store
-//! APIs, and returns a structured `rmcp::model::CallToolResult`.
+//! APIs, and answers with one of the payloads and envelopes in `results.rs`.
 //!
 //! See specs/05-surfaces.md §4 and specs/02-domain-model.md §6.
 
 use std::sync::Arc;
 
-use serde_json::Value;
-
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::model::CallToolResult;
 
 use localdb_core::{
-    citation::Citation,
+    citation::CitationStore,
     get_document_detail,
-    search::{QueryRequest, QueryResponse, SearchOrchestrator, StoreHandle},
+    search::{QueryRequest, SearchOrchestrator, StoreHandle},
     store::{RetrievalStore, StoreStats},
     DocumentDetail, Embedder, Error, StoreBackend, SEARCH_MAX_LIMIT,
 };
 
 use crate::args::{GetChunksArgs, GetDocumentArgs, ListDocumentsArgs, SearchArgs};
-
-// ---------------------------------------------------------------------------
-// Typed error helper
-// ---------------------------------------------------------------------------
-
-/// Build a structured `CallToolResult` error with machine-readable code and message.
-///
-/// Content shape: `{"error": {"code": "...", "message": "..."}}`.
-/// Use `localdb_core::Error::code()` for the code when mapping a domain error.
-pub(crate) fn typed_error(code: &str, message: impl Into<String>) -> CallToolResult {
-    let v = serde_json::json!({
-        "error": {
-            "code": code,
-            "message": message.into(),
-        }
-    });
-    CallToolResult::error(vec![ContentBlock::text(
-        serde_json::to_string_pretty(&v).unwrap_or_default(),
-    )])
-}
-
-/// Build a successful `CallToolResult` carrying pretty-printed JSON as its
-/// single text content item.
-fn success_json(value: &Value) -> CallToolResult {
-    CallToolResult::success(vec![ContentBlock::text(
-        serde_json::to_string_pretty(value).unwrap_or_default(),
-    )])
-}
+use crate::results::{
+    success, typed_error, ChunkSummary, ChunksResult, DocumentProvenance, DocumentResult,
+    DocumentsResult, SearchResult, StoreSummary, StoresResult,
+};
 
 // ---------------------------------------------------------------------------
 // Store descriptor — a named store with its stats and handle.
@@ -104,7 +78,7 @@ impl AvailableStore {
 /// Returns names, visibility, and chunk/document counts for every store.
 /// No arguments required.
 pub async fn tool_list_stores(stores: &[AvailableStore]) -> CallToolResult {
-    let mut result = Vec::new();
+    let mut summaries = Vec::new();
 
     for s in stores {
         let stats: StoreStats = match s.store.stats().await {
@@ -120,17 +94,16 @@ pub async fn tool_list_stores(stores: &[AvailableStore]) -> CallToolResult {
             }
         };
 
-        result.push(serde_json::json!({
-            "id": s.descriptor.id,
-            "name": s.descriptor.name,
-            "visibility": s.descriptor.visibility,
-            "chunk_count": stats.chunk_count,
-            "document_count": stats.document_count,
-        }));
+        summaries.push(StoreSummary {
+            id: s.descriptor.id.clone(),
+            name: s.descriptor.name.clone(),
+            visibility: s.descriptor.visibility.clone(),
+            chunk_count: stats.chunk_count,
+            document_count: stats.document_count,
+        });
     }
 
-    let v = serde_json::json!({ "stores": result });
-    success_json(&v)
+    success(&StoresResult { stores: summaries })
 }
 
 // ---------------------------------------------------------------------------
@@ -138,7 +111,6 @@ pub async fn tool_list_stores(stores: &[AvailableStore]) -> CallToolResult {
 // ---------------------------------------------------------------------------
 
 const SEARCH_DEFAULT_LIMIT: usize = 10;
-const SEARCH_DEFAULT_CONTENT_LENGTH: usize = 400;
 
 /// Resolve `SearchArgs::limit` to a `usize`, preserving the pre-rmcp
 /// behavior: absent -> default; a valid non-negative integer -> clamped to
@@ -161,17 +133,6 @@ fn resolve_search_limit(limit: Option<i64>) -> usize {
         Some(n) => usize::try_from(n)
             .map(|v| v.min(SEARCH_MAX_LIMIT))
             .unwrap_or(SEARCH_DEFAULT_LIMIT),
-    }
-}
-
-/// Resolve `SearchArgs::content_length` to a `usize`, mirroring the same
-/// absent-vs-negative-vs-valid handling as `resolve_search_limit` (no
-/// separate max clamp — this is a soft snippet-length cap, not respected as
-/// a hard runtime bound beyond `usize`).
-fn resolve_content_length(content_length: Option<i64>) -> usize {
-    match content_length {
-        None => SEARCH_DEFAULT_CONTENT_LENGTH,
-        Some(n) => usize::try_from(n).unwrap_or(SEARCH_DEFAULT_CONTENT_LENGTH),
     }
 }
 
@@ -246,26 +207,6 @@ pub(crate) fn select_mcp_stores(
         .collect())
 }
 
-fn search_to_tool_result(response: QueryResponse, content_length: usize) -> CallToolResult {
-    let citations_json: Vec<Value> = response
-        .citations
-        .iter()
-        .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
-        .collect();
-
-    let v = serde_json::json!({
-        "citations": citations_json,
-        "total_candidates": response.total_candidates,
-        "total_results": response.total_results,
-    });
-
-    let text_rendering = render_citations_text(&response.citations, content_length);
-    let json_str = serde_json::to_string_pretty(&v).unwrap_or_default();
-    let full_text = format!("{json_str}\n\n---\n{text_rendering}");
-
-    CallToolResult::success(vec![ContentBlock::text(full_text)])
-}
-
 pub async fn tool_search(
     stores: &[AvailableStore],
     embedder: &dyn Embedder,
@@ -278,7 +219,6 @@ pub async fn tool_search(
         );
     }
     let limit = resolve_search_limit(args.limit);
-    let content_length = resolve_content_length(args.content_length);
     if limit == 0 {
         return typed_error("invalid_request", "limit must be at least 1");
     }
@@ -307,113 +247,11 @@ pub async fn tool_search(
         Ok(r) => r,
         Err(e) => return typed_error(e.code(), format!("search failed: {e}")),
     };
-    search_to_tool_result(response, content_length)
-}
-
-/// Render occurrence details without repeating alternate passage text.
-pub fn render_duplicate_occurrences(citation: &Citation) -> String {
-    if citation.duplicates.is_empty() {
-        return String::new();
-    }
-    let count = citation.duplicates.len();
-    let noun = if count == 1 {
-        "occurrence"
-    } else {
-        "occurrences"
-    };
-    let mut out = format!("   {count} additional matching {noun} in retrieved candidates:\n");
-    for duplicate in &citation.duplicates {
-        let c = &duplicate.citation;
-        let reasons = duplicate
-            .reasons
-            .iter()
-            .map(|reason| match reason {
-                localdb_core::DuplicateReason::ExactText => "exact text",
-                localdb_core::DuplicateReason::NormalizedText => "normalized text",
-                localdb_core::DuplicateReason::ExactVector => "identical stored vector",
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let title = c
-            .title
-            .as_ref()
-            .map(|t| format!(" — {t}"))
-            .unwrap_or_default();
-        let page = c.block.page.map(|p| format!(", p.{p}")).unwrap_or_default();
-        let heading = if c.heading_path.is_empty() {
-            String::new()
-        } else {
-            format!(" > {}", c.heading_path.join(" > "))
-        };
-        out.push_str(&format!(
-            "   - [{} ({})] {}{}{} (block {}, chunk {}, span {}..{}{}, window {:?}; {})\n",
-            c.store.name,
-            c.store.id,
-            c.uri,
-            title,
-            heading,
-            c.block.seq,
-            c.chunk_position.seq_in_block,
-            c.location.span.start,
-            c.location.span.end,
-            page,
-            c.location.window_block_seqs,
-            reasons
-        ));
-    }
-    out
-}
-
-/// Render citations as human-readable text for non-structured clients.
-pub fn render_citations_text(citations: &[Citation], max_chars: usize) -> String {
-    if citations.is_empty() {
-        return "No results found.".to_string();
-    }
-
-    citations
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let heading = if c.heading_path.is_empty() {
-                String::new()
-            } else {
-                format!(" > {}", c.heading_path.join(" > "))
-            };
-            let title = c.title.as_deref().unwrap_or("");
-            let creator_date = {
-                let dc = c.metadata.dublin_core();
-                let creator = dc.creator.first().map(|s| s.as_str()).unwrap_or("");
-                let date = dc.date.as_deref().unwrap_or("");
-                match (creator, date) {
-                    ("", "") => String::new(),
-                    (cr, "") => format!("\n   {cr}"),
-                    ("", dt) => format!("\n   {dt}"),
-                    (cr, dt) => format!("\n   {cr} · {dt}"),
-                }
-            };
-            // `content_length` is a soft cap: snap to a natural boundary
-            // rather than hard-cutting mid-word/mid-sentence. Only the text
-            // rendering is truncated — the JSON citation payload (`c.snippet`
-            // as serialized elsewhere) always carries the full snippet.
-            let (body, was_truncated) = localdb_core::truncate_snippet(&c.snippet, max_chars);
-            let snippet_text = if was_truncated {
-                format!("{body}…")
-            } else {
-                body.to_string()
-            };
-            format!(
-                "{}. {}{}{}{}\n   Score: {:.4}\n   {}\n",
-                i + 1,
-                title,
-                c.uri,
-                heading,
-                creator_date,
-                c.score.fused,
-                snippet_text
-            ) + &render_duplicate_occurrences(c)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    success(&SearchResult {
+        citations: response.citations,
+        total_candidates: response.total_candidates,
+        total_results: response.total_results,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -462,7 +300,7 @@ pub async fn tool_get_document(
         };
         let handle = &handles[0];
         return match get_document_from_store(backend, &handle.id, &handle.name, &args.id).await {
-            Ok(Some(json)) => success_json(&json),
+            Ok(Some(document)) => success(&document),
             Ok(None) => typed_error(
                 "resource_not_found",
                 format!("no document with id '{}' found in any store", args.id),
@@ -485,7 +323,7 @@ pub async fn tool_get_document(
         )
         .await
         {
-            Ok(Some(json)) => return success_json(&json),
+            Ok(Some(document)) => return success(&document),
             Ok(None) => continue,
             Err(result) => return result,
         }
@@ -502,17 +340,17 @@ pub async fn tool_get_document(
 /// backend error becomes a ready-to-return `CallToolResult`.
 ///
 /// `store_id` scopes the `backend` lookup (`DocumentInfo`, text, chunk
-/// count); `store_name` is only used to label the store in the returned
-/// JSON and in error messages.
+/// count); `store_name` is only used to label the store in the result and in
+/// error messages.
 #[allow(clippy::result_large_err)] // see note on select_mcp_stores above
 async fn get_document_from_store(
     backend: &dyn StoreBackend,
     store_id: &str,
     store_name: &str,
     doc_id: &str,
-) -> Result<Option<Value>, CallToolResult> {
+) -> Result<Option<DocumentResult>, CallToolResult> {
     match get_document_detail(backend, doc_id, Some(store_id), true).await {
-        Ok(detail) => Ok(Some(document_json(&detail, store_name))),
+        Ok(detail) => Ok(Some(document_result(detail, store_name))),
         Err(Error::ResourceNotFound { .. }) => Ok(None),
         Err(e) => Err(typed_error(
             e.code(),
@@ -521,32 +359,33 @@ async fn get_document_from_store(
     }
 }
 
-/// Build the `get_document` JSON payload from the shared read model's
+/// Build the `get_document` payload from the shared read model's
 /// [`DocumentDetail`].
 ///
 /// `chunk_count` comes straight off `detail` — populated by the same chunk
 /// fetch that built `text`, since `get_document_from_store` always requests
 /// `include_text: true`.
-fn document_json(detail: &DocumentDetail, store_name: &str) -> Value {
-    serde_json::json!({
-        "resource_id": detail.info.id,
-        "uri": detail.info.uri,
-        "title": detail.info.metadata.title(),
-        "date_original": detail.info.date_original,
-        "date_parsed": detail.info.date_parsed,
-        "store": {
-            "id": detail.info.store_id,
-            "name": store_name,
+fn document_result(detail: DocumentDetail, store_name: &str) -> DocumentResult {
+    let info = detail.info;
+    DocumentResult {
+        resource_id: info.id,
+        uri: info.uri,
+        title: info.metadata.title().map(str::to_string),
+        date_original: info.date_original,
+        date_parsed: info.date_parsed,
+        store: CitationStore {
+            id: info.store_id,
+            name: store_name.to_string(),
         },
-        "provenance": {
-            "fetched_at": detail.info.fetched_at,
-            "content_hash": detail.info.content_hash,
-            "index_updated_at": detail.info.index_updated_at,
+        provenance: DocumentProvenance {
+            fetched_at: info.fetched_at,
+            content_hash: info.content_hash,
+            index_updated_at: info.index_updated_at,
         },
-        "metadata": detail.info.metadata,
-        "chunk_count": detail.chunk_count.unwrap_or(0),
-        "text": detail.text.as_deref().unwrap_or(""),
-    })
+        metadata: info.metadata,
+        chunk_count: detail.chunk_count.unwrap_or(0),
+        text: detail.text.unwrap_or_default(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -824,7 +663,7 @@ pub async fn tool_get_chunks(stores: &[AvailableStore], args: GetChunksArgs) -> 
                 }
             };
 
-            success_json(&chunks_json(store, &chunks, offset, limit, anchor_index))
+            success(&chunks_result(store, &chunks, offset, limit, anchor_index))
         }
         Ok(None) => typed_error(
             "resource_not_found",
@@ -837,56 +676,49 @@ pub async fn tool_get_chunks(stores: &[AvailableStore], args: GetChunksArgs) -> 
     }
 }
 
-fn chunk_summary_json(chunk: &localdb_core::ChunkRecord) -> Value {
-    serde_json::json!({
-        "chunk_id": chunk.id,
-        "block_seq": chunk.block_seq,
-        "seq_in_block": chunk.seq_in_block,
-        "block_kind": chunk.block_kind,
-        "span": {
-            "start": chunk.span.start,
-            "end": chunk.span.end,
-        },
-        "heading_path": chunk.heading_path,
-        "text": chunk.text,
-    })
+fn chunk_summary(chunk: &localdb_core::ChunkRecord) -> ChunkSummary {
+    ChunkSummary {
+        chunk_id: chunk.id.clone(),
+        block_seq: chunk.block_seq,
+        seq_in_block: chunk.seq_in_block,
+        block_kind: chunk.block_kind.clone(),
+        span: chunk.span.clone(),
+        heading_path: chunk.heading_path.clone(),
+        text: chunk.text.clone(),
+    }
 }
 
-fn chunks_json(
+/// Build the `get_chunks` payload for the page of `sorted_chunks` (non-empty)
+/// at `offset`/`limit`. An `offset` past the end is an empty page.
+fn chunks_result(
     store: &AvailableStore,
     sorted_chunks: &[localdb_core::ChunkRecord],
     offset: usize,
     limit: usize,
     anchor_index: Option<usize>,
-) -> Value {
+) -> ChunksResult {
     let first = &sorted_chunks[0];
-    let total_chunks = sorted_chunks.len();
-    let end = offset.saturating_add(limit).min(total_chunks);
-    let page: Vec<Value> = if offset >= total_chunks {
-        Vec::new()
-    } else {
-        sorted_chunks[offset..end]
-            .iter()
-            .map(chunk_summary_json)
-            .collect()
-    };
-    let returned = page.len();
-
-    serde_json::json!({
-        "resource_id": first.resource_id,
-        "uri": first.uri,
-        "title": first.metadata.title(),
-        "store": {
-            "id": store.descriptor.id,
-            "name": store.descriptor.name,
+    let chunks: Vec<ChunkSummary> = sorted_chunks
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(chunk_summary)
+        .collect();
+    ChunksResult {
+        resource_id: first.resource_id.clone(),
+        uri: first.uri.clone(),
+        title: first.metadata.title().map(str::to_string),
+        store: CitationStore {
+            id: store.descriptor.id.clone(),
+            name: store.descriptor.name.clone(),
         },
-        "total_chunks": total_chunks,
-        "offset": offset,
-        "limit": limit,
-        "returned": returned,
-        "anchor_index": anchor_index,
-        "chunks": page,
-    })
+        total_chunks: sorted_chunks.len(),
+        offset,
+        limit,
+        returned: chunks.len(),
+        anchor_index,
+        chunks,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -937,7 +769,7 @@ pub async fn tool_list_documents(
         }
     };
 
-    let page = match backend
+    let documents = match backend
         .list_documents(&handle.id, args.source.as_deref(), Some(limit), offset)
         .await
     {
@@ -949,23 +781,17 @@ pub async fn tool_list_documents(
             )
         }
     };
-    let returned = page.len();
-    let documents: Vec<Value> = page
-        .iter()
-        .map(|d| serde_json::to_value(d).unwrap_or(Value::Null))
-        .collect();
-
-    success_json(&serde_json::json!({
-        "store": {
-            "id": handle.id,
-            "name": handle.name,
+    success(&DocumentsResult {
+        store: CitationStore {
+            id: handle.id.clone(),
+            name: handle.name.clone(),
         },
-        "total": total,
-        "offset": offset,
-        "limit": limit,
-        "returned": returned,
-        "documents": documents,
-    }))
+        total,
+        offset,
+        limit,
+        returned: documents.len(),
+        documents,
+    })
 }
 
 mod stores_backend;

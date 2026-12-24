@@ -24,6 +24,10 @@ use serde::Deserialize;
 use localdb_core::SearchFilters;
 
 /// Arguments for the `search` tool.
+///
+/// Unknown fields are ignored rather than rejected (no `deny_unknown_fields`),
+/// so a caller that still sends an argument this struct does not have, such
+/// as `content_length`, gets its results.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchArgs {
     /// Natural language search query. Missing or non-string input fails
@@ -49,17 +53,6 @@ pub struct SearchArgs {
         range(min = 1, max = 100)
     )]
     pub limit: Option<i64>,
-
-    /// Soft cap on snippet text chars per result in the text rendering; snaps
-    /// to the nearest paragraph/sentence/word boundary rather than cutting
-    /// mid-word (default: 400). Structured output retains distinct snippets
-    /// in full; repeated occurrence text is omitted or referenced.
-    #[serde(default)]
-    #[schemars(
-        description = "Soft cap on snippet text chars per result in the text rendering; snaps to the nearest paragraph/sentence/word boundary rather than cutting mid-word (default: 400). The JSON citation payload retains each distinct snippet in full; repeated occurrence text is omitted or referenced.",
-        range(min = 1)
-    )]
-    pub content_length: Option<i64>,
 
     /// Search-scoping filters (path, mime, date-axis bounds) — flattened so
     /// their fields (`path`, `mime`, `added_after`, …) sit at the top level

@@ -836,9 +836,9 @@ would fight the coarse-`Text` run packing (#158), which packs chunks within bloc
 
 Surface mappings — defined here once, referenced by [05-surfaces.md](05-surfaces.md): **HTTP**
 returns the structure verbatim as JSON. **CLI** renders `uri` + heading path + snippet (and full
-JSON with `--json`). **MCP** returns its JSON followed by human text in one `ContentBlock::text`, so
-agents can parse citations mechanically. A separate structured-content field remains work under
-#267.
+JSON with `--json`). **MCP** returns it verbatim inside the `search` result's `structuredContent`,
+with the same JSON in the result's `text` block, and describes it in the tool's `outputSchema`
+([05-surfaces.md](05-surfaces.md) §4).
 
 **Context expansion:** given a search hit, the backend supports:
 

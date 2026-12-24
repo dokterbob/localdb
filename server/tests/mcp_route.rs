@@ -93,6 +93,7 @@ async fn mcp_route_lists_and_calls_tools_over_real_http() {
         ],
         "the five read-only tools should be registered over HTTP just as over stdio"
     );
+    assert_output_schemas(&tools);
 
     let result = client
         .call_tool(CallToolRequestParams::new("list_stores"))
@@ -103,6 +104,7 @@ async fn mcp_route_lists_and_calls_tools_over_real_http() {
         Some(true),
         "list_stores against zero configured stores should not be a tool-level error: {result:?}"
     );
+    assert_eq!(call_tool_json(result), serde_json::json!({ "stores": [] }));
 
     let _ = client.cancel().await;
     server_task.abort();
@@ -359,15 +361,30 @@ impl mcp::StoreProvider for FailingStoreProvider {
     }
 }
 
-/// Parse a `CallToolResult`'s first text content item as JSON.
+/// The JSON body of a tool result: one compact text block, repeated as
+/// `structuredContent` on success and only there.
 fn call_tool_json(result: CallToolResult) -> Value {
-    let text = result
-        .content
-        .first()
-        .and_then(|c| c.as_text())
-        .map(|t| t.text.clone())
-        .expect("expected a text content item");
-    serde_json::from_str(&text).expect("content should be valid JSON")
+    assert_eq!(result.content.len(), 1, "{result:?}");
+    let text = &result.content[0].as_text().expect("a text block").text;
+    assert!(!text.contains('\n'), "compact JSON: {text}");
+    let body: Value = serde_json::from_str(text).expect("content should be valid JSON");
+    let expected = (result.is_error != Some(true)).then_some(&body);
+    assert_eq!(result.structured_content.as_ref(), expected, "{text}");
+    body
+}
+
+/// Every advertised tool describes its result with an object schema.
+fn assert_output_schemas(tools: &[rmcp::model::Tool]) {
+    assert_eq!(tools.len(), 5);
+    for tool in tools {
+        let schema = tool.output_schema.as_ref();
+        assert_eq!(
+            schema.and_then(|schema| schema.get("type")),
+            Some(&Value::from("object")),
+            "outputSchema of '{}'",
+            tool.name
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -802,6 +819,15 @@ async fn scoped_proxy_authenticates_to_enforced_daemon() {
         .await
         .unwrap();
     assert_eq!(list_stores_names(result), vec!["included"]);
+    assert_output_schemas(&client.list_all_tools().await.unwrap());
+    let search = CallToolRequestParams::new("search")
+        .with_arguments(serde_json::from_str(r#"{"query":"x","dedup":"off"}"#).unwrap());
+    let result = client.call_tool(search).await.unwrap();
+    assert_eq!(
+        call_tool_json(result)["citations"],
+        serde_json::json!([]),
+        "a result relayed from the daemon keeps its structured content"
+    );
     let _ = client.cancel().await;
     proxy_task.abort();
     server_task.abort();

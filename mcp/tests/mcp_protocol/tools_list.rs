@@ -55,6 +55,59 @@ async fn test_tools_have_required_fields() {
     }
 }
 
+/// Every tool describes its result with an object-rooted `outputSchema`, and
+/// a shared type is defined once under `$defs` rather than inlined per use.
+#[tokio::test]
+async fn test_tools_have_output_schemas() {
+    let client = client_for(make_handler_with_one_store()).await;
+    let result = client.list_tools(None).await.expect("list_tools succeeds");
+
+    for (name, field) in [
+        ("search", "citations"),
+        ("get_document", "text"),
+        ("get_chunks", "chunks"),
+        ("list_stores", "stores"),
+        ("list_documents", "documents"),
+    ] {
+        let tool = result.tools.iter().find(|t| t.name == name).unwrap();
+        let schema = tool
+            .output_schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("tool '{name}' must advertise an outputSchema"));
+        assert_eq!(schema["type"], "object", "{name}");
+        assert!(schema["properties"].get(field).is_some(), "{name}");
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.iter().any(|r| r == field), "{name}");
+    }
+
+    let search = result.tools.iter().find(|t| t.name == "search").unwrap();
+    let schema = serde_json::to_string(search.output_schema.as_ref().unwrap()).unwrap();
+    assert_eq!(schema.matches("\"Metadata\":").count(), 1, "{schema}");
+    assert!(schema.matches("#/$defs/Metadata").count() > 1, "{schema}");
+}
+
+/// Clients put the tool list in a model's context, so its size is a cost paid
+/// by every session.
+#[tokio::test]
+async fn test_tools_list_stays_small() {
+    const MAX_BYTES: usize = 30_500;
+    let client = client_for(make_handler_with_one_store()).await;
+    let result = client.list_tools(None).await.expect("list_tools succeeds");
+    let size = serde_json::to_string(&result.tools).unwrap().len();
+    assert!(size <= MAX_BYTES, "tools/list grew to {size} bytes");
+}
+
+/// Snippets are never shortened over MCP, so no argument claims to do it.
+#[tokio::test]
+async fn test_search_schema_has_no_content_length() {
+    let client = client_for(make_handler_with_one_store()).await;
+    let result = client.list_tools(None).await.expect("list_tools succeeds");
+    let search = result.tools.iter().find(|t| t.name == "search").unwrap();
+    assert!(search.input_schema["properties"]
+        .get("content_length")
+        .is_none());
+}
+
 /// T17: no mutating tool is accessible (only the 5 read-only tools exist)
 #[tokio::test]
 async fn test_no_mutating_tools_accessible() {
