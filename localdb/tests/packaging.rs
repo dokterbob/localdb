@@ -481,6 +481,77 @@ fn smoke_script_is_executable() {
 }
 
 // ---------------------------------------------------------------------------
+// Workspace-wide serde_json number parsing
+// ---------------------------------------------------------------------------
+
+/// Lines of a `Cargo.toml` that name a `serde_json` feature changing how
+/// numbers are parsed, outside any dev-dependencies table.
+fn number_parsing_features(manifest: &str) -> Vec<&str> {
+    let mut dev_only = false;
+    let mut found = Vec::new();
+    for line in manifest.lines() {
+        let code = line.split('#').next().unwrap_or_default().trim();
+        if code.starts_with('[') && code.ends_with(']') {
+            dev_only = code.contains("dev-dependencies");
+        }
+        let named = ["float_roundtrip", "arbitrary_precision"]
+            .iter()
+            .any(|feature| code.contains(feature));
+        if named && !dev_only {
+            found.push(line);
+        }
+    }
+    found
+}
+
+/// Cargo unifies a dependency's features across everything linked into the
+/// binary, so one crate enabling either feature changes how every crate
+/// parses floats: identical provider responses would yield different
+/// embedding vectors than those already indexed, and relayed scores would
+/// print different digits.
+#[test]
+fn no_manifest_changes_how_serde_json_parses_numbers() {
+    let root = workspace_root();
+    let mut manifests = vec![root.join("Cargo.toml")];
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let manifest = entry.unwrap().path().join("Cargo.toml");
+        if manifest.exists() {
+            manifests.push(manifest);
+        }
+    }
+    assert!(manifests.contains(&root.join("embed/Cargo.toml")));
+    for manifest in manifests {
+        let content = std::fs::read_to_string(&manifest).unwrap();
+        assert_eq!(
+            number_parsing_features(&content),
+            Vec::<&str>::new(),
+            "{} must not enable these outside [dev-dependencies]",
+            manifest.display(),
+        );
+    }
+}
+
+#[test]
+fn number_parsing_features_are_found_wherever_they_can_be_enabled() {
+    for enabled in [
+        "[dependencies]\nserde_json = { version = \"1\", features = [\"float_roundtrip\"] }",
+        "[workspace.dependencies]\nserde_json = { features = [\n  \"arbitrary_precision\",\n] }",
+        "[dev-dependencies]\na = \"1\"\n[dependencies.serde_json]\nfeatures = [\"float_roundtrip\"]",
+        "[target.'cfg(unix)'.dependencies]\nserde_json = { features = [\"float_roundtrip\"] }",
+        "[features]\nexact = [\"serde_json/float_roundtrip\"]",
+    ] {
+        assert_eq!(number_parsing_features(enabled).len(), 1, "{enabled}");
+    }
+    for allowed in [
+        "[dependencies]\n# not `float_roundtrip`\nserde_json = \"1\"",
+        "[dev-dependencies]\nserde_json = { features = [\"float_roundtrip\"] }",
+        "[dev-dependencies.serde_json]\nfeatures = [\"float_roundtrip\"]",
+    ] {
+        assert!(number_parsing_features(allowed).is_empty(), "{allowed}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Utility: locate workspace root relative to manifest directory
 // ---------------------------------------------------------------------------
 

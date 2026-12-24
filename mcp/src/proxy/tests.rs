@@ -84,6 +84,8 @@ fn scope_rejection_is_tool_level_invalid_request_naming_the_allowed_set() {
     assert_eq!(result.is_error, Some(true));
     let text = result.content[0].as_text().unwrap().text.clone();
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(text, parsed.to_string(), "compact JSON");
+    assert_eq!(result.structured_content, None);
     assert_eq!(parsed["error"]["code"], "invalid_request");
     let message = parsed["error"]["message"].as_str().unwrap();
     assert!(message.contains("hydra"), "{message}");

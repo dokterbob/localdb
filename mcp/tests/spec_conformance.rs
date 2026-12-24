@@ -20,6 +20,8 @@
 //! shape enough that a marker can't be found, extraction panics with a
 //! descriptive message — loudly, not silently skipped.
 
+mod support;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -40,6 +42,7 @@ use localdb_core::{
     FakeEmbedder,
 };
 use mcp::{handler::McpHandler, AvailableStore, StoreDescriptor};
+use support::json_of;
 
 // ---------------------------------------------------------------------------
 // Spec extraction
@@ -262,15 +265,6 @@ async fn call_tool(
         .expect("get_chunks call should succeed at the protocol level")
 }
 
-fn text_of(result: &CallToolResult) -> String {
-    result
-        .content
-        .first()
-        .and_then(|c| c.as_text())
-        .map(|t| t.text.clone())
-        .expect("expected a text content item")
-}
-
 /// Build a handler seeded with ONE document of `count` chunks, one per
 /// block (`block_seq` 0..count, `seq_in_block` 0) — mirrors the shape of
 /// the spec's worked anchor-pagination example (specs/05-surfaces.md §4.1:
@@ -399,7 +393,7 @@ async fn get_chunks_anchor_example_matches_spec_05_surfaces_4_1() {
     .await;
     assert_eq!(result.is_error, Some(false), "get_chunks should succeed");
 
-    let real: Value = serde_json::from_str(&text_of(&result)).expect("valid JSON in content");
+    let real: Value = json_of(&result);
 
     // 1 + 3: structural (key-set) and placeholder-string conformance.
     assert_matches_spec_shape(spec, &real, "get_chunks_response");
@@ -467,7 +461,7 @@ async fn get_chunks_plain_offset_shape_matches_spec_05_surfaces_4_1() {
     .await;
     assert_eq!(result.is_error, Some(false), "get_chunks should succeed");
 
-    let real: Value = serde_json::from_str(&text_of(&result)).expect("valid JSON in content");
+    let real: Value = json_of(&result);
     assert!(
         !real["chunks"].as_array().unwrap_or(&Vec::new()).is_empty(),
         "test scenario must return at least one chunk to check element shape"
@@ -477,7 +471,7 @@ async fn get_chunks_plain_offset_shape_matches_spec_05_surfaces_4_1() {
 }
 
 #[tokio::test]
-async fn search_empty_example_matches_documented_counts_and_framing() {
+async fn search_empty_example_matches_documented_counts() {
     let (handler, _, _) = make_handler_with_sequential_chunks(0).await;
     let client = client_for(handler).await;
     let result = client
@@ -491,11 +485,7 @@ async fn search_empty_example_matches_documented_counts_and_framing() {
         )
         .await
         .unwrap();
-    let text = &result.content[0].as_text().unwrap().text;
-    let (json, human) = text
-        .split_once("\n\n---\n")
-        .expect("search response framing");
-    let actual: Value = serde_json::from_str(json).unwrap();
+    let actual = json_of(&result);
     let fixture: Value = serde_json::from_str(
         &std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/search-groups.json"),
@@ -506,7 +496,6 @@ async fn search_empty_example_matches_documented_counts_and_framing() {
     let mut expected = fixture["empty_http"].clone();
     expected.as_object_mut().unwrap().remove("next_cursor");
     assert_eq!(actual, expected);
-    assert_eq!(human, "No results found.");
 }
 
 #[tokio::test]
@@ -524,9 +513,7 @@ async fn search_compact_vector_group_preserves_document_retrieval_identifiers() 
         )
         .await
         .unwrap();
-    let text = &result.content[0].as_text().unwrap().text;
-    let (json, _) = text.split_once("\n\n---\n").unwrap();
-    let actual: Value = serde_json::from_str(json).unwrap();
+    let actual = json_of(&result);
     assert_eq!(actual["total_candidates"], 4);
     assert_eq!(actual["total_results"], 1);
     let representative = &actual["citations"][0];
@@ -578,7 +565,7 @@ async fn direct_mcp_invalid_dedup_remains_a_tool_deserialization_error() {
 }
 
 #[test]
-fn complete_search_documentation_examples_match_compact_citations_and_rendering() {
+fn complete_search_documentation_examples_match_compact_citations() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let fixture: Value = serde_json::from_str(
         &std::fs::read_to_string(root.join("docs/search-groups.json")).unwrap(),
@@ -596,9 +583,7 @@ fn complete_search_documentation_examples_match_compact_citations_and_rendering(
         "A complete compact vector-match response",
     ))
     .unwrap();
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    let (json, human) = text.split_once("\n\n---\n").unwrap();
-    let inner: Value = serde_json::from_str(json).unwrap();
+    let inner = &response["result"]["structuredContent"];
     assert_eq!(inner["citations"], fixture["differing_text"]["citations"]);
     assert_eq!(inner["total_candidates"], 4);
     assert_eq!(inner["total_results"], 1);
@@ -608,7 +593,48 @@ fn complete_search_documentation_examples_match_compact_citations_and_rendering(
         serde_json::to_value(&citations).unwrap(),
         inner["citations"]
     );
-    assert_eq!(human, mcp::tools::render_citations_text(&citations, 400));
+}
+
+/// Every tool result documented in `docs/mcp.md` follows the tool-result
+/// contract and conforms to the schema its tool advertises.
+#[tokio::test]
+async fn documented_tool_results_follow_the_contract() {
+    let (handler, _, _) = make_handler_with_sequential_chunks(0).await;
+    let client = client_for(handler).await;
+    let tools = client.list_tools(None).await.unwrap().tools;
+    let docs =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/mcp.md"))
+            .unwrap();
+    let mut documented = BTreeSet::new();
+    for section in docs.split("\n### `").skip(1) {
+        let section = section.split("\n## ").next().unwrap();
+        let name = section.split('`').next().unwrap();
+        let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
+            continue;
+        };
+        let schema = Value::Object(tool.output_schema.as_deref().unwrap().clone());
+        if section.contains("**Output schema**") {
+            let shown = json_block_after(section, "**Output schema**");
+            assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), schema);
+        }
+        for block in section.split("```json").skip(1) {
+            let block = block.split("```").next().unwrap();
+            let Ok(message) = serde_json::from_str::<Value>(block) else {
+                panic!("a json block under `{name}` does not parse: {block}");
+            };
+            if message.get("result").is_none() {
+                continue;
+            }
+            let result: CallToolResult = serde_json::from_value(message["result"].clone()).unwrap();
+            let body = json_of(&result);
+            if result.is_error != Some(true) {
+                jsonschema::validate(&schema, &body)
+                    .unwrap_or_else(|e| panic!("documented `{name}` result: {e}"));
+                documented.insert(name.to_string());
+            }
+        }
+    }
+    assert_eq!(documented.len(), 5, "documented results: {documented:?}");
 }
 
 #[tokio::test]

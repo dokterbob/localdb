@@ -51,6 +51,10 @@ use rmcp::{
 use localdb_core::{auth::Principal, types::StoreVisibility, Embedder, Error, StoreBackend};
 
 use crate::args::{GetChunksArgs, GetDocumentArgs, ListDocumentsArgs, SearchArgs};
+use crate::output_schema::output_schema;
+use crate::results::{
+    typed_error, ChunksResult, DocumentResult, DocumentsResult, SearchResult, StoresResult,
+};
 use crate::store_provider::StoreProvider;
 use crate::tools::{self, AvailableStore};
 
@@ -59,7 +63,7 @@ use crate::tools::{self, AvailableStore};
 /// `CallToolResult { is_error: Some(true), .. }` rather than a panic — the
 /// service itself stays up and can serve the next call.
 fn provider_error(e: &Error) -> CallToolResult {
-    tools::typed_error(e.code(), format!("failed to resolve available stores: {e}"))
+    typed_error(e.code(), format!("failed to resolve available stores: {e}"))
 }
 
 /// Embedded-stdio / HTTP MCP server handler: holds a `StoreProvider` (stores
@@ -134,7 +138,7 @@ impl McpHandler {
         }
         match &self.default_principal {
             Some(principal) => Ok(principal.clone()),
-            None => Err(tools::typed_error(
+            None => Err(typed_error(
                 "unauthorized",
                 "no authenticated principal on this request; the MCP endpoint requires a \
                  valid bearer token",
@@ -222,7 +226,7 @@ impl McpHandler {
         };
         for store in selected {
             if !visible.iter().any(|s| s.descriptor.id == store.id) {
-                return Some(tools::typed_error(
+                return Some(typed_error(
                     "forbidden",
                     format!("you do not have access to store '{}'", store.name),
                 ));
@@ -327,7 +331,8 @@ impl McpHandler {
     /// Hybrid search (BM25 + dense vector) across indexed stores. Returns a
     /// ranked list of citations in the canonical localdb Citation JSON shape.
     #[tool(
-        description = "Hybrid search (BM25 + dense vector) across indexed stores. Returns a ranked list of citations in the canonical localdb Citation JSON shape."
+        description = "Hybrid search (BM25 + dense vector) across indexed stores. Returns a ranked list of citations in the canonical localdb Citation JSON shape.",
+        output_schema = output_schema::<SearchResult>()
     )]
     async fn search(
         &self,
@@ -339,7 +344,8 @@ impl McpHandler {
 
     /// Fetch the normalized text and metadata for a document by its ID.
     #[tool(
-        description = "Fetch the normalized text and metadata for a document by its ID or URI. Pass 'store' (id or name, e.g. from a search citation) to disambiguate when the same document id exists in multiple stores."
+        description = "Fetch the normalized text and metadata for a document by its ID or URI. Pass 'store' (id or name, e.g. from a search citation) to disambiguate when the same document id exists in multiple stores.",
+        output_schema = output_schema::<DocumentResult>()
     )]
     async fn get_document(
         &self,
@@ -352,7 +358,8 @@ impl McpHandler {
     /// Fetch a document's chunks in order, paginated by offset/limit or by
     /// an anchor (anchor_chunk_id / anchor_block_seq) centered window.
     #[tool(
-        description = "Fetch a document's chunks in order (block_seq, seq_in_block), paginated by offset/limit, or by an anchor_chunk_id/anchor_block_seq centered window (mutually exclusive with offset and with each other). Pass 'store' (id or name, e.g. from a search citation) to disambiguate when the same document id exists in multiple stores."
+        description = "Fetch a document's chunks in order (block_seq, seq_in_block), paginated by offset/limit, or by an anchor_chunk_id/anchor_block_seq centered window (mutually exclusive with offset and with each other). Pass 'store' (id or name, e.g. from a search citation) to disambiguate when the same document id exists in multiple stores.",
+        output_schema = output_schema::<ChunksResult>()
     )]
     async fn get_chunks(
         &self,
@@ -365,13 +372,15 @@ impl McpHandler {
     /// List all available stores with their names, visibility, and
     /// document/chunk counts.
     #[tool(
-        description = "List all available stores with their names, visibility, and document/chunk counts."
+        description = "List all available stores with their names, visibility, and document/chunk counts.",
+        output_schema = output_schema::<StoresResult>()
     )]
     async fn list_stores(&self, ctx: RequestContext<RoleServer>) -> CallToolResult {
         self.list_stores_inner(&ctx.extensions).await
     }
     #[tool(
-        description = "List every document registered in a store (required 'store': id or name), optionally filtered by 'source' id, paginated by offset/limit (default 50, max 200)."
+        description = "List every document registered in a store (required 'store': id or name), optionally filtered by 'source' id, paginated by offset/limit (default 50, max 200).",
+        output_schema = output_schema::<DocumentsResult>()
     )]
     async fn list_documents(
         &self,

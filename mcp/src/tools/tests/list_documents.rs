@@ -16,7 +16,7 @@ use localdb_core::{
 use crate::args::ListDocumentsArgs;
 use crate::tools::{tool_list_documents, AvailableStore};
 
-use super::common::make_descriptor;
+use super::common::{body_of, make_descriptor};
 
 // ---------------------------------------------------------------------------
 // A minimal fake `StoreBackend`, modeled on `core/src/documents/tests.rs`'s
@@ -192,8 +192,7 @@ async fn resolves_store_by_id() {
 
     let result = tool_list_documents(&stores, &backend, list_args("store-1")).await;
     assert_ne!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["store"]["id"], "store-1");
     assert_eq!(parsed["store"]["name"], "notes");
     assert_eq!(parsed["documents"].as_array().unwrap().len(), 1);
@@ -209,8 +208,7 @@ async fn resolves_store_by_name() {
 
     let result = tool_list_documents(&stores, &backend, list_args("notes")).await;
     assert_ne!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["store"]["id"], "store-1");
     assert_eq!(parsed["store"]["name"], "notes");
 }
@@ -222,8 +220,7 @@ async fn unknown_store_returns_store_not_found() {
 
     let result = tool_list_documents(&stores, &backend, list_args("no-such-store")).await;
     assert_eq!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["error"]["code"], "store_not_found");
 }
 
@@ -246,8 +243,7 @@ async fn source_filter_passes_through_to_backend() {
     args.source = Some("src-a".to_string());
     let result = tool_list_documents(&stores, &backend, args).await;
     assert_ne!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     let docs = parsed["documents"].as_array().unwrap();
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0]["id"], "doc-1");
@@ -265,8 +261,7 @@ async fn unknown_source_yields_empty_list_not_error() {
     args.source = Some("no-such-source".to_string());
     let result = tool_list_documents(&stores, &backend, args).await;
     assert_ne!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["documents"].as_array().unwrap().len(), 0);
     assert_eq!(parsed["total"], 0);
 }
@@ -295,8 +290,7 @@ async fn offset_and_limit_slice_the_document_list() {
     args.limit = Some(2);
     let result = tool_list_documents(&stores, &backend, args).await;
     assert_ne!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["total"], 5);
     assert_eq!(parsed["offset"], 1);
     assert_eq!(parsed["limit"], 2);
@@ -319,8 +313,7 @@ async fn offset_past_end_yields_empty_page_not_error() {
     args.offset = Some(100);
     let result = tool_list_documents(&stores, &backend, args).await;
     assert_ne!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["total"], 1);
     assert_eq!(parsed["returned"], 0);
     assert_eq!(parsed["documents"].as_array().unwrap().len(), 0);
@@ -335,8 +328,7 @@ async fn explicit_zero_limit_is_a_typed_error() {
     args.limit = Some(0);
     let result = tool_list_documents(&stores, &backend, args).await;
     assert_eq!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["error"]["code"], "invalid_request");
 }
 
@@ -354,8 +346,7 @@ async fn response_shape_carries_serialized_document_info() {
 
     let result = tool_list_documents(&stores, &backend, list_args("store-1")).await;
     assert_ne!(result.is_error, Some(true));
-    let text = result.content[0].as_text().unwrap().text.clone();
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
 
     assert_eq!(
         parsed["store"],

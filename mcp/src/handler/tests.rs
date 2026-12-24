@@ -298,7 +298,6 @@ async fn member_search_naming_an_ungranted_store_is_forbidden_not_not_found() {
         query: "hello".to_string(),
         stores: Some(vec!["ungranted".to_string()]),
         limit: None,
-        content_length: None,
         filters: Default::default(),
     };
     let result = handler
@@ -335,7 +334,6 @@ async fn member_search_naming_a_truly_unknown_store_is_store_not_found() {
         query: "hello".to_string(),
         stores: Some(vec!["does-not-exist".to_string()]),
         limit: None,
-        content_length: None,
         filters: Default::default(),
     };
     let result = handler
@@ -365,7 +363,6 @@ async fn admin_search_naming_any_store_works() {
         query: "hello".to_string(),
         stores: Some(vec!["secret-docs".to_string()]),
         limit: None,
-        content_length: None,
         filters: Default::default(),
     };
     let result = handler
@@ -455,9 +452,7 @@ async fn default_grouping_excludes_denied_copies_from_members_and_counts() {
         .search_inner(args, &http_extensions_with_principal(principal))
         .await;
     assert_ne!(result.is_error, Some(true));
-    let text = &result.content[0].as_text().unwrap().text;
-    let value: serde_json::Value =
-        serde_json::from_str(text.split_once("\n\n---\n").unwrap().0).unwrap();
+    let value = result.structured_content.unwrap();
     assert_eq!(value["total_candidates"], 2);
     assert_eq!(value["total_results"], 1);
     let citation = &value["citations"][0];

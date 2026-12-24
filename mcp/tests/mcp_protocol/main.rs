@@ -18,7 +18,7 @@
 //!   everything else — including a missing/wrong-typed *required* argument.
 //!   One might expect that to be a protocol-level error since `Parameters<T>`
 //!   deserialization itself produces an `ErrorData::invalid_params`, but
-//!   rmcp 1.8.0's `ToolRouter::call` downgrades any such error to a tool
+//!   rmcp's `ToolRouter::call` downgrades any such error to a tool
 //!   result via `into_tool_argument_error` (see `harness::assert_deserialization_error`
 //!   and `search::test_search_missing_query_argument` /
 //!   `get_document::test_get_document_no_args` /
@@ -37,6 +37,9 @@ mod get_chunks;
 mod get_document;
 mod harness;
 mod list_stores;
+mod output_schema;
 mod search;
+#[path = "../support/mod.rs"]
+mod support;
 mod tools_list;
 mod unknown_tool;

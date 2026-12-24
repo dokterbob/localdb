@@ -66,8 +66,8 @@ pub(crate) fn text_of(result: &CallToolResult) -> String {
 /// `ErrorData::invalid_params` that `Parameters<T>`'s extractor itself
 /// produces into a tool-level `CallToolResult`, via
 /// `into_tool_argument_error` in `rmcp::handler::server::router::tool`; see
-/// the `mcp/src/lib.rs` doc comment for the full two-tier model as verified
-/// against rmcp 1.8.0). Returns the error message.
+/// the `mcp/src/lib.rs` doc comment for the full two-tier model). Returns the
+/// error message.
 pub(crate) fn assert_deserialization_error(result: Result<CallToolResult, ServiceError>) -> String {
     let result = result.expect("deserialization failures are tool-level, not protocol-level");
     assert_eq!(result.is_error, Some(true), "should be a tool error");

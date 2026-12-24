@@ -110,7 +110,8 @@ pub struct TableSize {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A document's registry row, without its text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DocumentInfo {
     pub store_id: String,
     pub id: String,
@@ -129,17 +130,20 @@ pub struct DocumentInfo {
     /// (`resources.date_original`). `None` when the source carried no date
     /// (or, for daemon-attached reads against a pre-v7 database, on a row
     /// written before this column existed).
+    #[schemars(description = "The document's own claimed date, as its source expressed it.")]
     pub date_original: Option<String>,
 
     /// `date_original` normalized to a sortable ISO 8601 string
     /// (`resources.date_parsed`, via `crate::dates::parse_partial_iso8601`).
     /// `None` when `date_original` was absent or unparseable.
+    #[schemars(description = "`date_original` normalized to ISO 8601.")]
     pub date_parsed: Option<String>,
 
     /// Write-time clock of this resource's last index (`resources.
     /// index_updated_at`, migration v7). `Option` because a daemon may open
     /// a pre-v7 database before `localdb db migrate` has run — `open` never
     /// migrates on any surface (docs/migrations.md).
+    #[schemars(description = "When the store last wrote this document.")]
     pub index_updated_at: Option<String>,
 }
 

@@ -37,8 +37,8 @@ use std::sync::Arc;
 
 use rmcp::{
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
+        PaginatedRequestParams, ServerCapabilities, ServerConfig,
     },
     service::{RequestContext, RoleClient, RoleServer, RunningService, ServiceError},
     transport::{
@@ -46,6 +46,8 @@ use rmcp::{
     },
     ErrorData as McpError, ServerHandler, ServiceExt,
 };
+
+use crate::results::{success, typed_error};
 
 mod auth;
 use auth::{upstream_http_client, RefreshingHttpClient};
@@ -136,22 +138,17 @@ impl ProxyScope {
 /// Tool-level `invalid_request` for a store argument outside the scope.
 ///
 /// Tool-level, not protocol-level: this is the same tier the upstream's own
-/// store validation uses (`tools::typed_error`), and it carries the same
-/// `{"error": {"code", "message"}}` body, so a client cannot tell a scope
+/// store validation uses (`results::typed_error`), and it carries the same
+/// `{"error":{"code","message"}}` body, so a client cannot tell a scope
 /// rejection apart from any other argument rejection by shape alone
 /// (specs/05-surfaces.md §4.3).
 fn scope_rejection(requested: &str, allowed: &str) -> CallToolResult {
-    let v = serde_json::json!({
-        "error": {
-            "code": "invalid_request",
-            "message": format!(
-                "store '{requested}' is outside this session's --store scope; allowed: [{allowed}]"
-            ),
-        }
-    });
-    CallToolResult::error(vec![ContentBlock::text(
-        serde_json::to_string_pretty(&v).unwrap_or_default(),
-    )])
+    typed_error(
+        "invalid_request",
+        format!(
+            "store '{requested}' is outside this session's --store scope; allowed: [{allowed}]"
+        ),
+    )
 }
 
 /// Why `ProxyHandler::connect` failed, split so `cli` can map each to the
@@ -588,9 +585,7 @@ impl ProxyHandler {
                 .is_some_and(|id| scope.allows(id))
         });
 
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            serde_json::to_string_pretty(&parsed).unwrap_or_default(),
-        )]))
+        Ok(success(&parsed))
     }
 }
 
@@ -635,9 +630,13 @@ fn parse_upstream_stores(result: &CallToolResult) -> anyhow::Result<Vec<Upstream
     Ok(out)
 }
 
-/// Parse the JSON body every localdb MCP tool returns as its single text
-/// content item (see `tools::success_json`).
+/// Read the JSON body of an upstream tool result: `structuredContent` when
+/// the upstream sends it, otherwise the text block, which is all a daemon
+/// that predates structured results answers with.
 fn parse_result_json(result: &CallToolResult) -> Option<serde_json::Value> {
+    if let Some(structured) = &result.structured_content {
+        return Some(structured.clone());
+    }
     let text = &result.content.first()?.as_text()?.text;
     serde_json::from_str(text).ok()
 }
@@ -701,7 +700,7 @@ impl ServerHandler for ProxyHandler {
                         match serde_json::from_value::<localdb_core::SearchDedup>(value.clone()) {
                             Ok(mode) => mode,
                             Err(error) => {
-                                return Ok(crate::tools::typed_error(
+                                return Ok(typed_error(
                                     "invalid_request",
                                     format!("invalid dedup mode: {error}"),
                                 ))
@@ -710,7 +709,7 @@ impl ServerHandler for ProxyHandler {
                     }
                 };
                 if mode != localdb_core::SearchDedup::Off && !self.supports_search_dedup().await? {
-                    return Ok(crate::tools::typed_error(
+                    return Ok(typed_error(
                         "daemon_capability_unavailable",
                         "the running daemon does not support search grouping; restart it, use \
                          embedded mode, or pass dedup: off",
@@ -738,19 +737,13 @@ impl ServerHandler for ProxyHandler {
                 // §4) silently bypasses the scope on the day it lands. Making
                 // that a compile-time-visible gap is the point — the tripwire is
                 // `mcp_tool_set_identical_with_and_without_allow_write`.
-                other => Ok(CallToolResult::error(vec![ContentBlock::text(
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "error": {
-                            "code": "invalid_request",
-                            "message": format!(
-                                "tool '{other}' has no --store scoping rule, so it cannot be \
-                                 served on a store-scoped MCP session; re-run `localdb mcp` \
-                                 without --store to reach it"
-                            ),
-                        }
-                    }))
-                    .unwrap_or_default(),
-                )])),
+                other => Ok(typed_error(
+                    "invalid_request",
+                    format!(
+                        "tool '{other}' has no --store scoping rule, so it cannot be served on a \
+                         store-scoped MCP session; re-run `localdb mcp` without --store to reach it"
+                    ),
+                )),
             }
         }
         .await;

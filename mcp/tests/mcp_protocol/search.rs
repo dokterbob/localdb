@@ -1,6 +1,6 @@
 //! `search` tool tests.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use localdb_core::{
     ids::{chunk_id, content_hash, new_ulid, resource_id},
@@ -13,6 +13,7 @@ use crate::harness::{
     call_tool, client_for, handler_with_stores, make_handler_with_one_store,
     make_handler_with_seeded_store, text_of,
 };
+use crate::support::json_of;
 
 /// T09: search returns citations in the canonical JSON shape
 #[tokio::test]
@@ -29,9 +30,7 @@ async fn test_search_returns_canonical_citations() {
     .expect("search succeeds");
     assert_eq!(result.is_error, Some(false), "should not be a tool error");
 
-    let text = text_of(&result);
-    let json_part = text.split("\n---\n").next().unwrap_or(&text);
-    let parsed: Value = serde_json::from_str(json_part).expect("valid JSON in content");
+    let parsed = json_of(&result);
 
     let citations = parsed["citations"].as_array().expect("citations array");
     assert!(!citations.is_empty(), "should find at least one citation");
@@ -113,10 +112,11 @@ async fn test_search_returns_canonical_citations() {
     );
 }
 
-/// #94: search with a small `content_length` snaps the text-rendered snippet
-/// to a natural boundary instead of cutting mid-word.
+/// `content_length` is not an argument of `search`, but callers written
+/// against a server that had it still send it: it is ignored, whatever its
+/// value, and the snippet comes back whole.
 #[tokio::test]
-async fn test_search_content_length_snaps_snippet_to_boundary() {
+async fn test_search_ignores_content_length() {
     let store = std::sync::Arc::new(FakeStore::new());
 
     let uri = "file:///docs/long.md";
@@ -169,44 +169,17 @@ collector, which keeps runtime performance predictable and fast.";
     let handler = handler_with_stores(vec![available], embedder, false);
     let client = client_for(handler).await;
 
-    let result = call_tool(
-        &client,
-        "search",
-        json!({ "query": "Rust programming", "limit": 1, "content_length": 60 }),
-    )
-    .await
-    .expect("search succeeds");
-
-    let text_out = text_of(&result);
-
-    // The JSON part must still carry the full, untruncated snippet.
-    let json_part = text_out.split("\n---\n").next().unwrap_or(&text_out);
-    let parsed: Value = serde_json::from_str(json_part).unwrap();
-    let citations = parsed["citations"].as_array().unwrap();
-    assert!(!citations.is_empty(), "should find at least one citation");
-    let full_snippet = citations[0]["snippet"].as_str().unwrap();
-    assert_eq!(
-        full_snippet, text,
-        "JSON citation snippet must remain untruncated"
-    );
-
-    let human_part = text_out
-        .split("\n---\n")
-        .nth(1)
-        .expect("text rendering section after separator");
-    let snippet_line = human_part
-        .lines()
-        .find(|l| l.trim_start().starts_with("Rust programming"))
-        .expect("rendered snippet line");
-    let snippet_line = snippet_line.trim();
-    assert!(
-        snippet_line.ends_with('…'),
-        "expected ellipsis marker on truncated snippet, got: {snippet_line}"
-    );
-    assert!(
-        snippet_line.contains("safety.…") || snippet_line.ends_with("safety…"),
-        "expected snap at sentence boundary, got: {snippet_line}"
-    );
+    for content_length in [json!(60), json!(null), json!("short")] {
+        let result = call_tool(
+            &client,
+            "search",
+            json!({ "query": "Rust programming", "limit": 1, "content_length": content_length }),
+        )
+        .await
+        .expect("search succeeds");
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        assert_eq!(json_of(&result)["citations"][0]["snippet"], text);
+    }
 }
 
 /// T10: search with unknown store name → store_not_found tool error
@@ -233,7 +206,7 @@ async fn test_search_unknown_store_name() {
 
 /// T11 (changed expectation): search with missing query argument now fails
 /// `Parameters<SearchArgs>` deserialization before `tool_search` runs — a
-/// tool-level "failed to deserialize parameters" error, per rmcp 1.8.0's
+/// tool-level "failed to deserialize parameters" error, per rmcp's
 /// `into_tool_argument_error` (verified empirically; see
 /// `harness::assert_deserialization_error`).
 #[tokio::test]
@@ -257,9 +230,7 @@ async fn test_search_empty_store() {
         .expect("search succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let json_part = text.split("\n---\n").next().unwrap_or(&text);
-    let parsed: Value = serde_json::from_str(json_part).unwrap();
+    let parsed = json_of(&result);
     let citations = parsed["citations"].as_array().unwrap();
     assert!(
         citations.is_empty(),
@@ -331,9 +302,7 @@ async fn test_search_limit_respected() {
     .await
     .expect("search succeeds");
 
-    let text = text_of(&result);
-    let json_part = text.split("\n---\n").next().unwrap_or(&text);
-    let parsed: Value = serde_json::from_str(json_part).unwrap();
+    let parsed = json_of(&result);
     let citations = parsed["citations"].as_array().unwrap();
     assert!(
         citations.len() <= 3,

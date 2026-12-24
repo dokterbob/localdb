@@ -23,8 +23,8 @@
 //! - **Protocol-level** (`Err(ErrorData)`, a JSON-RPC error): the tool name
 //!   itself is unregistered. rmcp's macro-generated `call_tool` returns
 //!   `ErrorData::invalid_params("tool not found", None)` for any name not in
-//!   the `#[tool_router]` table (verified against rmcp 1.8.0 — see
-//!   `handler/server/router/tool.rs`'s `ToolRouter::call`). This is the one
+//!   the `#[tool_router]` table (see rmcp's
+//!   `handler/server/router/tool.rs`, `ToolRouter::call`). This is the one
 //!   case a caller cannot recover from within the tool result.
 //! - **Tool-level** (`Ok(CallToolResult { is_error: Some(true), .. })`):
 //!   everything else, including cases one might expect to be
@@ -44,8 +44,14 @@
 //!   - Our own semantic/business validation (empty strings, out-of-range
 //!     `limit`/`offset`), unknown store names, not-found lookups, and the
 //!     cross-store security check in `get_chunks`/`get_document` — all
-//!     constructed via `tools::typed_error`, carrying a
-//!     `{"error": {"code", "message"}}` JSON body as its text content.
+//!     constructed via `results::typed_error`, carrying a compact
+//!     `{"error":{"code","message"}}` JSON body as its text content.
+//!
+//! ## Tool results
+//! `results.rs` holds the typed payload of each tool. It is serialized into
+//! `structuredContent` and, compact, into one text block, and it generates
+//! the `outputSchema` each tool advertises (`output_schema.rs`). Errors carry no
+//! `structuredContent`.
 //!
 //! See `tools.rs` for the validation logic (largely unchanged from the
 //! pre-rmcp implementation) and `args.rs` for the required/optional split
@@ -93,7 +99,9 @@ pub mod args;
 pub mod entrypoint;
 pub mod handler;
 pub mod http;
+mod output_schema;
 pub mod proxy;
+pub mod results;
 mod store_lookup;
 pub mod store_provider;
 pub mod tools;

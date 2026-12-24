@@ -274,6 +274,29 @@ so. It is accepted today only so the CLI surface is stable for callers. (Unlike 
 `--store`, which exits 2, this one only warns: `--allow-write` fails _safe_ — it can withhold a
 capability, never widen access.)
 
+### Tool results
+
+Every successful result carries the same JSON object twice: as `structuredContent`, and as compact
+JSON in one `text` content block for clients that do not read `structuredContent`. The text block
+contains nothing else, so parsing it whole gives the same object. When `localdb mcp` proxies to a
+running daemon, a `score` value in `structuredContent` can differ from the text block by a
+floating-point rounding step; do not compare scores digit by digit. There is no human-readable
+rendering; formatting results for a person is up to the client.
+
+Each tool advertises an `outputSchema` in `tools/list` that describes this object. Fields listed as
+`required` are always present, though some may be `null`; ignore properties you do not recognize, as
+later versions may add some.
+
+Arguments a tool does not define are ignored. This includes `content_length`, which earlier versions
+of `search` accepted: snippets are always returned in full.
+
+> **Mixed versions:** localdb 0.2.1 and earlier return text only, without `structuredContent` or
+> `outputSchema`, and `search` appends a `---` line and a prose rendering to its JSON. A proxied
+> `localdb mcp` relays whatever its daemon answers, so upgrade and restart the daemon to get
+> structured results. Upgrade the CLI along with it: a 0.2.1 `localdb mcp --store …` in front of a
+> newer daemon answers `list_stores` without the structured content that the relayed schema
+> promises, which strict clients reject.
+
 ### `search`
 
 Hybrid search (BM25 + dense vector) across indexed stores. Returns a ranked list of citations in the
@@ -306,28 +329,199 @@ with `get_document` using its own `resource_id` as `id` and `store.id` (or `stor
 for surrounding chunks use `get_chunks` with `resource_id`, `store`, and its `chunk_id` as
 `anchor_chunk_id`.
 
-The human rendering shows only representative passage text plus alternate store, URI, title,
-location, and reasons; a vector-only match is labeled “identical stored vector” and a
-whitespace/Unicode variant “normalized text.” Reasons are `exact_text`, `normalized_text` (equal
-only after normalization), and `exact_vector`. A duplicate's `metadata` is omitted when equal to the
-representative's; absence means “same as the representative.” Each distinct snippet occurs once
-**within the serialized citation group**. The existing JSON-plus-human framing can repeat
-representative text across those two renderings; structured MCP output is separate work under #267.
+Reasons are `exact_text`, `normalized_text` (equal only after normalization), and `exact_vector`. A
+duplicate's `metadata` is omitted when equal to the representative's; absence means “same as the
+representative.” Each distinct snippet occurs once within a citation group.
 
-A complete compact vector-match response (synthetic identifiers and scores) retains this framing:
+A complete compact vector-match response (synthetic identifiers and scores):
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": 6,
   "result": {
-    "isError": false,
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"citations\": [\n    {\n      \"block\": {\n        \"kind\": \"text\",\n        \"seq\": 0\n      },\n      \"chunk_id\": \"chunk-0\",\n      \"chunk_position\": {\n        \"seq_in_block\": 0\n      },\n      \"duplicates\": [\n        {\n          \"citation\": {\n            \"block\": {\n              \"kind\": \"text\",\n              \"seq\": 1\n            },\n            \"chunk_id\": \"chunk-1\",\n            \"chunk_position\": {\n              \"seq_in_block\": 0\n            },\n            \"heading_path\": [],\n            \"location\": {\n              \"span\": {\n                \"end\": 16,\n                \"start\": 0\n              }\n            },\n            \"provenance\": {\n              \"content_hash\": \"document-hash-1\",\n              \"fetched_at\": \"2026-09-17T00:00:00Z\"\n            },\n            \"resource_id\": \"resource-1\",\n            \"score\": {\n              \"bm25\": null,\n              \"dense\": 0.8,\n              \"fused\": 0.028999999999999998\n            },\n            \"snippet\": \"Variant passage.\",\n            \"store\": {\n              \"id\": \"store-a\",\n              \"name\": \"notes\"\n            },\n            \"title\": null,\n            \"uri\": \"file:///notes/copy-1.txt\"\n          },\n          \"reasons\": [\n            \"exact_vector\"\n          ]\n        },\n        {\n          \"citation\": {\n            \"block\": {\n              \"kind\": \"text\",\n              \"seq\": 2\n            },\n            \"chunk_id\": \"chunk-2\",\n            \"chunk_position\": {\n              \"seq_in_block\": 0\n            },\n            \"heading_path\": [],\n            \"location\": {\n              \"span\": {\n                \"end\": 16,\n                \"start\": 0\n              }\n            },\n            \"provenance\": {\n              \"content_hash\": \"document-hash-2\",\n              \"fetched_at\": \"2026-09-17T00:00:00Z\"\n            },\n            \"resource_id\": \"resource-2\",\n            \"score\": {\n              \"bm25\": null,\n              \"dense\": 0.8,\n              \"fused\": 0.027999999999999997\n            },\n            \"snippet_ref\": {\n              \"chunk_id\": \"chunk-1\",\n              \"store_id\": \"store-a\"\n            },\n            \"store\": {\n              \"id\": \"store-b\",\n              \"name\": \"archive\"\n            },\n            \"title\": null,\n            \"uri\": \"file:///notes/copy-2.txt\"\n          },\n          \"reasons\": [\n            \"exact_vector\"\n          ]\n        },\n        {\n          \"citation\": {\n            \"block\": {\n              \"kind\": \"text\",\n              \"seq\": 3\n            },\n            \"chunk_id\": \"chunk-3\",\n            \"chunk_position\": {\n              \"seq_in_block\": 0\n            },\n            \"heading_path\": [],\n            \"location\": {\n              \"span\": {\n                \"end\": 15,\n                \"start\": 0\n              }\n            },\n            \"provenance\": {\n              \"content_hash\": \"document-hash-3\",\n              \"fetched_at\": \"2026-09-17T00:00:00Z\"\n            },\n            \"resource_id\": \"resource-3\",\n            \"score\": {\n              \"bm25\": null,\n              \"dense\": 0.8,\n              \"fused\": 0.027\n            },\n            \"store\": {\n              \"id\": \"store-b\",\n              \"name\": \"archive\"\n            },\n            \"title\": null,\n            \"uri\": \"file:///notes/copy-3.txt\"\n          },\n          \"reasons\": [\n            \"exact_text\",\n            \"exact_vector\"\n          ]\n        }\n      ],\n      \"heading_path\": [],\n      \"location\": {\n        \"span\": {\n          \"end\": 15,\n          \"start\": 0\n        }\n      },\n      \"metadata\": {\n        \"contributor\": [],\n        \"coverage\": null,\n        \"creator\": [],\n        \"date\": null,\n        \"description\": null,\n        \"format\": null,\n        \"identifier\": null,\n        \"kind\": \"document\",\n        \"language\": null,\n        \"page_count\": null,\n        \"publisher\": null,\n        \"relation\": [],\n        \"rights\": null,\n        \"source\": null,\n        \"subject\": [],\n        \"title\": null,\n        \"type\": null,\n        \"word_count\": null\n      },\n      \"provenance\": {\n        \"content_hash\": \"document-hash-0\",\n        \"fetched_at\": \"2026-09-17T00:00:00Z\"\n      },\n      \"resource_id\": \"resource-0\",\n      \"score\": {\n        \"bm25\": null,\n        \"dense\": 0.8,\n        \"fused\": 0.03\n      },\n      \"snippet\": \"Shared passage.\",\n      \"store\": {\n        \"id\": \"store-a\",\n        \"name\": \"notes\"\n      },\n      \"title\": null,\n      \"uri\": \"file:///notes/copy-0.txt\"\n    }\n  ],\n  \"total_candidates\": 4,\n  \"total_results\": 1\n}\n\n---\n1. file:///notes/copy-0.txt\n   Score: 0.0300\n   Shared passage.\n   3 additional matching occurrences in retrieved candidates:\n   - [notes (store-a)] file:///notes/copy-1.txt (block 1, chunk 0, span 0..16, window []; identical stored vector)\n   - [archive (store-b)] file:///notes/copy-2.txt (block 2, chunk 0, span 0..16, window []; identical stored vector)\n   - [archive (store-b)] file:///notes/copy-3.txt (block 3, chunk 0, span 0..15, window []; exact text, identical stored vector)\n"
+        "text": "{\"citations\":[{\"chunk_id\":\"chunk-0\",\"resource_id\":\"resource-0\",\"store\":{\"id\":\"store-a\",\"name\":\"notes\"},\"uri\":\"file:///notes/copy-0.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":15}},\"snippet\":\"Shared passage.\",\"score\":{\"fused\":0.03,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-0\"},\"metadata\":{\"title\":null,\"description\":null,\"publisher\":null,\"date\":null,\"type\":null,\"format\":null,\"identifier\":null,\"source\":null,\"language\":null,\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null,\"creator\":[],\"subject\":[],\"contributor\":[],\"relation\":[],\"kind\":\"document\"},\"duplicates\":[{\"reasons\":[\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-1\",\"resource_id\":\"resource-1\",\"store\":{\"id\":\"store-a\",\"name\":\"notes\"},\"uri\":\"file:///notes/copy-1.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":1,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":16}},\"snippet\":\"Variant passage.\",\"score\":{\"fused\":0.028999999999999998,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-1\"}}},{\"reasons\":[\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-2\",\"resource_id\":\"resource-2\",\"store\":{\"id\":\"store-b\",\"name\":\"archive\"},\"uri\":\"file:///notes/copy-2.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":2,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":16}},\"score\":{\"fused\":0.027999999999999997,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-2\"},\"snippet_ref\":{\"store_id\":\"store-a\",\"chunk_id\":\"chunk-1\"}}},{\"reasons\":[\"exact_text\",\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-3\",\"resource_id\":\"resource-3\",\"store\":{\"id\":\"store-b\",\"name\":\"archive\"},\"uri\":\"file:///notes/copy-3.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":3,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":15}},\"score\":{\"fused\":0.027,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-3\"}}}]}],\"total_candidates\":4,\"total_results\":1}"
       }
-    ]
+    ],
+    "structuredContent": {
+      "citations": [
+        {
+          "chunk_id": "chunk-0",
+          "resource_id": "resource-0",
+          "store": {
+            "id": "store-a",
+            "name": "notes"
+          },
+          "uri": "file:///notes/copy-0.txt",
+          "title": null,
+          "heading_path": [],
+          "block": {
+            "seq": 0,
+            "kind": "text"
+          },
+          "chunk_position": {
+            "seq_in_block": 0
+          },
+          "location": {
+            "span": {
+              "start": 0,
+              "end": 15
+            }
+          },
+          "snippet": "Shared passage.",
+          "score": {
+            "fused": 0.03,
+            "dense": 0.8,
+            "bm25": null
+          },
+          "provenance": {
+            "fetched_at": "2026-09-17T00:00:00Z",
+            "content_hash": "document-hash-0"
+          },
+          "metadata": {
+            "title": null,
+            "description": null,
+            "publisher": null,
+            "date": null,
+            "type": null,
+            "format": null,
+            "identifier": null,
+            "source": null,
+            "language": null,
+            "coverage": null,
+            "rights": null,
+            "page_count": null,
+            "word_count": null,
+            "creator": [],
+            "subject": [],
+            "contributor": [],
+            "relation": [],
+            "kind": "document"
+          },
+          "duplicates": [
+            {
+              "reasons": ["exact_vector"],
+              "citation": {
+                "chunk_id": "chunk-1",
+                "resource_id": "resource-1",
+                "store": {
+                  "id": "store-a",
+                  "name": "notes"
+                },
+                "uri": "file:///notes/copy-1.txt",
+                "title": null,
+                "heading_path": [],
+                "block": {
+                  "seq": 1,
+                  "kind": "text"
+                },
+                "chunk_position": {
+                  "seq_in_block": 0
+                },
+                "location": {
+                  "span": {
+                    "start": 0,
+                    "end": 16
+                  }
+                },
+                "snippet": "Variant passage.",
+                "score": {
+                  "fused": 0.028999999999999998,
+                  "dense": 0.8,
+                  "bm25": null
+                },
+                "provenance": {
+                  "fetched_at": "2026-09-17T00:00:00Z",
+                  "content_hash": "document-hash-1"
+                }
+              }
+            },
+            {
+              "reasons": ["exact_vector"],
+              "citation": {
+                "chunk_id": "chunk-2",
+                "resource_id": "resource-2",
+                "store": {
+                  "id": "store-b",
+                  "name": "archive"
+                },
+                "uri": "file:///notes/copy-2.txt",
+                "title": null,
+                "heading_path": [],
+                "block": {
+                  "seq": 2,
+                  "kind": "text"
+                },
+                "chunk_position": {
+                  "seq_in_block": 0
+                },
+                "location": {
+                  "span": {
+                    "start": 0,
+                    "end": 16
+                  }
+                },
+                "score": {
+                  "fused": 0.027999999999999997,
+                  "dense": 0.8,
+                  "bm25": null
+                },
+                "provenance": {
+                  "fetched_at": "2026-09-17T00:00:00Z",
+                  "content_hash": "document-hash-2"
+                },
+                "snippet_ref": {
+                  "store_id": "store-a",
+                  "chunk_id": "chunk-1"
+                }
+              }
+            },
+            {
+              "reasons": ["exact_text", "exact_vector"],
+              "citation": {
+                "chunk_id": "chunk-3",
+                "resource_id": "resource-3",
+                "store": {
+                  "id": "store-b",
+                  "name": "archive"
+                },
+                "uri": "file:///notes/copy-3.txt",
+                "title": null,
+                "heading_path": [],
+                "block": {
+                  "seq": 3,
+                  "kind": "text"
+                },
+                "chunk_position": {
+                  "seq_in_block": 0
+                },
+                "location": {
+                  "span": {
+                    "start": 0,
+                    "end": 15
+                  }
+                },
+                "score": {
+                  "fused": 0.027,
+                  "dense": 0.8,
+                  "bm25": null
+                },
+                "provenance": {
+                  "fetched_at": "2026-09-17T00:00:00Z",
+                  "content_hash": "document-hash-3"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "total_candidates": 4,
+      "total_results": 1
+    },
+    "isError": false
   }
 }
 ```
@@ -367,13 +561,6 @@ A complete compact vector-match response (synthetic identifiers and scores) reta
       "format": "int64",
       "minimum": 1,
       "maximum": 100,
-      "default": null
-    },
-    "content_length": {
-      "description": "Soft cap on snippet text chars per result in the text rendering; snaps to the nearest paragraph/sentence/word boundary rather than cutting mid-word (default: 400). The JSON citation payload retains each distinct snippet in full; repeated occurrence text is omitted or referenced.",
-      "type": ["integer", "null"],
-      "format": "int64",
-      "minimum": 1,
       "default": null
     },
     "path": {
@@ -487,22 +674,118 @@ ago. The same applies to `document_after`/`document_before`: a resource carries 
 when its source supplied one — HTML, Markdown front matter, Office, PDF (`/CreationDate` or XMP),
 and feed entries all can, plain text cannot.
 
-**Example result.** The single `text` content block carries the pretty-printed JSON, then a
-`\n\n---\n` separator, then a human-readable rendering of the same citations (`search` is the only
-tool that appends this rendering; the others return JSON alone):
+**Example result:**
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": 4,
   "result": {
-    "isError": false,
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"citations\": [\n    {\n      \"block\": {\n        \"kind\": \"text\",\n        \"seq\": 0\n      },\n      \"chunk_id\": \"0bbaaa6b64dffd8b232410017b224c7b499bc3fe235382bfaa8ea63b1e435824\",\n      \"chunk_position\": {\n        \"seq_in_block\": 0\n      },\n      \"heading_path\": [],\n      \"location\": {\n        \"span\": {\n          \"end\": 165,\n          \"start\": 0\n        }\n      },\n      \"metadata\": {\n        \"contributor\": [],\n        \"coverage\": null,\n        \"creator\": [],\n        \"date\": null,\n        \"description\": null,\n        \"format\": \"text/plain\",\n        \"identifier\": null,\n        \"kind\": \"document\",\n        \"language\": null,\n        \"page_count\": null,\n        \"publisher\": null,\n        \"relation\": [],\n        \"rights\": null,\n        \"source\": null,\n        \"subject\": [],\n        \"title\": null,\n        \"type\": null,\n        \"word_count\": null\n      },\n      \"provenance\": {\n        \"content_hash\": \"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\",\n        \"fetched_at\": \"2026-06-11T14:17:30Z\"\n      },\n      \"resource_id\": \"5e16a53946004c13b941685cddaed55d9267965abe65462bbe75d8e6184f15e7\",\n      \"score\": {\n        \"bm25\": 3.0748,\n        \"dense\": 0.7099609375,\n        \"fused\": 0.03278688524590164\n      },\n      \"snippet\": \"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\",\n      \"store\": {\n        \"id\": \"01KTVGQ62TQN8X6XN9E5FDZN67\",\n        \"name\": \"notes\"\n      },\n      \"title\": null,\n      \"uri\": \"file:///home/user/notes/meeting.txt\"\n    }\n  ],\n  \"total_candidates\": 3,\n  \"total_results\": 3\n}\n\n---\n1. file:///home/user/notes/meeting.txt\n   Score: 0.0328\n   Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone."
+        "text": "{\"citations\":[{\"chunk_id\":\"401e44ab6de5918fc4236922bd7966a39086e63fb11c506d31d0bfabe3538748\",\"resource_id\":\"9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42\",\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"uri\":\"file:///home/user/notes/meeting-copy.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":165}},\"snippet\":\"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\",\"score\":{\"fused\":0.03278688524590164,\"dense\":0.9156893491744995,\"bm25\":2.6893110275268555},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\"},\"metadata\":{\"kind\":\"document\",\"title\":null,\"creator\":[],\"subject\":[],\"description\":null,\"publisher\":null,\"contributor\":[],\"date\":null,\"type\":null,\"format\":\"text/plain\",\"identifier\":null,\"source\":null,\"language\":null,\"relation\":[],\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null},\"duplicates\":[{\"reasons\":[\"exact_text\",\"exact_vector\"],\"citation\":{\"chunk_id\":\"f4a7520e03dcd3420ad28664da7d8fb242b516b4f265f7cbd41e43f810fda8e0\",\"resource_id\":\"f0b5507288148c5ac2327ce998acb16f97da2b43b9a03fef9ac4b05859cc7b94\",\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"uri\":\"file:///home/user/notes/meeting.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":165}},\"score\":{\"fused\":0.03225806451612903,\"dense\":0.9156893491744995,\"bm25\":2.6893110275268555},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\"}}}]}],\"total_candidates\":23,\"total_results\":22}"
       }
-    ]
+    ],
+    "structuredContent": {
+      "citations": [
+        {
+          "chunk_id": "401e44ab6de5918fc4236922bd7966a39086e63fb11c506d31d0bfabe3538748",
+          "resource_id": "9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42",
+          "store": {
+            "id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+            "name": "notes"
+          },
+          "uri": "file:///home/user/notes/meeting-copy.txt",
+          "title": null,
+          "heading_path": [],
+          "block": {
+            "seq": 0,
+            "kind": "text"
+          },
+          "chunk_position": {
+            "seq_in_block": 0
+          },
+          "location": {
+            "span": {
+              "start": 0,
+              "end": 165
+            }
+          },
+          "snippet": "Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.",
+          "score": {
+            "fused": 0.03278688524590164,
+            "dense": 0.9156893491744995,
+            "bm25": 2.6893110275268555
+          },
+          "provenance": {
+            "fetched_at": "2026-12-24T07:09:00Z",
+            "content_hash": "226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b"
+          },
+          "metadata": {
+            "kind": "document",
+            "title": null,
+            "creator": [],
+            "subject": [],
+            "description": null,
+            "publisher": null,
+            "contributor": [],
+            "date": null,
+            "type": null,
+            "format": "text/plain",
+            "identifier": null,
+            "source": null,
+            "language": null,
+            "relation": [],
+            "coverage": null,
+            "rights": null,
+            "page_count": null,
+            "word_count": null
+          },
+          "duplicates": [
+            {
+              "reasons": ["exact_text", "exact_vector"],
+              "citation": {
+                "chunk_id": "f4a7520e03dcd3420ad28664da7d8fb242b516b4f265f7cbd41e43f810fda8e0",
+                "resource_id": "f0b5507288148c5ac2327ce998acb16f97da2b43b9a03fef9ac4b05859cc7b94",
+                "store": {
+                  "id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+                  "name": "notes"
+                },
+                "uri": "file:///home/user/notes/meeting.txt",
+                "title": null,
+                "heading_path": [],
+                "block": {
+                  "seq": 0,
+                  "kind": "text"
+                },
+                "chunk_position": {
+                  "seq_in_block": 0
+                },
+                "location": {
+                  "span": {
+                    "start": 0,
+                    "end": 165
+                  }
+                },
+                "score": {
+                  "fused": 0.03225806451612903,
+                  "dense": 0.9156893491744995,
+                  "bm25": 2.6893110275268555
+                },
+                "provenance": {
+                  "fetched_at": "2026-12-24T07:09:00Z",
+                  "content_hash": "226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "total_candidates": 23,
+      "total_results": 22
+    },
+    "isError": false
   }
 }
 ```
@@ -524,9 +807,8 @@ preserved as a `Frontmatter` content block but is **not** parsed into metadata �
 [#195](https://github.com/dokterbob/localdb/issues/195). The top-level `title` field is a
 convenience copy of `metadata`'s title.)
 
-(The structural fields above — `block`, `chunk_position`, `heading_path`, `location.span`,
-`snippet`, `metadata`, `chunk_id`, `resource_id` and `provenance.content_hash` — are captured from a
-real indexing run. `score`, `store` and `provenance.fetched_at` are illustrative.)
+(The example results in this section are captured from a real run over a small `notes` store; only
+the directory in each `uri` is replaced.)
 
 The citation shape is identical to `localdb search --json`. There is no top-level `document_id`,
 `block_seq`, `block_kind`, or `span` — those are superseded by `resource_id`, the nested
@@ -586,7 +868,7 @@ Fetch the normalized text and metadata for a document by its ID.
   "method": "tools/call",
   "params": {
     "name": "get_document",
-    "arguments": { "id": "5e16a53946004c13b941685cddaed55d9267965abe65462bbe75d8e6184f15e7" }
+    "arguments": { "id": "9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42" }
   }
 }
 ```
@@ -598,13 +880,51 @@ Fetch the normalized text and metadata for a document by its ID.
   "jsonrpc": "2.0",
   "id": 6,
   "result": {
-    "isError": false,
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"chunk_count\": 1,\n  \"metadata\": {\n    \"contributor\": [],\n    \"coverage\": null,\n    \"creator\": [],\n    \"date\": null,\n    \"description\": null,\n    \"format\": \"text/plain\",\n    \"identifier\": null,\n    \"kind\": \"document\",\n    \"language\": null,\n    \"page_count\": null,\n    \"publisher\": null,\n    \"relation\": [],\n    \"rights\": null,\n    \"source\": null,\n    \"subject\": [],\n    \"title\": null,\n    \"type\": null,\n    \"word_count\": null\n  },\n  \"provenance\": {\n    \"content_hash\": \"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\",\n    \"fetched_at\": \"2026-06-11T14:17:30Z\"\n  },\n  \"resource_id\": \"5e16a53946004c13b941685cddaed55d9267965abe65462bbe75d8e6184f15e7\",\n  \"store\": {\n    \"id\": \"01KTVGQ62TQN8X6XN9E5FDZN67\",\n    \"name\": \"notes\"\n  },\n  \"text\": \"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\",\n  \"title\": null,\n  \"uri\": \"file:///home/user/notes/meeting.txt\"\n}"
+        "text": "{\"resource_id\":\"9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42\",\"uri\":\"file:///home/user/notes/meeting-copy.txt\",\"title\":null,\"date_original\":null,\"date_parsed\":null,\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\",\"index_updated_at\":\"2026-12-24T07:09:00Z\"},\"metadata\":{\"kind\":\"document\",\"title\":null,\"creator\":[],\"subject\":[],\"description\":null,\"publisher\":null,\"contributor\":[],\"date\":null,\"type\":null,\"format\":\"text/plain\",\"identifier\":null,\"source\":null,\"language\":null,\"relation\":[],\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null},\"chunk_count\":1,\"text\":\"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\"}"
       }
-    ]
+    ],
+    "structuredContent": {
+      "resource_id": "9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42",
+      "uri": "file:///home/user/notes/meeting-copy.txt",
+      "title": null,
+      "date_original": null,
+      "date_parsed": null,
+      "store": {
+        "id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+        "name": "notes"
+      },
+      "provenance": {
+        "fetched_at": "2026-12-24T07:09:00Z",
+        "content_hash": "226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b",
+        "index_updated_at": "2026-12-24T07:09:00Z"
+      },
+      "metadata": {
+        "kind": "document",
+        "title": null,
+        "creator": [],
+        "subject": [],
+        "description": null,
+        "publisher": null,
+        "contributor": [],
+        "date": null,
+        "type": null,
+        "format": "text/plain",
+        "identifier": null,
+        "source": null,
+        "language": null,
+        "relation": [],
+        "coverage": null,
+        "rights": null,
+        "page_count": null,
+        "word_count": null
+      },
+      "chunk_count": 1,
+      "text": "Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone."
+    },
+    "isError": false
   }
 }
 ```
@@ -685,7 +1005,7 @@ document after finding it via `search` or `get_document`.
   "params": {
     "name": "get_chunks",
     "arguments": {
-      "resource_id": "5e16a53946004c13b941685cddaed55d9267965abe65462bbe75d8e6184f15e7",
+      "resource_id": "9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42",
       "offset": 0,
       "limit": 50
     }
@@ -693,20 +1013,48 @@ document after finding it via `search` or `get_document`.
 }
 ```
 
-**Example result** (`text` carries pretty-printed JSON):
+**Example result:**
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": 7,
   "result": {
-    "isError": false,
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"anchor_index\": null,\n  \"chunks\": [\n    {\n      \"block_kind\": \"text\",\n      \"block_seq\": 0,\n      \"chunk_id\": \"0bbaaa6b64dffd8b232410017b224c7b499bc3fe235382bfaa8ea63b1e435824\",\n      \"heading_path\": [],\n      \"seq_in_block\": 0,\n      \"span\": {\n        \"end\": 165,\n        \"start\": 0\n      },\n      \"text\": \"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\"\n    }\n  ],\n  \"limit\": 50,\n  \"offset\": 0,\n  \"resource_id\": \"5e16a53946004c13b941685cddaed55d9267965abe65462bbe75d8e6184f15e7\",\n  \"returned\": 1,\n  \"store\": {\n    \"id\": \"01KTVGQ62TQN8X6XN9E5FDZN67\",\n    \"name\": \"notes\"\n  },\n  \"title\": null,\n  \"total_chunks\": 1,\n  \"uri\": \"file:///home/user/notes/meeting.txt\"\n}"
+        "text": "{\"resource_id\":\"9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42\",\"uri\":\"file:///home/user/notes/meeting-copy.txt\",\"title\":null,\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"total_chunks\":1,\"offset\":0,\"limit\":50,\"returned\":1,\"anchor_index\":null,\"chunks\":[{\"chunk_id\":\"401e44ab6de5918fc4236922bd7966a39086e63fb11c506d31d0bfabe3538748\",\"block_seq\":0,\"seq_in_block\":0,\"block_kind\":\"text\",\"span\":{\"start\":0,\"end\":165},\"heading_path\":[],\"text\":\"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\"}]}"
       }
-    ]
+    ],
+    "structuredContent": {
+      "resource_id": "9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42",
+      "uri": "file:///home/user/notes/meeting-copy.txt",
+      "title": null,
+      "store": {
+        "id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+        "name": "notes"
+      },
+      "total_chunks": 1,
+      "offset": 0,
+      "limit": 50,
+      "returned": 1,
+      "anchor_index": null,
+      "chunks": [
+        {
+          "chunk_id": "401e44ab6de5918fc4236922bd7966a39086e63fb11c506d31d0bfabe3538748",
+          "block_seq": 0,
+          "seq_in_block": 0,
+          "block_kind": "text",
+          "span": {
+            "start": 0,
+            "end": 165
+          },
+          "heading_path": [],
+          "text": "Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone."
+        }
+      ]
+    },
+    "isError": false
   }
 }
 ```
@@ -742,8 +1090,7 @@ to (as if the caller had passed that `offset` directly), and `anchor_index` repo
 index of the anchor chunk within the returned `chunks` array — `null` when the request used plain
 `offset` pagination instead.
 
-**Example** (illustrative — placeholder IDs and elided `text`/`span` values, to show the windowing
-arithmetic): a resource with 20 chunks (`block_seq` 0–19, one chunk per block), requested with
+**Example:** a resource with 20 chunks (`block_seq` 0–19, one chunk per block), requested with
 `anchor_chunk_id` set to the `block_seq = 10` chunk and `limit: 5`. With an odd `limit`, centering
 puts 2 chunks before the anchor and 2 after, so the returned window covers `block_seq` 8–12,
 `offset` is 8 (the position of the first returned chunk in the full ordered list), and the anchor is
@@ -757,8 +1104,8 @@ the 3rd of the 5 returned chunks (`anchor_index: 2`):
   "params": {
     "name": "get_chunks",
     "arguments": {
-      "resource_id": "<resource_id of a 20-chunk document>",
-      "anchor_chunk_id": "<chunk_id at block 10>",
+      "resource_id": "e61595b6412e56fccbe571a467571740e5cdb427bd9765928cfc77e27b7fff74",
+      "anchor_chunk_id": "d37709432ddec067046bf4d171b13a22e0e2e683d2728e103ef32badb44a83fb",
       "limit": 5
     }
   }
@@ -770,13 +1117,89 @@ the 3rd of the 5 returned chunks (`anchor_index: 2`):
   "jsonrpc": "2.0",
   "id": 8,
   "result": {
-    "isError": false,
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"anchor_index\": 2,\n  \"chunks\": [\n    { \"block_kind\": \"text\", \"block_seq\": 8, \"chunk_id\": \"...\", \"heading_path\": [], \"seq_in_block\": 0, \"span\": { \"end\": 0, \"start\": 0 }, \"text\": \"...\" },\n    { \"block_kind\": \"text\", \"block_seq\": 9, \"chunk_id\": \"...\", \"heading_path\": [], \"seq_in_block\": 0, \"span\": { \"end\": 0, \"start\": 0 }, \"text\": \"...\" },\n    { \"block_kind\": \"text\", \"block_seq\": 10, \"chunk_id\": \"<anchor chunk_id>\", \"heading_path\": [], \"seq_in_block\": 0, \"span\": { \"end\": 0, \"start\": 0 }, \"text\": \"...\" },\n    { \"block_kind\": \"text\", \"block_seq\": 11, \"chunk_id\": \"...\", \"heading_path\": [], \"seq_in_block\": 0, \"span\": { \"end\": 0, \"start\": 0 }, \"text\": \"...\" },\n    { \"block_kind\": \"text\", \"block_seq\": 12, \"chunk_id\": \"...\", \"heading_path\": [], \"seq_in_block\": 0, \"span\": { \"end\": 0, \"start\": 0 }, \"text\": \"...\" }\n  ],\n  \"limit\": 5,\n  \"offset\": 8,\n  \"resource_id\": \"<resource_id>\",\n  \"returned\": 5,\n  \"store\": { \"id\": \"<store id>\", \"name\": \"<store>\" },\n  \"title\": null,\n  \"total_chunks\": 20,\n  \"uri\": \"file:///home/user/notes/research-log.md\"\n}"
+        "text": "{\"resource_id\":\"e61595b6412e56fccbe571a467571740e5cdb427bd9765928cfc77e27b7fff74\",\"uri\":\"file:///home/user/notes/research-log.md\",\"title\":null,\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"total_chunks\":20,\"offset\":8,\"limit\":5,\"returned\":5,\"anchor_index\":2,\"chunks\":[{\"chunk_id\":\"b6a75787a326f896edb3099df772978248684b84fb06b2ec6f676da34a7d1bfd\",\"block_seq\":8,\"seq_in_block\":0,\"block_kind\":\"heading\",\"span\":{\"start\":0,\"end\":21},\"heading_path\":[\"\",\"Entry 7: embedding drift\"],\"text\":\"Entry 8: cache warmup\"},{\"chunk_id\":\"c39efaa5be0ccd5f997b3c0fb5c7fc8a7cb51f7d5778d4480ec3a30c1d489e3d\",\"block_seq\":9,\"seq_in_block\":0,\"block_kind\":\"heading\",\"span\":{\"start\":0,\"end\":24},\"heading_path\":[\"\",\"Entry 8: cache warmup\"],\"text\":\"Entry 9: result ordering\"},{\"chunk_id\":\"d37709432ddec067046bf4d171b13a22e0e2e683d2728e103ef32badb44a83fb\",\"block_seq\":10,\"seq_in_block\":0,\"block_kind\":\"heading\",\"span\":{\"start\":0,\"end\":23},\"heading_path\":[\"\",\"Entry 9: result ordering\"],\"text\":\"Entry 10: deduplication\"},{\"chunk_id\":\"f3069bb0225ce064d5440e70bae06b206419a74bd66bec1eaecf0dc4a1b11f90\",\"block_seq\":11,\"seq_in_block\":0,\"block_kind\":\"heading\",\"span\":{\"start\":0,\"end\":18},\"heading_path\":[\"\",\"Entry 10: deduplication\"],\"text\":\"Entry 11: stemming\"},{\"chunk_id\":\"c597e655729d9ccb790ca4d0f49e969d801dc4af471f8a872bd7cd5d3779b094\",\"block_seq\":12,\"seq_in_block\":0,\"block_kind\":\"heading\",\"span\":{\"start\":0,\"end\":18},\"heading_path\":[\"\",\"Entry 11: stemming\"],\"text\":\"Entry 12: synonyms\"}]}"
       }
-    ]
+    ],
+    "structuredContent": {
+      "resource_id": "e61595b6412e56fccbe571a467571740e5cdb427bd9765928cfc77e27b7fff74",
+      "uri": "file:///home/user/notes/research-log.md",
+      "title": null,
+      "store": {
+        "id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+        "name": "notes"
+      },
+      "total_chunks": 20,
+      "offset": 8,
+      "limit": 5,
+      "returned": 5,
+      "anchor_index": 2,
+      "chunks": [
+        {
+          "chunk_id": "b6a75787a326f896edb3099df772978248684b84fb06b2ec6f676da34a7d1bfd",
+          "block_seq": 8,
+          "seq_in_block": 0,
+          "block_kind": "heading",
+          "span": {
+            "start": 0,
+            "end": 21
+          },
+          "heading_path": ["", "Entry 7: embedding drift"],
+          "text": "Entry 8: cache warmup"
+        },
+        {
+          "chunk_id": "c39efaa5be0ccd5f997b3c0fb5c7fc8a7cb51f7d5778d4480ec3a30c1d489e3d",
+          "block_seq": 9,
+          "seq_in_block": 0,
+          "block_kind": "heading",
+          "span": {
+            "start": 0,
+            "end": 24
+          },
+          "heading_path": ["", "Entry 8: cache warmup"],
+          "text": "Entry 9: result ordering"
+        },
+        {
+          "chunk_id": "d37709432ddec067046bf4d171b13a22e0e2e683d2728e103ef32badb44a83fb",
+          "block_seq": 10,
+          "seq_in_block": 0,
+          "block_kind": "heading",
+          "span": {
+            "start": 0,
+            "end": 23
+          },
+          "heading_path": ["", "Entry 9: result ordering"],
+          "text": "Entry 10: deduplication"
+        },
+        {
+          "chunk_id": "f3069bb0225ce064d5440e70bae06b206419a74bd66bec1eaecf0dc4a1b11f90",
+          "block_seq": 11,
+          "seq_in_block": 0,
+          "block_kind": "heading",
+          "span": {
+            "start": 0,
+            "end": 18
+          },
+          "heading_path": ["", "Entry 10: deduplication"],
+          "text": "Entry 11: stemming"
+        },
+        {
+          "chunk_id": "c597e655729d9ccb790ca4d0f49e969d801dc4af471f8a872bd7cd5d3779b094",
+          "block_seq": 12,
+          "seq_in_block": 0,
+          "block_kind": "heading",
+          "span": {
+            "start": 0,
+            "end": 18
+          },
+          "heading_path": ["", "Entry 11: stemming"],
+          "text": "Entry 12: synonyms"
+        }
+      ]
+    },
+    "isError": false
   }
 }
 ```
@@ -796,6 +1219,53 @@ List all available stores with their names, visibility, and document/chunk count
 
 **Input schema:** `{"properties": {}, "type": "object"}` (no arguments)
 
+**Output schema** (as returned by `tools/list`):
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "StoreSummary": {
+      "description": "One store and its size.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "visibility": {
+          "description": "`private` or `shared`.",
+          "type": "string"
+        },
+        "chunk_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "document_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": ["id", "name", "visibility", "chunk_count", "document_count"]
+    }
+  },
+  "required": ["stores"],
+  "type": "object",
+  "properties": {
+    "stores": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StoreSummary"
+      }
+    }
+  }
+}
+```
+
 **Example call:**
 
 ```json
@@ -814,13 +1284,24 @@ List all available stores with their names, visibility, and document/chunk count
   "jsonrpc": "2.0",
   "id": 3,
   "result": {
-    "isError": false,
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"stores\": [\n    {\n      \"chunk_count\": 3,\n      \"document_count\": 3,\n      \"id\": \"01KTVGQ62TQN8X6XN9E5FDZN67\",\n      \"name\": \"notes\",\n      \"visibility\": \"private\"\n    }\n  ]\n}"
+        "text": "{\"stores\":[{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\",\"visibility\":\"private\",\"chunk_count\":23,\"document_count\":4}]}"
       }
-    ]
+    ],
+    "structuredContent": {
+      "stores": [
+        {
+          "id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+          "name": "notes",
+          "visibility": "private",
+          "chunk_count": 23,
+          "document_count": 4
+        }
+      ]
+    },
+    "isError": false
   }
 }
 ```
@@ -883,7 +1364,7 @@ offset/limit. Use this to enumerate what's indexed without going through `search
   "method": "tools/call",
   "params": {
     "name": "list_documents",
-    "arguments": { "store": "notes" }
+    "arguments": { "store": "notes", "limit": 1 }
   }
 }
 ```
@@ -895,13 +1376,61 @@ offset/limit. Use this to enumerate what's indexed without going through `search
   "jsonrpc": "2.0",
   "id": 9,
   "result": {
-    "isError": false,
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"store\": {\n    \"id\": \"01KTVGQ62TQN8X6XN9E5FDZN67\",\n    \"name\": \"notes\"\n  },\n  \"total\": 1,\n  \"offset\": 0,\n  \"limit\": 50,\n  \"returned\": 1,\n  \"documents\": [\n    {\n      \"store_id\": \"01KTVGQ62TQN8X6XN9E5FDZN67\",\n      \"id\": \"5e16a53946004c13b941685cddaed55d9267965abe65462bbe75d8e6184f15e7\",\n      \"source_id\": \"01KTVH6AY4DC84HWW7M2PP4F0X\",\n      \"ingestor_kind\": \"file\",\n      \"uri\": \"file:///home/user/notes/meeting.txt\",\n      \"title\": null,\n      \"mime\": \"text/plain\",\n      \"content_hash\": \"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\",\n      \"fetched_at\": \"2026-06-11T14:17:30Z\",\n      \"origin_store\": \"01KTVGQ62TQN8X6XN9E5FDZN67\",\n      \"policy_version\": \"...\",\n      \"metadata\": { \"kind\": \"document\", \"format\": \"text/plain\", \"...\": \"...\" }\n    }\n  ]\n}"
+        "text": "{\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"total\":4,\"offset\":0,\"limit\":1,\"returned\":1,\"documents\":[{\"store_id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"id\":\"3828f5034da3b79d37a187da0db2bed2db1812c1e8ecca096829179262c9970e\",\"source_id\":\"01MAKE3CDJANPPNN04RPCCVDDP\",\"ingestor_kind\":\"file\",\"uri\":\"file:///home/user/notes/groceries.txt\",\"title\":null,\"mime\":\"text/plain\",\"content_hash\":\"d7edcfc59a45ee7d06057fd531b5f657329ff7b0960ebc4903a5aee8669ee081\",\"fetched_at\":\"2026-12-24T07:09:00Z\",\"origin_store\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"policy_version\":\"a739e16768e0b8872b7220d37c37b9c9729d8eee52aa47575401035593411a69\",\"metadata\":{\"kind\":\"document\",\"title\":null,\"creator\":[],\"subject\":[],\"description\":null,\"publisher\":null,\"contributor\":[],\"date\":null,\"type\":null,\"format\":\"text/plain\",\"identifier\":null,\"source\":null,\"language\":null,\"relation\":[],\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null},\"date_original\":null,\"date_parsed\":null,\"index_updated_at\":\"2026-12-24T07:09:00Z\"}]}"
       }
-    ]
+    ],
+    "structuredContent": {
+      "store": {
+        "id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+        "name": "notes"
+      },
+      "total": 4,
+      "offset": 0,
+      "limit": 1,
+      "returned": 1,
+      "documents": [
+        {
+          "store_id": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+          "id": "3828f5034da3b79d37a187da0db2bed2db1812c1e8ecca096829179262c9970e",
+          "source_id": "01MAKE3CDJANPPNN04RPCCVDDP",
+          "ingestor_kind": "file",
+          "uri": "file:///home/user/notes/groceries.txt",
+          "title": null,
+          "mime": "text/plain",
+          "content_hash": "d7edcfc59a45ee7d06057fd531b5f657329ff7b0960ebc4903a5aee8669ee081",
+          "fetched_at": "2026-12-24T07:09:00Z",
+          "origin_store": "01MAKE3CBJQ4GT6J4FCZPCE7C9",
+          "policy_version": "a739e16768e0b8872b7220d37c37b9c9729d8eee52aa47575401035593411a69",
+          "metadata": {
+            "kind": "document",
+            "title": null,
+            "creator": [],
+            "subject": [],
+            "description": null,
+            "publisher": null,
+            "contributor": [],
+            "date": null,
+            "type": null,
+            "format": "text/plain",
+            "identifier": null,
+            "source": null,
+            "language": null,
+            "relation": [],
+            "coverage": null,
+            "rights": null,
+            "page_count": null,
+            "word_count": null
+          },
+          "date_original": null,
+          "date_parsed": null,
+          "index_updated_at": "2026-12-24T07:09:00Z"
+        }
+      ]
+    },
+    "isError": false
   }
 }
 ```
@@ -926,19 +1455,40 @@ This includes cases you might expect to be protocol-level, like a missing requir
 ```json
 {
   "jsonrpc": "2.0",
-  "id": 4,
+  "id": 11,
   "result": {
     "content": [
-      { "type": "text", "text": "failed to deserialize parameters: missing field `query`" }
+      {
+        "type": "text",
+        "text": "failed to deserialize parameters: missing field `query`"
+      }
     ],
     "isError": true
   }
 }
 ```
 
-Business-logic errors (unknown store, not-found document, etc.) carry a structured
-`{"error": {"code", "message"}}` JSON body as their text content instead of a plain string, e.g.
-`{"error": {"code": "store_not_found", "message": "no store named 'x'"}}`.
+Business-logic errors (unknown store, not-found document, etc.) carry a compact
+`{"error":{"code","message"}}` JSON body as their text content instead of a plain string:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"store_not_found\",\"message\":\"no store named 'x'\"}}"
+      }
+    ],
+    "isError": true
+  }
+}
+```
+
+No error carries `structuredContent`: a tool's `outputSchema` describes its successful results only,
+so check `isError` before reading a result.
 
 **Protocol-level** (a JSON-RPC error, no `result` field) — only one case: calling a tool name that
 doesn't exist at all.
@@ -948,9 +1498,9 @@ doesn't exist at all.
 ```
 
 In proxied stdio mode (see [Daemon-proxied stdio](#daemon-proxied-stdio) above), both tiers pass
-through from the daemon's `/mcp` route unchanged. A failure of the proxy hop itself (daemon
-unreachable, connection dropped mid-request) is a distinct case with no upstream answer to relay a
-tier from — the CLI reports this as `daemon_unreachable` (exit code 5).
+through from the daemon's `/mcp` route unchanged, as do successful results. A failure of the proxy
+hop itself (daemon unreachable, connection dropped mid-request) is a distinct case with no upstream
+answer to relay a tier from — the CLI reports this as `daemon_unreachable` (exit code 5).
 
 ---
 
