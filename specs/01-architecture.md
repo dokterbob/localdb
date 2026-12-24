@@ -111,10 +111,10 @@ pure-embedded with no daemon — loses refresh and the web surface for home-serv
 Two concepts, deliberately separated:
 
 - A **store** (logical, `core`): a named knowledge base with identity (stable ID), a `visibility`
-  field (`private` | `shared` — enum exists in MVP, only `private` is functional), ACL hooks (empty
-  in MVP), its own sources, and its own indexing policy ([03-config.md](03-config.md) §2).
-  **Multiple stores per instance from day one** — e.g. files vs. bookmarks vs. (later) email. Stores
-  are the unit of sharing and federation ([docs/vision.md](../docs/vision.md)).
+  field (`private` | `shared`), access grants ([05-surfaces.md](05-surfaces.md) §3.1), its own
+  sources, and its own indexing policy ([03-config.md](03-config.md) §2). **Multiple stores per
+  instance from day one** — e.g. files vs. bookmarks vs. (later) email. Stores are the unit of
+  sharing and federation ([docs/vision.md](../docs/vision.md)).
 - A **backend** (physical): an implementation of `RetrievalStore` that holds a store's index. MVP:
   `libsql` (embedded, single engine with DiskANN vectors and FTS5). Roadmap: `qdrant` (remote
   server), possibly Qdrant Edge. A store declares its backend in config; default is `libsql`.

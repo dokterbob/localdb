@@ -74,12 +74,12 @@ localdb store list
 ```
 
 ```
-default [libsql]
-notes [libsql]
+default [libsql] private
+notes [libsql] private
 ```
 
 `default` is the store scaffolding created back in Step 1; `notes` is the one just added. The
-`[libsql]` label is the storage backend.
+`[libsql]` label is the storage backend, and `private` the store's visibility.
 
 ## Step 4 — Add a source
 

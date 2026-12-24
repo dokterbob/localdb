@@ -65,7 +65,11 @@ async fn grant_store_rejects_private_visibility() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Forbidden { .. }));
+    assert!(matches!(
+        err,
+        Error::Forbidden { message } if message == "store 'secret-store' is private; make it \
+            shared first: localdb store set-visibility secret-store shared"
+    ));
 }
 
 #[tokio::test]

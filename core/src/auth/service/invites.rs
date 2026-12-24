@@ -26,15 +26,7 @@ impl<S: AuthStore> AuthService<S> {
             });
         }
         for store in stores {
-            if store.visibility == StoreVisibility::Private {
-                return Err(Error::Forbidden {
-                    message: format!(
-                        "store '{}' is private; only shared stores can be granted \
-                         via invite",
-                        store.name
-                    ),
-                });
-            }
+            require_shared(store)?;
         }
         let expires_at = expires_at
             .map(|value| {

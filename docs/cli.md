@@ -14,14 +14,14 @@ HTTP daemon surface see [docs/http-api.md](http-api.md). For the MCP stdio surfa
 
 These flags are accepted by every subcommand.
 
-| Flag                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--config <PATH>`    | Path to the config file. Default: the platform config dir — `~/Library/Application Support/localdb/config.yaml` on macOS, `~/.config/localdb/config.yaml` on Linux. Can also be set via the `LOCALDB_CONFIG` environment variable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `--json`             | Emit machine-readable JSON instead of human-readable text. All JSON shapes are stable API.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `-s, --store <NAME>` | Narrow to these stores; repeatable. It is a **filter**, so omitting it means **all stores** for `search`, `status`, `store list`, `source list`, `source remove <ULID>`, `document list`, `document get`, `index` and `mcp`. Three exceptions: `source add` (and the `add` alias) defaults to the store named `default`, exit 2 if absent; `source remove <path\|url>` requires it, exit 2 without it; and `init`, `serve`, `store add`, `store remove`, `db status`/`migrate`/`downgrade`/`vacuum` **reject it outright** (exit 2) because they aren't store-scoped. An explicit name is always validated — unknown is exit 3, never silently ignored. `document get`'s omitted case can additionally be `invalid_request` (exit 2) if the id exists in more than one store — see below. See [specs/05-surfaces.md §2.2](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md#22-store-scope). |
-| `-y, --yes`          | Skip confirmation prompts for destructive operations (`db migrate` legacy rebuild, `db downgrade`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `-h, --help`         | Print help.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `-V, --version`      | Print version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Flag                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--config <PATH>`    | Path to the config file. Default: the platform config dir — `~/Library/Application Support/localdb/config.yaml` on macOS, `~/.config/localdb/config.yaml` on Linux. Can also be set via the `LOCALDB_CONFIG` environment variable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `--json`             | Emit machine-readable JSON instead of human-readable text. All JSON shapes are stable API.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `-s, --store <NAME>` | Narrow to these stores; repeatable. It is a **filter**, so omitting it means **all stores** for `search`, `status`, `store list`, `source list`, `source remove <ULID>`, `document list`, `document get`, `index` and `mcp`. Three exceptions: `source add` (and the `add` alias) defaults to the store named `default`, exit 2 if absent; `source remove <path\|url>` requires it, exit 2 without it; and `init`, `serve`, `store add`, `store remove`, `store set-visibility`, `db status`/`migrate`/`downgrade`/`vacuum` **reject it outright** (exit 2) because they aren't store-scoped. An explicit name is always validated — unknown is exit 3, never silently ignored. `document get`'s omitted case can additionally be `invalid_request` (exit 2) if the id exists in more than one store — see below. See [specs/05-surfaces.md §2.2](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md#22-store-scope). |
+| `-y, --yes`          | Skip confirmation prompts for destructive operations (`db migrate` legacy rebuild, `db downgrade`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `-h, --help`         | Print help.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `-V, --version`      | Print version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 **Environment variable:** `LOCALDB_CONFIG=<path>` is equivalent to `--config <path>`.
 
@@ -269,12 +269,13 @@ Manage stores
 Usage: localdb store [OPTIONS] <COMMAND>
 
 Commands:
-  add     Add a new store
-  list    List all stores
-  remove  Remove a store
-  grant   Grant a user read access to a `shared` store (D7)
-  revoke  Revoke a user's read access to a store
-  help    Print this message or the help of the given subcommand(s)
+  add             Add a new store
+  list            List all stores
+  remove          Remove a store
+  set-visibility  Make a store `shared` or `private`
+  grant           Grant a user read access to a `shared` store (D7)
+  revoke          Revoke a user's read access to a store
+  help            Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
@@ -296,16 +297,18 @@ Arguments:
   <NAME>  Store name
 
 Options:
-      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
-      --json           Emit JSON output instead of human-readable text
-  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
-  -y, --yes            Skip confirmation prompts for destructive operations
-  -h, --help           Print help (see more with '--help')
-  -V, --version        Print version
+      --config <PATH>            Path to config file (default: platform data dir / localdb / config.yaml)
+      --visibility <VISIBILITY>  Who can read the store [default: private] [possible values: private, shared]
+      --json                     Emit JSON output instead of human-readable text
+  -s, --store <NAME>             Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes                      Skip confirmation prompts for destructive operations
+  -h, --help                     Print help (see more with '--help')
+  -V, --version                  Print version
 ```
 
-Creates a store backed by libsql. Stores are persisted in the unified database
-(`<data_dir>/localdb.db`) and survive restarts.
+Creates a store backed by libsql, readable by admins only unless `--visibility shared` is given
+(change it later with [`store set-visibility`](#localdb-store-set-visibility)). Stores are persisted
+in the unified database (`<data_dir>/localdb.db`) and survive restarts.
 
 **Not store-scoped:** the store is named by the `<NAME>` argument, so passing `--store` exits `2`
 rather than being silently ignored.
@@ -319,6 +322,17 @@ Added store: notes
 $ localdb store add notes
 error: invalid request: store 'notes' already exists
 exit: 2
+```
+
+With `--json`, the created store is reported with its id and visibility:
+
+```json
+{
+  "status": "ok",
+  "name": "notes",
+  "id": "01KTVGQ62TQN8X6XN9E5FDZN67",
+  "visibility": "private"
+}
 ```
 
 ### `localdb store list`
@@ -337,19 +351,19 @@ Options:
   -V, --version        Print version
 ```
 
-Lists stores created with `store add`.
+Lists stores created with `store add`, each with its backend and visibility.
 
 ```
 $ localdb store list
-notes [libsql]
+notes [libsql] private
 
 $ localdb store list --json
 {
   "stores": [
     {
-      "backend": "libsql",
       "name": "notes",
-      "visibility": "private"
+      "visibility": "private",
+      "backend": "libsql"
     }
   ]
 }
@@ -386,6 +400,55 @@ exit: 3
 rather than being silently ignored. This is checked before the confirmation prompt, so a misused
 flag never gets as far as asking you to confirm a deletion.
 
+### `localdb store set-visibility`
+
+```text
+Make a store `shared` or `private`
+
+Usage: localdb store set-visibility [OPTIONS] <STORE> <VISIBILITY>
+
+Arguments:
+  <STORE>       Store name
+  <VISIBILITY>  Who can read the store [possible values: private, shared]
+
+Options:
+      --config <PATH>  Path to config file (default: platform data dir / localdb / config.yaml)
+      --json           Emit JSON output instead of human-readable text
+  -s, --store <NAME>   Operate on these stores (repeatable); a filter, not a selector
+  -y, --yes            Skip confirmation prompts for destructive operations
+  -h, --help           Print help (see more with '--help')
+  -V, --version        Print version
+```
+
+Makes an existing store `shared` or `private`. Only a `shared` store can be granted to a member
+([`store grant`](#localdb-store-grant)) or named by an invite
+([`invite create`](#localdb-invite-create)); a `private` one is readable by admins only. Setting the
+value a store already has succeeds, and neither direction asks for confirmation.
+
+```text
+$ localdb store set-visibility team shared
+Store 'team' is now shared
+
+$ localdb store set-visibility team shared --json
+{
+  "status": "ok",
+  "name": "team",
+  "id": "01KTVGQ62TQN8X6XN9E5FDZN67",
+  "visibility": "shared"
+}
+```
+
+Making a store `private` keeps its grants and invites, but they give no access while it is private:
+members lose the store from their next request on, and get it back, without being granted again, if
+the store is shared again.
+
+Routed to a running daemon (admin bearer required, exit `6` otherwise) when one is reachable; falls
+back to a direct database write otherwise, same pattern as `store add`/`remove`. Exits `3`
+(`store_not_found`) for an unknown store and `2` for any value other than `private` or `shared`.
+
+**Not store-scoped:** the store is named by the `<STORE>` argument, so passing `--store` exits `2`
+rather than being silently ignored.
+
 ### `localdb store grant`
 
 ```
@@ -407,11 +470,12 @@ Options:
 ```
 
 Grants `<USER>` read access to `<STORE>`, which must be `shared`-visibility — `private` stores are
-admin-only and rejected with `forbidden` (exit `6`); an unknown store is `store_not_found` (exit
-`3`). Routed to a running daemon (admin bearer required) when one is reachable; falls back to a
-direct database write otherwise, same pattern as `store add`/`remove`. The grant is recorded against
-the store's id, not its name: a store removed and re-added under the same name starts with no
-grants. With `--json`, the store is reported as an `{id, name}` object:
+admin-only and rejected with `forbidden` (exit `6`), with a message naming the
+[`store set-visibility`](#localdb-store-set-visibility) command that shares the store; an unknown
+store is `store_not_found` (exit `3`). Routed to a running daemon (admin bearer required) when one
+is reachable; falls back to a direct database write otherwise, same pattern as `store add`/`remove`.
+The grant is recorded against the store's id, not its name: a store removed and re-added under the
+same name starts with no grants. With `--json`, the store is reported as an `{id, name}` object:
 
 ```json
 {
@@ -427,6 +491,10 @@ shape.)
 ```
 $ localdb store grant shared-docs alice
 Granted 'alice' access to store 'shared-docs'
+
+$ localdb store grant notes alice
+error: forbidden: store 'notes' is private; make it shared first: localdb store set-visibility notes shared
+exit: 6
 ```
 
 Through a daemon the line ends with a `(via daemon)` suffix.
@@ -862,9 +930,10 @@ Options:
 ```
 
 The global `--store`/`-s` (repeatable) names the stores the invite grants the resulting user read
-access to; they must be `shared` stores. The invite records the stores' ids: a store removed before
-the invite is redeemed is silently dropped from it, and a store re-added under the same name is not
-part of it.
+access to; they must be `shared` stores — a `private` one is rejected with `forbidden` (exit `6`)
+until [`store set-visibility`](#localdb-store-set-visibility) shares it. The invite records the
+stores' ids: a store removed before the invite is redeemed is silently dropped from it, and a store
+re-added under the same name is not part of it.
 
 Prints a show-once plaintext token. Through a daemon it also prints a ready-made join URL
 (`{base}/join?invite=<token>`) a human can open directly in a browser — the standalone join page,
@@ -2276,7 +2345,7 @@ Options:
   -s, --store <NAME>
           Operate on these stores (repeatable); a filter, not a selector.
 
-          Omitted, this means "all stores" for `search`, `status`, `store list`, `source list`, `source remove <ULID>`, `index` and `mcp`; the store named `default` for `source add` and the `add` alias (exit 2 if absent). `source remove <path|url>` requires it (exit 2 without it). It is rejected outright (exit 2) by `init`, `serve`, `store add`, `store remove` and the `db` subcommands, which are not store-scoped. For `invite create` it names the stores the invite grants. An explicit name is always validated: unknown is exit 3. See `--help` on the specific subcommand for its exact rule.
+          Omitted, this means "all stores" for `search`, `status`, `store list`, `source list`, `source remove <ULID>`, `index` and `mcp`; the store named `default` for `source add` and the `add` alias (exit 2 if absent). `source remove <path|url>` requires it (exit 2 without it). It is rejected outright (exit 2) by `init`, `serve`, `store add`, `store remove`, `store set-visibility` and the `db` subcommands, which are not store-scoped. For `invite create` it names the stores the invite grants. An explicit name is always validated: unknown is exit 3. See `--help` on the specific subcommand for its exact rule.
 
   -y, --yes
           Skip confirmation prompts for destructive operations
