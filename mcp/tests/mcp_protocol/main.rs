@@ -38,6 +38,7 @@ mod get_document;
 mod harness;
 mod list_stores;
 mod output_schema;
+mod result_contract;
 mod search;
 #[path = "../support/mod.rs"]
 mod support;
