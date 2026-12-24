@@ -634,11 +634,10 @@ fn parse_upstream_stores(result: &CallToolResult) -> anyhow::Result<Vec<Upstream
 /// the upstream sends it, otherwise the text block, which is all a daemon
 /// that predates structured results answers with.
 fn parse_result_json(result: &CallToolResult) -> Option<serde_json::Value> {
-    if let Some(structured) = &result.structured_content {
-        return Some(structured.clone());
-    }
-    let text = &result.content.first()?.as_text()?.text;
-    serde_json::from_str(text).ok()
+    result.structured_content.clone().or_else(|| {
+        let text = &result.content.first()?.as_text()?.text;
+        serde_json::from_str(text).ok()
+    })
 }
 
 /// Unwrap a `Peer<RoleClient>` call's `ServiceError` back into the tier the

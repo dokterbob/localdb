@@ -281,16 +281,12 @@ pub async fn tool_get_document(
     args: GetDocumentArgs,
 ) -> CallToolResult {
     if args.id.trim().is_empty() {
-        if args.uri.is_some() {
-            return typed_error(
-                "invalid_request",
-                "uri-based get_document is not supported in v1; use the document 'id' from a search result",
-            );
-        }
-        return typed_error(
-            "invalid_request",
-            "invalid arguments: 'id' must not be empty",
-        );
+        let message = if args.uri.is_some() {
+            "uri-based get_document is not supported in v1; use the document 'id' from a search result"
+        } else {
+            "invalid arguments: 'id' must not be empty"
+        };
+        return typed_error("invalid_request", message);
     }
 
     if let Some(store_value) = &args.store {
@@ -519,6 +515,29 @@ fn centered_window(anchor_idx: usize, total: usize, limit: usize) -> (usize, usi
     (offset, offset + limit)
 }
 
+/// Resolve where the requested page of `sorted_chunks` starts, as
+/// `(offset, anchor_index)`: the window centered on the anchor when `args`
+/// names one, with the anchor's index within that window, otherwise the plain
+/// `offset` and no anchor index.
+///
+/// The error is boxed because `CallToolResult` is large relative to the page
+/// start returned on success.
+fn resolve_page_start(
+    args: &GetChunksArgs,
+    sorted_chunks: &[localdb_core::ChunkRecord],
+    limit: usize,
+) -> Result<(usize, Option<usize>), Box<CallToolResult>> {
+    let anchor_idx = if let Some(anchor_chunk_id) = &args.anchor_chunk_id {
+        resolve_anchor_chunk_id(sorted_chunks, anchor_chunk_id)?
+    } else if let Some(anchor_block_seq) = args.anchor_block_seq {
+        resolve_anchor_block_seq(sorted_chunks, anchor_block_seq)?
+    } else {
+        return Ok((resolve_offset(args.offset)?, None));
+    };
+    let (offset, _end) = centered_window(anchor_idx, sorted_chunks.len(), limit);
+    Ok((offset, Some(anchor_idx - offset)))
+}
+
 /// Look up a document's chunks by id, optionally scoped to a single store.
 ///
 /// `store_filter`, when present, is a store id or name (#144) — e.g. the
@@ -640,27 +659,9 @@ pub async fn tool_get_chunks(stores: &[AvailableStore], args: GetChunksArgs) -> 
                 ))
             });
 
-            let (offset, anchor_index) = if let Some(anchor_chunk_id) = &args.anchor_chunk_id {
-                match resolve_anchor_chunk_id(&chunks, anchor_chunk_id) {
-                    Ok(idx) => {
-                        let (offset, _end) = centered_window(idx, chunks.len(), limit);
-                        (offset, Some(idx - offset))
-                    }
-                    Err(result) => return result,
-                }
-            } else if let Some(anchor_block_seq) = args.anchor_block_seq {
-                match resolve_anchor_block_seq(&chunks, anchor_block_seq) {
-                    Ok(idx) => {
-                        let (offset, _end) = centered_window(idx, chunks.len(), limit);
-                        (offset, Some(idx - offset))
-                    }
-                    Err(result) => return result,
-                }
-            } else {
-                match resolve_offset(args.offset) {
-                    Ok(offset) => (offset, None),
-                    Err(result) => return result,
-                }
+            let (offset, anchor_index) = match resolve_page_start(&args, &chunks, limit) {
+                Ok(start) => start,
+                Err(result) => return *result,
             };
 
             success(&chunks_result(store, &chunks, offset, limit, anchor_index))
