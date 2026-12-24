@@ -10,6 +10,7 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use std::collections::BTreeSet;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -484,24 +485,93 @@ fn smoke_script_is_executable() {
 // Workspace-wide serde_json number parsing
 // ---------------------------------------------------------------------------
 
-/// Lines of a `Cargo.toml` that name a `serde_json` feature changing how
-/// numbers are parsed, outside any dev-dependencies table.
-fn number_parsing_features(manifest: &str) -> Vec<&str> {
-    let mut dev_only = false;
-    let mut found = Vec::new();
-    for line in manifest.lines() {
-        let code = line.split('#').next().unwrap_or_default().trim();
-        if code.starts_with('[') && code.ends_with(']') {
-            dev_only = code.contains("dev-dependencies");
+/// `serde_json` features that change how numbers are parsed.
+const NUMBER_PARSING_FEATURES: [&str; 2] = ["float_roundtrip", "arbitrary_precision"];
+
+/// The dependency tables of one manifest that feed the built binary: normal
+/// and build dependencies, plain or per target, and the workspace's shared
+/// ones. Dev-dependencies are left out.
+fn shipped_dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
+    let targets = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values().filter_map(toml::Value::as_table));
+    let workspace = manifest.get("workspace").and_then(toml::Value::as_table);
+    std::iter::once(manifest)
+        .chain(targets)
+        .chain(workspace)
+        .flat_map(|scope| {
+            ["dependencies", "build-dependencies", "build_dependencies"]
+                .into_iter()
+                .filter_map(|key| scope.get(key)?.as_table())
+        })
+        .collect()
+}
+
+/// The package a dependency entry pulls in, which a rename makes differ from
+/// its key.
+fn package_of<'a>(key: &'a str, entry: &'a toml::Value) -> &'a str {
+    entry
+        .get("package")
+        .and_then(toml::Value::as_str)
+        .unwrap_or(key)
+}
+
+/// Every way `manifests`, taken as one workspace, would change how
+/// `serde_json` parses numbers in the built binary.
+fn number_parsing_violations(manifests: &[&str]) -> Vec<String> {
+    let manifests: Vec<toml::Table> = manifests
+        .iter()
+        .map(|manifest| manifest.parse().expect("a manifest must be valid TOML"))
+        .collect();
+    // A member can inherit a renamed entry from the workspace, so the names
+    // `serde_json` goes by are collected across all manifests first.
+    let aliases: BTreeSet<&str> = manifests
+        .iter()
+        .flat_map(shipped_dependency_tables)
+        .flatten()
+        .filter(|(key, entry)| package_of(key, entry) == "serde_json")
+        .map(|(key, _)| key.as_str())
+        .chain(["serde_json"])
+        .collect();
+
+    let mut violations = Vec::new();
+    for manifest in &manifests {
+        for (key, entry) in shipped_dependency_tables(manifest).into_iter().flatten() {
+            // `jsonschema` enables `float_roundtrip` on `serde_json` itself.
+            if package_of(key, entry) == "jsonschema" {
+                violations.push(format!("{key}: jsonschema outside dev-dependencies"));
+            }
+            if !aliases.contains(key.as_str()) {
+                continue;
+            }
+            let features = entry.get("features").and_then(toml::Value::as_array);
+            for feature in features.into_iter().flatten() {
+                if let Some(feature) = feature.as_str() {
+                    if NUMBER_PARSING_FEATURES.contains(&feature) {
+                        violations.push(format!("{key}: feature {feature}"));
+                    }
+                }
+            }
         }
-        let named = ["float_roundtrip", "arbitrary_precision"]
-            .iter()
-            .any(|feature| code.contains(feature));
-        if named && !dev_only {
-            found.push(line);
+        // `[features]` can switch them on as `serde_json/<feature>`.
+        let forwarded = manifest.get("features").and_then(toml::Value::as_table);
+        for (name, values) in forwarded.into_iter().flatten() {
+            for value in values.as_array().into_iter().flatten() {
+                let Some((dependency, feature)) = value.as_str().and_then(|v| v.split_once('/'))
+                else {
+                    continue;
+                };
+                if aliases.contains(dependency.trim_end_matches('?'))
+                    && NUMBER_PARSING_FEATURES.contains(&feature)
+                {
+                    violations.push(format!("features.{name}: {dependency}/{feature}"));
+                }
+            }
         }
     }
-    found
+    violations
 }
 
 /// Cargo unifies a dependency's features across everything linked into the
@@ -512,42 +582,108 @@ fn number_parsing_features(manifest: &str) -> Vec<&str> {
 #[test]
 fn no_manifest_changes_how_serde_json_parses_numbers() {
     let root = workspace_root();
-    let mut manifests = vec![root.join("Cargo.toml")];
-    for entry in std::fs::read_dir(&root).unwrap() {
-        let manifest = entry.unwrap().path().join("Cargo.toml");
-        if manifest.exists() {
-            manifests.push(manifest);
-        }
+    let read = |path: std::path::PathBuf| {
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+    };
+    let workspace = read(root.join("Cargo.toml"));
+    let table: toml::Table = workspace.parse().expect("the root manifest is TOML");
+    let members = table["workspace"]["members"]
+        .as_array()
+        .expect("workspace.members");
+    assert!(members.iter().any(|m| m.as_str() == Some("embed")));
+
+    let mut manifests = vec![workspace];
+    for member in members {
+        let member = member.as_str().expect("a member path");
+        manifests.push(read(root.join(member).join("Cargo.toml")));
     }
-    assert!(manifests.contains(&root.join("embed/Cargo.toml")));
-    for manifest in manifests {
-        let content = std::fs::read_to_string(&manifest).unwrap();
-        assert_eq!(
-            number_parsing_features(&content),
-            Vec::<&str>::new(),
-            "{} must not enable these outside [dev-dependencies]",
-            manifest.display(),
-        );
-    }
+    let manifests: Vec<&str> = manifests.iter().map(String::as_str).collect();
+    assert_eq!(number_parsing_violations(&manifests), Vec::<String>::new());
 }
 
 #[test]
 fn number_parsing_features_are_found_wherever_they_can_be_enabled() {
     for enabled in [
-        "[dependencies]\nserde_json = { version = \"1\", features = [\"float_roundtrip\"] }",
-        "[workspace.dependencies]\nserde_json = { features = [\n  \"arbitrary_precision\",\n] }",
-        "[dev-dependencies]\na = \"1\"\n[dependencies.serde_json]\nfeatures = [\"float_roundtrip\"]",
-        "[target.'cfg(unix)'.dependencies]\nserde_json = { features = [\"float_roundtrip\"] }",
-        "[features]\nexact = [\"serde_json/float_roundtrip\"]",
+        r#"
+            [dependencies]
+            serde_json = { version = "1", features = ["float_roundtrip"] }
+        "#,
+        r#"
+            [build-dependencies.serde_json]
+            features = ["arbitrary_precision"]
+        "#,
+        r#"
+            [target.'cfg(unix)'.dependencies]
+            serde_json = { features = ["float_roundtrip"] }
+        "#,
+        r#"
+            [target.'cfg(unix)'.build-dependencies]
+            serde_json = { features = ["float_roundtrip"] }
+        "#,
+        r#"
+            [workspace.dependencies]
+            serde_json = { features = [
+                "arbitrary_precision",
+            ] }
+        "#,
+        r#"
+            dependencies.serde_json = { features = ["float_roundtrip"] }
+        "#,
+        r#"
+            [dependencies]
+            json = { package = "serde_json", features = ["float_roundtrip"] }
+        "#,
+        r#"
+            [dependencies]
+            serde_json = { features = ["float\u005froundtrip"] }
+        "#,
+        r#"
+            [features]
+            exact = ["serde_json?/float_roundtrip"]
+        "#,
+        r#"
+            [dependencies]
+            jsonschema = "0.49"
+        "#,
     ] {
-        assert_eq!(number_parsing_features(enabled).len(), 1, "{enabled}");
+        assert_eq!(number_parsing_violations(&[enabled]).len(), 1, "{enabled}");
     }
+
+    let renaming_workspace = r#"
+        [workspace.dependencies]
+        json = { package = "serde_json", version = "1" }
+    "#;
+    let inheriting_member = r#"
+        [dependencies]
+        json = { workspace = true, features = ["float_roundtrip"] }
+    "#;
+    assert_eq!(
+        number_parsing_violations(&[renaming_workspace, inheriting_member]).len(),
+        1
+    );
+
     for allowed in [
-        "[dependencies]\n# not `float_roundtrip`\nserde_json = \"1\"",
-        "[dev-dependencies]\nserde_json = { features = [\"float_roundtrip\"] }",
-        "[dev-dependencies.serde_json]\nfeatures = [\"float_roundtrip\"]",
+        r#"
+            [dependencies]
+            # not `float_roundtrip`
+            serde_json = { version = "1", features = ["preserve_order"] }
+        "#,
+        r#"
+            [dev-dependencies]
+            serde_json = { features = ["float_roundtrip"] }
+            jsonschema = "0.49"
+        "#,
+        r#"
+            [target.'cfg(unix)'.dev-dependencies.serde_json]
+            features = ["arbitrary_precision"]
+        "#,
     ] {
-        assert!(number_parsing_features(allowed).is_empty(), "{allowed}");
+        assert_eq!(
+            number_parsing_violations(&[allowed]),
+            Vec::<String>::new(),
+            "{allowed}"
+        );
     }
 }
 

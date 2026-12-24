@@ -44,9 +44,13 @@ fn checked_json(result: &CallToolResult, structured: fn(&Value) -> Value) -> Val
     let text = &result.content[0].as_text().expect("a text block").text;
     let body: Value = serde_json::from_str(text)
         .unwrap_or_else(|e| panic!("the whole text block must be JSON ({e}): {text}"));
-    assert!(
-        !text.contains('\n') && !text.contains("\": "),
-        "the text block must be compact JSON: {text}"
+    // Compact means byte-identical to the parsed value written back: key order
+    // is preserved, and these test builds parse floats exactly because the
+    // `jsonschema` dev-dependency enables `float_roundtrip`.
+    assert_eq!(
+        *text,
+        body.to_string(),
+        "the text block must be compact JSON"
     );
     if result.is_error == Some(true) {
         assert_eq!(

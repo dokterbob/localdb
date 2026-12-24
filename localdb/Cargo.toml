@@ -40,3 +40,5 @@ chrono = { workspace = true }
 # Form-encoding and query-param parsing for the raw-socket OAuth round trip
 # in setup_code_cli.rs.
 url = { workspace = true }
+# Structural reads of the workspace manifests in packaging.rs.
+toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }
