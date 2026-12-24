@@ -613,15 +613,7 @@ impl<S: AuthStore> AuthService<S> {
         user_id: &str,
         granted_by: &str,
     ) -> Result<(), Error> {
-        if store.visibility == StoreVisibility::Private {
-            return Err(Error::Forbidden {
-                message: format!(
-                    "store '{}' is private; private stores are admin-only \
-                     and cannot be granted",
-                    store.name
-                ),
-            });
-        }
+        require_shared(store)?;
         let grant = StoreGrantRow {
             store_id: store.id.clone(),
             user_id: user_id.to_string(),
@@ -716,6 +708,25 @@ impl<S: AuthStore> AuthService<S> {
     ) -> bool {
         principal.can_read_store(store_id, visibility)
     }
+}
+
+/// Refuse to hand out access to a `private` store, naming the command that
+/// shares it. Sharing is always its own explicit step.
+///
+/// The suggested command takes a `<store>` placeholder: it is meant to be
+/// pasted into a shell, and a store name may hold spaces, quotes or
+/// metacharacters.
+fn require_shared(store: &StoreRow) -> Result<(), Error> {
+    if store.visibility == StoreVisibility::Shared {
+        return Ok(());
+    }
+    Err(Error::Forbidden {
+        message: format!(
+            "store '{}' is private; make it shared first: \
+             localdb store set-visibility <store> shared",
+            store.name
+        ),
+    })
 }
 
 #[cfg(test)]

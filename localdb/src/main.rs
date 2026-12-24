@@ -76,7 +76,8 @@ pub struct Cli {
     /// named `default` for `source add` and the `add` alias (exit 2 if
     /// absent). `source remove <path|url>` requires it (exit 2 without it).
     /// It is rejected outright (exit 2) by `init`, `serve`, `store add`,
-    /// `store remove` and the `db` subcommands, which are not store-scoped.
+    /// `store remove`, `store set-visibility` and the `db` subcommands, which are not
+    /// store-scoped.
     /// For `invite create` it names the stores the invite grants.
     /// An explicit name is always validated: unknown is exit 3. See `--help`
     /// on the specific subcommand for its exact rule.
@@ -557,6 +558,25 @@ impl SourceKindArg {
     }
 }
 
+/// A store's visibility, as `store add --visibility` and
+/// `store set-visibility` accept it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum StoreVisibilityArg {
+    /// Readable by admins only.
+    Private,
+    /// Also readable by members holding a grant.
+    Shared,
+}
+
+impl From<StoreVisibilityArg> for cli::StoreVisibility {
+    fn from(arg: StoreVisibilityArg) -> Self {
+        match arg {
+            StoreVisibilityArg::Private => cli::StoreVisibility::Private,
+            StoreVisibilityArg::Shared => cli::StoreVisibility::Shared,
+        }
+    }
+}
+
 /// Store management subcommands.
 #[derive(Debug, Subcommand)]
 pub enum StoreCommand {
@@ -567,6 +587,9 @@ pub enum StoreCommand {
     Add {
         /// Store name.
         name: String,
+        /// Who can read the store.
+        #[arg(long, value_enum, default_value_t = StoreVisibilityArg::Private)]
+        visibility: StoreVisibilityArg,
     },
     /// List all stores.
     ///
@@ -580,6 +603,19 @@ pub enum StoreCommand {
     Remove {
         /// Store name or ID.
         name: String,
+    },
+    /// Make a store `shared` or `private`.
+    ///
+    /// Only a `shared` store can be granted to members or named by an invite.
+    /// Making it `private` again keeps its grants and invites, but they give
+    /// no access until the store is shared again. Not store-scoped: passing
+    /// `--store` exits 2.
+    SetVisibility {
+        /// Store name.
+        store: String,
+        /// Who can read the store.
+        #[arg(value_enum)]
+        visibility: StoreVisibilityArg,
     },
     /// Grant a user read access to a `shared` store (D7).
     Grant {
@@ -808,9 +844,14 @@ fn main() {
         Command::Mcp { allow_write } => cli::run_mcp(&ctx, *allow_write),
         Command::Status => cli::run_status(&ctx),
         Command::Store(cmd) => match cmd {
-            StoreCommand::Add { name } => cli::run_store_add(&ctx, name),
+            StoreCommand::Add { name, visibility } => {
+                cli::run_store_add(&ctx, name, (*visibility).into())
+            }
             StoreCommand::List => cli::run_store_list(&ctx),
             StoreCommand::Remove { name } => cli::run_store_remove(&ctx, name),
+            StoreCommand::SetVisibility { store, visibility } => {
+                cli::run_store_set_visibility(&ctx, store, (*visibility).into())
+            }
             StoreCommand::Grant { store, user } => cli::run_store_grant(&ctx, store, user),
             StoreCommand::Revoke { store, user } => cli::run_store_revoke(&ctx, store, user),
         },

@@ -32,7 +32,11 @@ async fn create_invite_rejects_private_store_grant() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Forbidden { .. }));
+    assert!(matches!(
+        err,
+        Error::Forbidden { message } if message == "store 'secret-store' is private; make it \
+            shared first: localdb store set-visibility <store> shared"
+    ));
 }
 
 #[tokio::test]

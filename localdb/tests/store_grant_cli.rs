@@ -42,7 +42,7 @@ fn json_stdout(command: &mut Command) -> serde_json::Value {
 }
 
 /// Run one SQL statement against the CLI's database directly — for state
-/// no command creates (a shared store, a legacy user row).
+/// no command creates (a legacy user row).
 fn execute_sql(dir: &TempDir, sql: &str, params: Vec<String>) {
     let db_path = dir.path().join("data").join("localdb.db");
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -56,14 +56,9 @@ fn execute_sql(dir: &TempDir, sql: &str, params: Vec<String>) {
 
 fn add_shared_store(dir: &TempDir, name: &str) {
     cmd_with_dir(dir)
-        .args(["store", "add", name])
+        .args(["store", "add", name, "--visibility", "shared"])
         .assert()
         .success();
-    execute_sql(
-        dir,
-        "UPDATE stores SET visibility = 'shared' WHERE name = ?1",
-        vec![name.to_string()],
-    );
 }
 
 #[test]

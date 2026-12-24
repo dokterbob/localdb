@@ -236,7 +236,7 @@ async fn ensure_default_store_creates_when_absent() {
 async fn ensure_default_store_is_noop_when_present() {
     let dir = TempDir::new().unwrap();
     let db = tmp_app_db(&dir).await;
-    let row = default_store_row(DEFAULT_STORE_NAME, &db).unwrap();
+    let row = default_store_row(DEFAULT_STORE_NAME, StoreVisibility::Private, &db).unwrap();
     db.backend().upsert_store(&row).await.unwrap();
 
     ensure_default_store(&db).await.unwrap();

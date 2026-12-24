@@ -489,6 +489,10 @@ curl -s -X PATCH http://127.0.0.1:7700/v1/stores/notes \
 Returns `404` with error code `store_not_found` if the store does not exist. `invalid_request`, 400,
 for an unrecognized `visibility` value.
 
+A visibility change takes effect on a member's next request. Making a store `private` keeps its
+grants and invites, but they give no access until it is `shared` again. The CLI equivalent is
+[`localdb store set-visibility`](cli.md#localdb-store-set-visibility).
+
 ---
 
 ### `DELETE /v1/stores/{name}`
@@ -1014,8 +1018,11 @@ The embedded CLI's `store grant|revoke` resolve `user` the same way.
 Granting the same user the same store again updates the existing row (`granted_by`/`created_at`
 refreshed) rather than erroring or duplicating it. `store_not_found`, 404, for an unknown store
 name. `forbidden`, 403, if the named store is `private` — only `shared` stores are grantable (this
-is a different 403 than the one a non-admin bearer gets). `invalid_request`, 400, if `user` names
-neither an existing user name nor id. Same malformed-body caveat as
+is a different 403 than the one a non-admin bearer gets). Its message names the command that shares
+the store:
+`store 'docs' is private; make it shared first: localdb store set-visibility <store> shared`
+([`PATCH /v1/stores/{name}`](#patch-v1storesname) does the same). `invalid_request`, 400, if `user`
+names neither an existing user name nor id. Same malformed-body caveat as
 [`POST /v1/users`](#post-v1users).
 
 ---
@@ -1133,7 +1140,8 @@ route's plain `Json<CreateInviteRequest>` body, so it gets the same plain-text
 `422 Unprocessable Entity` as any other wrong-typed field (see the malformed-body caveat below), not
 the `invalid_request` envelope. `store_not_found`, 404, for an unknown store name in `stores`.
 `forbidden`, 403, if any named store in `stores` is `private` — only `shared` stores can be granted
-via invite (a different 403 than the one a non-admin bearer gets). `invalid_request`, 400, if
+via invite (a different 403 than the one a non-admin bearer gets), with the same message as
+[`POST /v1/stores/{name}/grants`](#post-v1storesnamegrants). `invalid_request`, 400, if
 `server.public_url` is not configured and the request's `Host` header is missing or malformed —
 there is then no base URL to build `consent_url` from, so the invite is never created. Same
 malformed-body caveat as [`POST /v1/users`](#post-v1users).

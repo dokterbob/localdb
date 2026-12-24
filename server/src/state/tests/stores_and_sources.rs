@@ -165,6 +165,25 @@ async fn update_store_updates_visibility() {
     assert_eq!(record.visibility, "shared");
 }
 
+/// Without a visibility the store is left as it is; an unknown store is
+/// reported before the visibility is looked at.
+#[tokio::test]
+async fn update_store_without_or_with_an_unknown_visibility_changes_nothing() {
+    let (_dir, state) = make_state().await;
+    state.add_store("notes", "shared").await.unwrap();
+
+    state.update_store("notes", None).await.unwrap();
+    let bad_value = state.update_store("notes", Some("public")).await;
+    let bad_store = state.update_store("nope", Some("public")).await;
+    let absent_store = state.update_store("nope", None).await;
+
+    assert!(matches!(bad_value, Err(Error::InvalidRequest { .. })));
+    assert!(matches!(bad_store, Err(Error::StoreNotFound { .. })));
+    assert!(matches!(absent_store, Err(Error::StoreNotFound { .. })));
+    let record = state.get_store_by_name("notes").await.unwrap();
+    assert_eq!(record.visibility, "shared");
+}
+
 #[tokio::test]
 async fn upsert_and_search_chunks_roundtrip() {
     let (_dir, state) = make_state().await;
