@@ -62,8 +62,16 @@ pub(in crate::tools) fn make_chunk(
     }
 }
 
-pub(in crate::tools) fn text_of(result: &CallToolResult) -> String {
-    result.content[0].as_text().unwrap().text.clone()
+/// The JSON body of a tool result, after asserting its envelope: one compact
+/// text block, repeated as `structuredContent` on success and only there.
+pub(in crate::tools) fn body_of(result: &CallToolResult) -> serde_json::Value {
+    assert_eq!(result.content.len(), 1, "{result:?}");
+    let text = &result.content[0].as_text().unwrap().text;
+    let body: serde_json::Value = serde_json::from_str(text).expect("the text block is JSON");
+    assert_eq!(text, &body.to_string(), "the text block is compact");
+    let expected = (result.is_error != Some(true)).then_some(&body);
+    assert_eq!(result.structured_content.as_ref(), expected);
+    body
 }
 
 /// Build two `AvailableStore`s that each hold a chunk for the *same*

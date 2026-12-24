@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use localdb_core::ids::{chunk_id, content_hash, new_ulid, resource_id};
 use localdb_core::metadata::{DocumentMetadata, DublinCoreMetadata, Metadata};
 use localdb_core::store::{FakeStore, RetrievalStore};
@@ -14,7 +12,7 @@ use localdb_core::{ChunkRecord, Span};
 use crate::args::GetDocumentArgs;
 use crate::tools::{tool_get_document, AvailableStore, StoreDescriptor};
 
-use super::common::{backend_for, duplicate_doc_stores, make_chunk, make_descriptor, text_of};
+use super::common::{backend_for, body_of, duplicate_doc_stores, make_chunk, make_descriptor};
 
 #[tokio::test]
 async fn tool_get_document_returns_identical_json_for_fixed_document() {
@@ -98,7 +96,7 @@ async fn tool_get_document_returns_identical_json_for_fixed_document() {
     assert_ne!(result.is_error, Some(true));
     assert_eq!(result.content.len(), 1);
 
-    let rendered_text = text_of(&result);
+    let rendered_text = body_of(&result).to_string();
 
     let expected = serde_json::json!({
         "resource_id": doc_id,
@@ -119,9 +117,8 @@ async fn tool_get_document_returns_identical_json_for_fixed_document() {
         "chunk_count": 2,
         "text": "alpha\nbeta",
     });
-    let expected = serde_json::to_string_pretty(&expected).unwrap();
-
-    assert_eq!(rendered_text, expected);
+    // Compared as text: the order of the fields is part of the shape.
+    assert_eq!(rendered_text, expected.to_string());
 }
 
 /// Regression test: `get_document` must reconstruct a multi-chunk table
@@ -234,8 +231,7 @@ async fn tool_get_document_reconstructs_table_without_duplicated_header() {
     let backend = backend_for(&stores);
     let result = tool_get_document(&stores, backend.as_ref(), args).await;
     assert_ne!(result.is_error, Some(true));
-    let rendered_text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&rendered_text).unwrap();
+    let parsed = body_of(&result);
     let reconstructed = parsed["text"].as_str().unwrap();
 
     assert_eq!(
@@ -287,8 +283,7 @@ async fn get_document_returns_not_found_when_store_id_mismatches() {
         Some(true),
         "mismatched store_id should cause resource_not_found"
     );
-    let text = text_of(&result);
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("error body is JSON");
+    let parsed = body_of(&result);
     assert_eq!(
         parsed["error"]["code"].as_str().unwrap(),
         "resource_not_found",
@@ -317,8 +312,7 @@ async fn get_document_succeeds_when_store_id_matches() {
         Some(true),
         "matching store_id should succeed"
     );
-    let text = text_of(&result);
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("success body is JSON");
+    let parsed = body_of(&result);
     assert_eq!(parsed["resource_id"].as_str().unwrap(), "doc-1");
     assert!(
         parsed.get("metadata").is_some(),
@@ -354,8 +348,7 @@ async fn get_document_metadata_carries_through() {
     let result = tool_get_document(&stores, backend.as_ref(), args).await;
 
     assert_ne!(result.is_error, Some(true));
-    let text = text_of(&result);
-    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let parsed = body_of(&result);
     let meta = &parsed["metadata"];
     assert_eq!(meta["title"].as_str().unwrap(), "Rich Doc");
     assert_eq!(
@@ -383,8 +376,7 @@ async fn get_document_empty_id_returns_typed_error() {
     let backend = backend_for(&stores);
     let result = tool_get_document(&stores, backend.as_ref(), args).await;
     assert_eq!(result.is_error, Some(true));
-    let text = text_of(&result);
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("must be JSON");
+    let parsed = body_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "invalid_request");
 }
 
@@ -402,8 +394,7 @@ async fn get_document_empty_id_with_uri_mentions_search_result() {
     let backend = backend_for(&stores);
     let result = tool_get_document(&stores, backend.as_ref(), args).await;
     assert_eq!(result.is_error, Some(true));
-    let text = text_of(&result);
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("must be JSON");
+    let parsed = body_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "invalid_request");
     assert!(
         parsed["error"]["message"]
@@ -432,7 +423,7 @@ async fn get_document_with_store_name_disambiguates_duplicate_id_across_stores()
     args_a.store = Some("store-a".to_string());
     let result_a = tool_get_document(&stores, backend.as_ref(), args_a).await;
     assert_ne!(result_a.is_error, Some(true));
-    let parsed_a: serde_json::Value = serde_json::from_str(&text_of(&result_a)).unwrap();
+    let parsed_a = body_of(&result_a);
     assert_eq!(parsed_a["text"].as_str().unwrap(), "from store A");
     assert_eq!(parsed_a["store"]["name"].as_str().unwrap(), "store-a");
 
@@ -443,7 +434,7 @@ async fn get_document_with_store_name_disambiguates_duplicate_id_across_stores()
     };
     let result_b = tool_get_document(&stores, backend.as_ref(), args_b).await;
     assert_ne!(result_b.is_error, Some(true));
-    let parsed_b: serde_json::Value = serde_json::from_str(&text_of(&result_b)).unwrap();
+    let parsed_b = body_of(&result_b);
     assert_eq!(parsed_b["text"].as_str().unwrap(), "from store B");
     assert_eq!(parsed_b["store"]["name"].as_str().unwrap(), "store-b");
 }
@@ -461,7 +452,7 @@ async fn get_document_with_store_id_also_disambiguates() {
     };
     let result = tool_get_document(&stores, backend.as_ref(), args).await;
     assert_ne!(result.is_error, Some(true));
-    let parsed: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["text"].as_str().unwrap(), "from store B");
     assert_eq!(parsed["store"]["id"].as_str().unwrap(), "store-B-id");
 }
@@ -479,7 +470,7 @@ async fn get_document_unknown_store_returns_store_not_found() {
     };
     let result = tool_get_document(&stores, backend.as_ref(), args).await;
     assert_eq!(result.is_error, Some(true));
-    let parsed: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "store_not_found");
 }
 
@@ -496,7 +487,7 @@ async fn get_document_omitted_store_keeps_first_match_backward_compat() {
     };
     let result = tool_get_document(&stores, backend.as_ref(), args).await;
     assert_ne!(result.is_error, Some(true));
-    let parsed: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    let parsed = body_of(&result);
     assert_eq!(
         parsed["text"].as_str().unwrap(),
         "from store A",

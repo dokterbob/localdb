@@ -2,14 +2,15 @@
 //! chaining path. Anchor-relative pagination (#146) lives in
 //! `anchor_pagination.rs`.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use rmcp::service::{RoleClient, RunningService};
 
 use crate::harness::{
     call_tool, client_for, make_handler_with_multichunk_doc, make_handler_with_one_store,
-    make_handler_with_seeded_store, make_handler_with_tied_chunks, text_of,
+    make_handler_with_seeded_store, make_handler_with_tied_chunks,
 };
+use crate::support::json_of;
 
 /// get_chunks returns chunks sorted by (block_seq, seq_in_block) regardless
 /// of insertion order, with correct spans and heading_path.
@@ -23,8 +24,7 @@ async fn test_get_chunks_happy_path_sorted() {
         .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).expect("valid JSON in content");
+    let parsed = json_of(&result);
 
     assert_eq!(parsed["resource_id"], doc_id);
     assert_eq!(parsed["uri"], "file:///docs/multi.md");
@@ -68,8 +68,7 @@ async fn test_get_chunks_pagination_offset_limit() {
     .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["total_chunks"], 3);
     assert_eq!(parsed["offset"], 1);
     assert_eq!(parsed["limit"], 1);
@@ -100,8 +99,7 @@ async fn test_get_chunks_offset_out_of_range_returns_empty() {
         "out-of-range offset is not an error"
     );
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["total_chunks"], 3);
     assert_eq!(parsed["returned"], 0);
     assert!(parsed["chunks"].as_array().unwrap().is_empty());
@@ -136,8 +134,7 @@ async fn test_get_chunks_unknown_resource_id() {
     .expect("call succeeds at the protocol level");
     assert_eq!(result.is_error, Some(true), "should be a tool error");
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(
         parsed["error"]["code"].as_str().unwrap(),
         "resource_not_found"
@@ -159,9 +156,7 @@ async fn test_search_to_get_chunks_chaining() {
     .await
     .expect("search succeeds");
 
-    let text = text_of(&search_result);
-    let json_part = text.split("\n---\n").next().unwrap_or(&text);
-    let parsed: Value = serde_json::from_str(json_part).unwrap();
+    let parsed = json_of(&search_result);
     let citations = parsed["citations"].as_array().unwrap();
     assert!(!citations.is_empty(), "search should find the seeded chunk");
 
@@ -180,8 +175,7 @@ async fn test_search_to_get_chunks_chaining() {
         "get_chunks should succeed"
     );
 
-    let text = text_of(&chunks_result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&chunks_result);
     assert_eq!(parsed["resource_id"], expected_doc_id);
     assert_eq!(parsed["total_chunks"], 1);
 }
@@ -199,8 +193,7 @@ async fn test_get_chunks_deterministic_tie_breaker() {
             .await
             .expect("get_chunks succeeds");
         assert_eq!(result.is_error, Some(false));
-        let text = text_of(&result);
-        let parsed: Value = serde_json::from_str(&text).unwrap();
+        let parsed = json_of(&result);
         parsed["chunks"]
             .as_array()
             .unwrap()

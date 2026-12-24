@@ -70,6 +70,20 @@ every token after it to be treated as literal query text, including tokens that 
 like flags; this is the escape hatch for a query word that legitimately begins with `-` (e.g.
 `localdb search -- -5 degrees`).
 
+**`search --content-length`** (default 1000) is a **soft cap** on the snippet text the human output
+shows for each representative, not a hard truncation point; `--json` always carries each distinct
+retained snippet in full, with repeated occurrence text omitted or referenced within its group
+(domain model §6). The cut snaps to the nearest natural boundary at or below the cap, checked in
+priority order: paragraph break (`\n\n`) → sentence terminator (`.`/`!`/`?`, optionally followed by
+a closing quote/bracket, then whitespace or end-of-text) → word boundary (last whitespace at or
+before the cap) → hard UTF-8 char-boundary cut as a last resort. A bounded overshoot (up to ~20%
+over the cap) is allowed so a paragraph/sentence boundary just past the cap is preferred over a
+mid-word hard cut; word/char fallback never overshoots. An ellipsis (`…`) is appended whenever the
+snippet was actually shortened. This logic lives in `core`
+(`localdb_core::snippet::truncate_snippet`); the CLI collapses whitespace before truncating, which
+removes `\n\n` paragraph breaks, so only sentence/word snapping applies in practice.
+`context_sentences` (an alternative sentence-count-based unit) is out of scope for this design.
+
 **Daemon-routed-first, direct-DB fallback (T5):** `user`, `key`, and `store grant/revoke` follow the
 same pattern as `store add/list/remove` (§2 above): when a daemon is reachable, the request goes
 over HTTP with the caller's bearer — admin where the route requires it ([§3.1](#31-authentication)'s
@@ -348,10 +362,9 @@ HTTP returns `citations`, `total_candidates`, `total_results`, and `next_cursor`
 `offset + limit` for overflow, requests that many grouped results, then skips offset. Cursor
 termination uses `total_results`, not `total_candidates`; existing clamping remains. Empty results
 are `{"citations": [], "total_candidates": 0, "total_results": 0, "next_cursor": null}`. MCP
-successful search JSON includes both counts, also for an empty store set, followed by the existing
-human rendering in one `ContentBlock::text`. Structured MCP output remains separate (#267). Compact
-references resolve by `(store_id, chunk_id)` to an earlier explicit text owner in the same returned
-group. Retrieve any occurrence with its own store/resource/chunk identifiers.
+successful search results include both counts, also for an empty store set, in the tool-result shape
+of §4. Compact references resolve by `(store_id, chunk_id)` to an earlier explicit text owner in the
+same returned group. Retrieve any occurrence with its own store/resource/chunk identifiers.
 
 HTTP status advertises `search_dedup`. CLI combines dedup and search-filter capability requirements
 in one status probe. Default and explicit grouping require this capability; `off` bypasses only the
@@ -1212,7 +1225,7 @@ polling preserve server error codes; only explicit successful `pending` response
 ## 4. MCP
 
 **Decision:** v1 MCP is **read-only**: tools `search` (args: query, optional store names, limit,
-optional content_length, optional dedup → Citation list as structured content; each citation carries
+optional dedup → `{citations: Citation[], total_candidates, total_results}`; each citation carries
 full `Metadata`), `get_document` (id or uri, optional store → block texts + `metadata: Metadata`),
 `get_chunks` (resource_id, optional store, optional offset/limit, or optional
 anchor_chunk_id/anchor_block_seq (§4.1) → the resource's chunks in order, paginated), `list_stores`
@@ -1242,10 +1255,52 @@ it would be disproportionate.
 auditable blast radius, and write semantics through agents deserve their own design pass.
 **Rejected:** full CRUD via MCP in v1.
 
-Citations cross MCP as structured tool results (the JSON shape from
-[02-domain-model.md](02-domain-model.md) §6), with a short text rendering alongside for
-non-structured clients (text rendering includes `creator · date` where present). Resources/prompts:
-none in v1; resources are reachable via `get_document` / `get_chunks`.
+**Tool-result contract.** Every successful tool result, on every transport, carries the same JSON
+object twice:
+
+- `structuredContent`: the JSON object itself;
+- `content`: exactly one `text` block holding that object serialized as compact JSON (no
+  indentation, no line breaks between tokens), which the MCP specification recommends for clients
+  that do not read `structuredContent`.
+
+The server builds both from one value, so they are equal; a proxy hop can move the last digit of a
+relayed score (§4.3). The text block holds nothing but the JSON: there is no human-readable
+rendering over MCP, and no argument that asks for one. Rendering is the client's concern; a model
+reads the JSON.
+
+```json
+{
+  "isError": false,
+  "content": [{ "type": "text", "text": "{\"stores\":[]}" }],
+  "structuredContent": { "stores": [] }
+}
+```
+
+Every tool advertises an `outputSchema` in `tools/list`: a JSON Schema (draft 2020-12) with an
+object at its root, generated from the typed struct the result is serialized from, so the schema
+describes the JSON the tool actually writes. Citations use the shape from
+[02-domain-model.md](02-domain-model.md) §6. A field that is always written is `required`, including
+one whose value may be `null`; a field that is omitted when absent (`block.page`, `duplicates`,
+`snippet_ref`, …) is not. Shared types appear once per tool under `$defs`, and the Dublin Core
+properties are defined once there and composed into each metadata kind with `allOf`. The schemas
+carry no `default` annotations, which describe input. The schemas are open: adding a field to a
+result is not a breaking change, so a client must ignore properties it does not know.
+
+Tool-level errors carry no `structuredContent` (§4.3): an error object cannot conform to the success
+schema.
+
+**Rationale:** one machine-readable representation, described by a schema, costs a model fewer
+tokens than indented JSON plus a prose rendering of the same passages, and a client that validates
+or destructures results needs no text parsing. **Rejected:** a separate human rendering next to the
+structured content (it repeats every passage and cannot carry the citation fields), and a capability
+flag or environment variable selecting the older shape (a client that parses the text block as JSON
+keeps working).
+
+Unknown arguments are ignored. In particular, `search` accepts and ignores `content_length`, which
+callers may still send although no MCP output is shortened: every distinct snippet is returned in
+full.
+
+Resources/prompts: none in v1; resources are reachable via `get_document` / `get_chunks`.
 
 **Store disambiguation (#144).** `get_document` and `get_chunks` both accept an optional `store`
 argument: a store **id or name**, resolved the same way as `search`'s `stores` argument. A `search`
@@ -1397,21 +1452,6 @@ If the same `anchor_chunk_id` (`block_seq = 10`) were requested with `limit: 30`
 20-chunk resource, the window would clamp to the whole list: `offset: 0`, `returned: 20`,
 `anchor_index: 10`.
 
-`content_length` (default 400) is a **soft cap**, not a hard truncation point: the JSON citation
-payload carries each distinct retained snippet in full; repeated occurrence text is omitted or
-referenced within its group (domain model §6) — only the human-readable text rendering is shortened.
-The text rendering snaps its cut point to the nearest natural boundary at or below the cap, checked
-in priority order: paragraph break (`\n\n`) → sentence terminator (`.`/`!`/`?`, optionally followed
-by a closing quote/bracket, then whitespace or end-of-text) → word boundary (last whitespace at or
-before the cap) → hard UTF-8 char-boundary cut as a last resort. A bounded overshoot (up to ~20%
-over the cap) is allowed so a paragraph/sentence boundary just past the cap is preferred over a
-mid-word hard cut; word/char fallback never overshoots. An ellipsis (`…`) is appended whenever the
-snippet was actually shortened. This logic lives in `core`
-(`localdb_core::snippet::truncate_snippet`) and also backs the CLI's `--content-length` (§2) — the
-CLI additionally collapses whitespace before truncating, which removes `\n\n` paragraph breaks, so
-only sentence/word snapping applies on that path. `context_sentences` (an alternative
-sentence-count-based unit) is out of scope for this design.
-
 ### 4.2 Transports and process model
 
 MCP is served over two transports, built on the official `rmcp` SDK:
@@ -1488,13 +1528,15 @@ all:
 - **Tool-level** (`CallToolResult { isError: true, .. }`): everything else — including cases one
   might expect to be protocol-level. A missing or wrong-typed _required_ argument (e.g. `search`'s
   `query`, `get_chunks`'s `resource_id`) fails `rmcp`'s `Parameters<T>` deserialization, which
-  itself produces a protocol-level `ErrorData::invalid_params` — but `rmcp` 1.8.0's tool router
+  itself produces a protocol-level `ErrorData::invalid_params` — but `rmcp`'s tool router (3.x)
   downgrades that specific case to a tool-level result via `into_tool_argument_error`, so the
   caller's MCP client can render it like any other tool result. This is a real behavior difference
   from what an initial reading of the `rmcp` API might suggest; it was verified empirically
   (`mcp/tests/mcp_protocol.rs`), not assumed. Our own semantic validation (empty strings,
   out-of-range `limit`/`offset`, unknown store names, not-found lookups) is always tool-level,
-  carrying a `{"error": {"code", "message"}}` JSON body as its text content.
+  carrying one `text` block with the compact JSON body `{"error":{"code","message"}}`. No tool-level
+  error carries `structuredContent`: the error object does not conform to the tool's `outputSchema`,
+  which describes successful results only.
 
 Proxied stdio mode forwards whichever tier the daemon's own `/mcp` route returns unchanged — the
 proxy never re-tiers an error it received an answer for. A failure of the proxy hop itself (the
@@ -1503,6 +1545,17 @@ answer to relay a tier from, so it surfaces as a fresh protocol-level error inst
 rejection (§4.2.1) is a third case, and the only one the proxy authors itself: the request never
 reaches the upstream, and it is tool-level `invalid_request`, matching the tier the upstream's own
 store validation would have used.
+
+Successful results and `tools/list` are relayed the same way: `structuredContent` and `outputSchema`
+pass through the proxy without being rebuilt, and nothing is synthesized for a daemon that sends
+neither. The text block arrives exactly as the daemon wrote it. `structuredContent` is parsed and
+written again on the way, which can change a floating-point score by one unit in the last place, so
+compare relayed scores with the text block numerically, not digit by digit. Exact relay would take a
+`serde_json` feature that Cargo applies to the whole binary, changing how embedding vectors are
+parsed as well. Where the proxy itself reads an upstream result — `list_stores`, to resolve and
+enforce a `--store` scope (§4.2.1) — it takes `structuredContent` when present and otherwise parses
+the text block as JSON, so it works against a daemon of either shape. A result the proxy builds
+itself (the filtered `list_stores` answer) follows the §4 contract whichever shape the daemon sent.
 
 ## 5. Shared error taxonomy
 

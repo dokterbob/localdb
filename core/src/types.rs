@@ -3,6 +3,7 @@
 //! All entities live here. Field lists are normative for meaning.
 //! See specs/02-domain-model.md for the full specification.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -15,11 +16,14 @@ use crate::ids::{ContentId, UlidId};
 /// A byte/char range in the normalized document text.
 ///
 /// Used as citation anchors and chunk boundaries.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "A byte range within the parent block's text.")]
 pub struct Span {
     /// Start offset (byte position) in normalized text.
+    #[schemars(description = "Start offset (bytes, inclusive).")]
     pub start: usize,
     /// End offset (byte position) in normalized text.
+    #[schemars(description = "End offset (bytes, exclusive).")]
     pub end: usize,
 }
 

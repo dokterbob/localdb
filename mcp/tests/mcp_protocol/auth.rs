@@ -1,4 +1,5 @@
-use super::harness::{call_tool, client_for, text_of};
+use super::harness::{call_tool, client_for};
+use crate::support::json_of;
 use localdb_core::{
     ids::{chunk_id, content_hash, new_ulid, resource_id},
     store::{ChunkRecord, FakeStore, RetrievalStore},
@@ -6,7 +7,7 @@ use localdb_core::{
     FakeEmbedder,
 };
 use mcp::{handler::McpHandler, AvailableStore, StaticStoreProvider, StoreDescriptor};
-use serde_json::{json, Value};
+use serde_json::json;
 
 /// Grants hold store ids, so each store's id here differs from its name:
 /// a visibility check that consulted the name instead of the id would hide
@@ -59,8 +60,7 @@ async fn test_member_principal_sees_only_granted_store_via_list_stores_and_searc
         .await
         .expect("list_stores succeeds at the protocol level");
     assert_ne!(result.is_error, Some(true), "should not be a tool error");
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).expect("valid JSON in content");
+    let parsed = json_of(&result);
     let names: Vec<&str> = parsed["stores"]
         .as_array()
         .expect("stores array")
@@ -87,11 +87,10 @@ async fn test_member_principal_sees_only_granted_store_via_list_stores_and_searc
         Some(true),
         "search naming an ungranted store must be a tool error"
     );
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).expect("valid JSON in content");
+    let parsed = json_of(&result);
     assert_eq!(
         parsed["error"]["code"], "forbidden",
-        "expected D7 'forbidden', not e.g. store_not_found: {text}"
+        "expected D7 'forbidden', not e.g. store_not_found: {parsed}"
     );
 }
 
@@ -202,16 +201,15 @@ async fn test_member_principal_cannot_get_document_or_chunks_from_ungranted_stor
         Some(true),
         "member without a grant on store-ungranted must not be able to read its document"
     );
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).expect("valid JSON in content");
+    let parsed = json_of(&result);
     assert_eq!(
         parsed["error"]["code"], "resource_not_found",
         "an ungranted-store document has no store name to be 'forbidden' from, so it looks \
-         identical to an unknown id per handler.rs's authorize_and_resolve doc comment: {text}"
+         identical to an unknown id per handler.rs's authorize_and_resolve doc comment: {parsed}"
     );
     assert!(
-        !text.contains(snippet),
-        "the ungranted store's document text must never leak into the response: {text}"
+        !parsed.to_string().contains(snippet),
+        "the ungranted store's document text must never leak into the response: {parsed}"
     );
 
     // get_chunks: same expectation, on the same ungranted-store resource.
@@ -223,14 +221,13 @@ async fn test_member_principal_cannot_get_document_or_chunks_from_ungranted_stor
         Some(true),
         "member without a grant on store-ungranted must not be able to read its chunks"
     );
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).expect("valid JSON in content");
+    let parsed = json_of(&result);
     assert_eq!(
         parsed["error"]["code"], "resource_not_found",
-        "an ungranted-store resource_id has no store name to be 'forbidden' from: {text}"
+        "an ungranted-store resource_id has no store name to be 'forbidden' from: {parsed}"
     );
     assert!(
-        !text.contains(snippet),
-        "the ungranted store's chunk text must never leak into the response: {text}"
+        !parsed.to_string().contains(snippet),
+        "the ungranted store's chunk text must never leak into the response: {parsed}"
     );
 }

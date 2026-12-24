@@ -1,8 +1,9 @@
-use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+mod support;
+
 use rmcp::{
     model::*,
     service::{RequestContext, RoleServer},
-    ErrorData, ServerHandler, ServiceExt,
+    ErrorData, ServerHandler,
 };
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -95,29 +96,8 @@ async fn connect_scoped(
         lists: lists.clone(),
         calls: calls.clone(),
     };
-    let service = StreamableHttpService::<
-        _,
-        rmcp::transport::streamable_http_server::session::local::LocalSessionManager,
-    >::new(
-        move || Ok(upstream.clone()),
-        Default::default(),
-        StreamableHttpServerConfig::default().disable_allowed_hosts(),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
-            .await
-            .unwrap();
-    });
-    let proxy = mcp::proxy::ProxyHandler::connect(&format!("http://{address}"), scope)
-        .await
-        .unwrap();
-    let (server, client) = tokio::io::duplex(8192);
-    tokio::spawn(async move {
-        proxy.serve(server).await.unwrap().waiting().await.unwrap();
-    });
-    (().serve(client).await.unwrap(), lists, calls)
+    let client = support::client_through_proxy(upstream, scope).await;
+    (client, lists, calls)
 }
 fn request(mode: Option<serde_json::Value>) -> CallToolRequestParams {
     let mut args = serde_json::json!({"query":"x"});
@@ -127,8 +107,7 @@ fn request(mode: Option<serde_json::Value>) -> CallToolRequestParams {
     CallToolRequestParams::new("search").with_arguments(args.as_object().unwrap().clone())
 }
 fn code(result: &CallToolResult) -> String {
-    serde_json::from_str::<serde_json::Value>(&result.content[0].as_text().unwrap().text).unwrap()
-        ["error"]["code"]
+    support::json_of(result)["error"]["code"]
         .as_str()
         .unwrap()
         .to_owned()

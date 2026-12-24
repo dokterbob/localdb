@@ -117,11 +117,13 @@ same job engine. See
 
 MCP server built on the official `rmcp` SDK (full macro-native `#[tool_router]`/ `#[tool_handler]`),
 speaking the same `Citation` shape that every other surface uses. Exposes five read-only tools —
-`search`, `get_document`, `get_chunks`, `list_stores`, `list_documents`. Served over two transports:
-stdio (`localdb mcp`, embedded-in-process or, if a daemon is already running, proxied to its `/mcp`
-route — see `mcp/src/proxy.rs`) and HTTP (`/mcp`, mounted on `server`'s axum router alongside `/v1`
-— see `mcp/src/http.rs` and `server/src/mcp_bridge.rs`). The `--allow-write` flag is parsed for
-forward compatibility but write tools are rejected in v1 on both transports. See
+`search`, `get_document`, `get_chunks`, `list_stores`, `list_documents` — each answering with
+`structuredContent` described by an `outputSchema` generated from the typed payloads in
+`mcp/src/results.rs`. Served over two transports: stdio (`localdb mcp`, embedded-in-process or, if a
+daemon is already running, proxied to its `/mcp` route — see `mcp/src/proxy.rs`) and HTTP (`/mcp`,
+mounted on `server`'s axum router alongside `/v1` — see `mcp/src/http.rs` and
+`server/src/mcp_bridge.rs`). The `--allow-write` flag is parsed for forward compatibility but write
+tools are rejected in v1 on both transports. See
 [specs/05-surfaces.md](https://github.com/dokterbob/localdb/blob/main/specs/05-surfaces.md) §4.
 
 ### `localdb` (binary)
@@ -891,8 +893,6 @@ recommendation:
 - **[#346](https://github.com/dokterbob/localdb/issues/346)**: approximate and persistent document
   grouping remain deferred. Exact search-time passage grouping from #95 is implemented; it uses
   complete text or eligible raw stored vectors, preserving occurrence-specific citations.
-- **[#267](https://github.com/dokterbob/localdb/issues/267)**: structured MCP tool results. The spec
-  already decided this; the implementation is what is deferred.
 - **[#268](https://github.com/dokterbob/localdb/issues/268)**: allowed character set for store names
   beyond traversal-safety.
 

@@ -60,3 +60,7 @@ localdb-core = { path = "../core", features = ["test-support"] }
 # only ever gets a concrete tower::Service back from
 # `build_streamable_http_service` (see `http.rs`).
 axum = { workspace = true }
+# Validates real tool results against the advertised output schemas. The
+# schemas are self-contained and validated in memory, so the default features,
+# which fetch remote references, are off.
+jsonschema = { version = "0.49", default-features = false }

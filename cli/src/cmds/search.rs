@@ -1,5 +1,7 @@
 use localdb_core::citation::Citation;
-use localdb_core::{config::loader::ConfigLoader, Error, SearchDedup, SearchFilters};
+use localdb_core::{
+    config::loader::ConfigLoader, DuplicateReason, Error, SearchDedup, SearchFilters,
+};
 use serde_json::json;
 use server::search_service::SearchRequest;
 
@@ -215,6 +217,60 @@ fn citation_headline(citation: &Citation) -> String {
     format!("{}{}{}", citation.uri, heading, page)
 }
 
+/// Render occurrence details without repeating alternate passage text.
+fn render_duplicate_occurrences(citation: &Citation) -> String {
+    if citation.duplicates.is_empty() {
+        return String::new();
+    }
+    let count = citation.duplicates.len();
+    let noun = if count == 1 {
+        "occurrence"
+    } else {
+        "occurrences"
+    };
+    let mut out = format!("   {count} additional matching {noun} in retrieved candidates:\n");
+    for duplicate in &citation.duplicates {
+        let c = &duplicate.citation;
+        let reasons = duplicate
+            .reasons
+            .iter()
+            .map(|reason| match reason {
+                DuplicateReason::ExactText => "exact text",
+                DuplicateReason::NormalizedText => "normalized text",
+                DuplicateReason::ExactVector => "identical stored vector",
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let title = c
+            .title
+            .as_ref()
+            .map(|t| format!(" — {t}"))
+            .unwrap_or_default();
+        let page = c.block.page.map(|p| format!(", p.{p}")).unwrap_or_default();
+        let heading = if c.heading_path.is_empty() {
+            String::new()
+        } else {
+            format!(" > {}", c.heading_path.join(" > "))
+        };
+        out.push_str(&format!(
+            "   - [{} ({})] {}{}{} (block {}, chunk {}, span {}..{}{}, window {:?}; {})\n",
+            c.store.name,
+            c.store.id,
+            c.uri,
+            title,
+            heading,
+            c.block.seq,
+            c.chunk_position.seq_in_block,
+            c.location.span.start,
+            c.location.span.end,
+            page,
+            c.location.window_block_seqs,
+            reasons
+        ));
+    }
+    out
+}
+
 /// The one renderer for `search`'s `Outcome`, consumed identically whether
 /// `citations` came from the embedded query path or a deserialized daemon
 /// response.
@@ -236,7 +292,7 @@ fn render_search_output(
         for (i, citation) in citations.iter().enumerate() {
             println!("{}. {}", i + 1, citation_headline(citation));
             println!("   {}", format_snippet(&citation.snippet, content_length));
-            print!("{}", mcp::tools::render_duplicate_occurrences(citation));
+            print!("{}", render_duplicate_occurrences(citation));
             println!();
         }
     }

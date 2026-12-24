@@ -65,6 +65,51 @@ fn seed_indexed_store(dir: &TempDir) {
 // MCP over stdio
 // ---------------------------------------------------------------------------
 
+/// The `structuredContent` of a raw `tools/call` response line, after
+/// asserting that its one text block holds exactly the same JSON.
+fn structured_content(response: &serde_json::Value) -> &serde_json::Value {
+    let (structured, text) = result_parts(response);
+    assert_eq!(structured, &text);
+    structured
+}
+
+/// [`structured_content`] for a result relayed by the proxy, which parses and
+/// rewrites `structuredContent` but not the text block. `serde_json`'s default
+/// float parsing can move a score by one unit in the last place each time, so
+/// the text is put through the same extra round before comparing.
+fn relayed_structured_content(response: &serde_json::Value) -> &serde_json::Value {
+    let (structured, text) = result_parts(response);
+    let reparsed: serde_json::Value = serde_json::from_str(&text.to_string()).unwrap();
+    assert_eq!(structured, &reparsed);
+    structured
+}
+
+/// The `structuredContent` and the parsed text block of a successful raw
+/// `tools/call` response.
+fn result_parts(response: &serde_json::Value) -> (&serde_json::Value, serde_json::Value) {
+    assert!(
+        response["error"].is_null(),
+        "tools/call errored: {response}"
+    );
+    let result = &response["result"];
+    assert_eq!(result["isError"], false, "{response}");
+    let content = result["content"].as_array().expect("content array");
+    assert_eq!(content.len(), 1, "{response}");
+    let text = content[0]["text"].as_str().expect("a text block");
+    let parsed = serde_json::from_str(text).expect("the whole text block is JSON");
+    (&result["structuredContent"], parsed)
+}
+
+/// Assert `structured` is a search result citing the seeded corpus.
+fn assert_cites_zebra(structured: &serde_json::Value) {
+    let citations = structured["citations"].as_array().expect("citations");
+    let mut snippets = citations.iter().filter_map(|c| c["snippet"].as_str());
+    assert!(
+        snippets.any(|s| s.contains("stripe patterns")),
+        "search result must cite the corpus: {structured}"
+    );
+}
+
 /// `localdb mcp` must speak MCP over stdio: initialize → tools/list →
 /// tools/call search against an indexed store, then exit 0 on stdin EOF.
 #[test]
@@ -120,16 +165,7 @@ fn mcp_stdio_initialize_tools_list_and_search() {
         );
     }
 
-    let call = &responses[2];
-    assert!(call["error"].is_null(), "tools/call search errored: {call}");
-    assert_eq!(call["result"]["isError"], false);
-    let text = call["result"]["content"][0]["text"]
-        .as_str()
-        .expect("tools/call result has text content");
-    assert!(
-        text.contains("citations") && text.contains("zebra"),
-        "search result must contain citations for the corpus: {text}"
-    );
+    assert_cites_zebra(structured_content(&responses[2]));
 }
 
 /// `--allow-write` is parsed but must be rejected at tool level in v1
@@ -203,6 +239,8 @@ fn mcp_stdio_proxies_to_running_daemon() {
         "\n",
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_stores","arguments":{}}}"#,
         "\n",
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"query":"zebra stripes"}}}"#,
+        "\n",
     );
 
     // `--store notes` is passed on purpose: proxied mode must *honor* it.
@@ -224,7 +262,7 @@ fn mcp_stdio_proxies_to_running_daemon() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("each stdout line is JSON"))
         .collect();
-    assert_eq!(responses.len(), 3, "stdout was: {stdout}");
+    assert_eq!(responses.len(), 4, "stdout was: {stdout}");
 
     // Index by JSON-RPC id rather than arrival position: the proxy issues its
     // own upstream calls, so responses are correlated by id, not ordered.
@@ -251,12 +289,7 @@ fn mcp_stdio_proxies_to_running_daemon() {
 
     // The scope reached the daemon: `list_stores` came back filtered to the
     // one store named by `--store`, over a real HTTP hop to a real daemon.
-    let call = by_id(3);
-    let text = call["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("list_stores result should carry text content: {call}"));
-    let listed: serde_json::Value =
-        serde_json::from_str(text).expect("list_stores returns JSON text content");
+    let listed = structured_content(by_id(3));
     let stores = listed["stores"].as_array().expect("stores array");
     assert_eq!(
         stores.len(),
@@ -264,6 +297,7 @@ fn mcp_stdio_proxies_to_running_daemon() {
         "a --store-scoped proxy must expose exactly the scoped store: {listed}"
     );
     assert_eq!(stores[0]["name"], "notes");
+    assert_cites_zebra(relayed_structured_content(by_id(4)));
 
     // And the old "not honored" warning is gone — its presence would mean
     // the #201 regression is back.

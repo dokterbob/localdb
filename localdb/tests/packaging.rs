@@ -481,6 +481,112 @@ fn smoke_script_is_executable() {
 }
 
 // ---------------------------------------------------------------------------
+// serde_json number parsing in the built binary
+// ---------------------------------------------------------------------------
+
+/// `serde_json` features that change how numbers are parsed.
+const NUMBER_PARSING_FEATURES: [&str; 2] = ["float_roundtrip", "arbitrary_precision"];
+
+/// The blocks of an inverted `cargo tree -e features -i serde_json` listing
+/// that show a number-parsing feature enabled: each feature line followed by
+/// the more deeply indented lines naming what enables it.
+fn number_parsing_blocks(tree: &str) -> Vec<String> {
+    // Each level of the tree is drawn by widening the prefix before the name.
+    let depth = |line: &str| line.chars().take_while(|c| !c.is_alphanumeric()).count();
+    let mut lines = tree.lines().peekable();
+    let mut blocks = Vec::new();
+    while let Some(line) = lines.next() {
+        let enables = NUMBER_PARSING_FEATURES
+            .iter()
+            .any(|f| line.contains(&format!("serde_json feature \"{f}\"")));
+        if !enables {
+            continue;
+        }
+        let mut block = vec![line];
+        while let Some(dependent) = lines.next_if(|next| depth(next) > depth(line)) {
+            block.push(dependent);
+        }
+        blocks.push(block.join("\n"));
+    }
+    blocks
+}
+
+/// Cargo unifies a dependency's features across everything linked into the
+/// binary, so one crate, ours or third-party, enabling either feature changes
+/// how every crate parses floats: identical provider responses would yield
+/// different embedding vectors than those already indexed, and relayed scores
+/// would print different digits.
+///
+/// The test asks cargo because its resolved feature set is the only complete
+/// answer: features arrive through third-party manifests, inherited and renamed
+/// entries and members that are never listed. Only normal and build edges are
+/// followed, as dev-dependencies are not linked into the binary.
+///
+/// Dependency tables for targets other than the host are not covered:
+/// `--target all` needs every platform's crates downloaded, which a checkout
+/// that has only built for its host cannot satisfy offline.
+#[test]
+fn the_binary_resolves_serde_json_without_number_parsing_features() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["tree", "--package", "localdb"])
+        .args(["--edges", "normal,build,features", "--invert", "serde_json"])
+        .args(["--locked", "--offline", "--color", "never"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("cargo must run");
+    assert!(
+        output.status.success(),
+        "cargo tree failed ({}):\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let tree = String::from_utf8(output.stdout).expect("cargo tree prints UTF-8");
+    // Guards against passing on a listing that shows no features at all.
+    assert!(tree.contains("serde_json feature \"std\""), "{tree}");
+
+    let blocks = number_parsing_blocks(&tree);
+    assert!(
+        blocks.is_empty(),
+        "the localdb binary enables a serde_json feature that changes how every \
+         crate in it parses numbers, altering embedding vectors and scores. \
+         Enabled through:\n{}",
+        blocks.join("\n"),
+    );
+}
+
+#[test]
+fn number_parsing_features_are_read_from_cargo_tree_output() {
+    // Excerpt of the listing the test above inspects.
+    let clean = r#"
+├── serde_json feature "indexmap"
+│   └── serde_json feature "preserve_order" (*)
+├── serde_json feature "preserve_order" (*)
+├── serde_json feature "raw_value"
+│   └── axum v0.8.9 (*)
+└── serde_json feature "std"
+"#;
+    assert_eq!(number_parsing_blocks(clean), Vec::<String>::new());
+
+    // Excerpt from `cargo tree --workspace -e features -i serde_json`, which
+    // follows dev edges too and so reaches `jsonschema`.
+    let with_dev_edges = r#"
+│   └── safetensors feature "std" (*)
+├── serde_json feature "float_roundtrip"
+│   ├── jsonschema v0.49.9 (*)
+│   └── jsonschema-value v0.49.9 (*)
+├── serde_json feature "indexmap"
+"#;
+    let block = r#"├── serde_json feature "float_roundtrip"
+│   ├── jsonschema v0.49.9 (*)
+│   └── jsonschema-value v0.49.9 (*)"#;
+    assert_eq!(number_parsing_blocks(with_dev_edges), [block]);
+    assert_eq!(
+        number_parsing_blocks(&with_dev_edges.replace("float_roundtrip", "arbitrary_precision")),
+        [block.replace("float_roundtrip", "arbitrary_precision")]
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Utility: locate workspace root relative to manifest directory
 // ---------------------------------------------------------------------------
 

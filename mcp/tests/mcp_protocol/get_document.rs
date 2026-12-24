@@ -1,10 +1,11 @@
 //! `get_document` tool tests.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::harness::{
     call_tool, client_for, make_handler_with_one_store, make_handler_with_seeded_store, text_of,
 };
+use crate::support::json_of;
 
 /// T14: get_document by ID returns document metadata and text
 #[tokio::test]
@@ -17,8 +18,7 @@ async fn test_get_document_by_id() {
         .expect("get_document succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).expect("valid JSON in content");
+    let parsed = json_of(&result);
     assert_eq!(parsed["resource_id"], doc_id);
     assert_eq!(parsed["uri"], "file:///docs/test.md");
     assert!(parsed.get("chunk_count").is_some());
