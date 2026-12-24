@@ -210,6 +210,16 @@ fn closed(mut schema: Value) -> Value {
     schema
 }
 
+/// `metadata` as every tool writes it: only fields that have a value, which
+/// still read back as one of the corpus's metadata values.
+fn assert_emitted(metadata: &Value) {
+    for (name, value) in metadata.as_object().expect("a metadata object") {
+        assert!(!value.is_null() && value != &json!([]), "{name}: {value}");
+    }
+    let read: Metadata = serde_json::from_value(metadata.clone()).unwrap();
+    assert!(every_metadata().contains(&read), "{metadata}");
+}
+
 #[tokio::test]
 async fn search_results_conform() {
     let fixture = Fixture::new(corpus()).await;
@@ -221,6 +231,11 @@ async fn search_results_conform() {
     assert!(any(|c| c.get("snippet").is_some()), "{grouped:#}");
     assert!(any(|c| c.get("metadata").is_none()), "{grouped:#}");
     assert!(any(|c| c.get("metadata").is_some()), "{grouped:#}");
+    assert_emitted(&grouped["citations"][0]["metadata"]);
+    for duplicate in duplicates {
+        let metadata = duplicate["citation"].get("metadata");
+        metadata.into_iter().for_each(assert_emitted);
+    }
 
     let flat = fixture
         .call("search", json!({ "query": "passage", "dedup": "off" }))
@@ -230,6 +245,8 @@ async fn search_results_conform() {
     for kind in ["document", "conversation", "transcription"] {
         let of_kind = citations.iter().filter(|c| c["metadata"]["kind"] == kind);
         assert!(of_kind.count() >= 2, "{kind}: {flat:#}");
+        let without_values = json!({ "kind": kind });
+        assert!(citations.iter().any(|c| c["metadata"] == without_values));
     }
     assert!(citations.iter().any(|c| c["title"].is_null()));
     assert!(citations.iter().any(|c| c["block"].get("page").is_some()));
@@ -244,7 +261,9 @@ async fn document_and_chunk_results_conform() {
     for chunk in corpus() {
         let id = &chunk.resource_id;
         let document = fixture.call("get_document", json!({ "id": id })).await;
-        assert_eq!(document["metadata"], json!(chunk.metadata));
+        assert_emitted(&document["metadata"]);
+        let read: Metadata = serde_json::from_value(document["metadata"].clone()).unwrap();
+        assert_eq!(read, chunk.metadata);
 
         let plain = fixture
             .call("get_chunks", json!({ "resource_id": id }))
@@ -273,6 +292,9 @@ async fn listing_results_conform() {
         .call("list_documents", json!({ "store": "notes" }))
         .await;
     assert_eq!(documents["returned"], corpus().len());
+    for document in documents["documents"].as_array().unwrap() {
+        assert_emitted(&document["metadata"]);
+    }
 }
 
 #[tokio::test]
@@ -302,24 +324,33 @@ async fn schemas_reject_malformed_results() {
     citation.shift_remove("title").unwrap();
     assert!(!jsonschema::is_valid(schema, &without_title));
 
+    let accepts = |metadata: Value| {
+        let mut result = valid.clone();
+        result["citations"][0]["metadata"] = metadata;
+        jsonschema::is_valid(schema, &result)
+    };
     // `creator` is common to every kind of metadata, `page_count` belongs to
     // documents.
     for field in ["creator", "page_count"] {
-        for replacement in [None, Some(json!(true))] {
-            let mut malformed = valid.clone();
-            let citations = malformed["citations"].as_array_mut().unwrap();
-            let document = citations
-                .iter_mut()
-                .find(|c| c["metadata"]["kind"] == "document")
-                .unwrap();
-            let metadata = document["metadata"].as_object_mut().unwrap();
-            metadata.shift_remove(field).unwrap();
-            metadata.extend(replacement.map(|value| (field.to_string(), value)));
-            assert!(!jsonschema::is_valid(schema, &malformed), "{field}");
-        }
+        assert!(!accepts(json!({ "kind": "document", field: true })));
     }
+    assert!(!accepts(json!({ "kind": "unknown" })));
+    assert!(!accepts(json!({ "title": "Title" })), "`kind` is required");
+}
 
-    let mut unknown_kind = valid;
-    unknown_kind["citations"][0]["metadata"]["kind"] = json!("unknown");
-    assert!(!jsonschema::is_valid(schema, &unknown_kind));
+/// Metadata conforms both without its absent fields and in the full form,
+/// which the proxy relays from a daemon that writes it.
+#[tokio::test]
+async fn absent_metadata_fields_may_be_omitted_or_explicit() {
+    let fixture = Fixture::new(corpus()).await;
+    for id in ["doc-kind-0", "doc-kind-2", "doc-kind-4"] {
+        let mut document = fixture.call("get_document", json!({ "id": id })).await;
+        let kind = document["metadata"]["kind"].clone();
+        assert_eq!(document["metadata"], json!({ "kind": kind }));
+        let metadata: Metadata = serde_json::from_value(document["metadata"].clone()).unwrap();
+        document["metadata"] = json!(metadata);
+        assert!(document["metadata"].get("title").unwrap().is_null());
+        let schema = &fixture.schemas["get_document"];
+        assert!(jsonschema::is_valid(schema, &document), "{id}");
+    }
 }

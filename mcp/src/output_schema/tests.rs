@@ -26,12 +26,11 @@ fn schemas() -> [(Arc<JsonObject>, Arc<JsonObject>); 3] {
     ]
 }
 
-/// Property names of an object schema, with `required` marked.
-fn fields(schema: &Value) -> BTreeSet<(String, bool)> {
-    let required = schema["required"].as_array().unwrap();
+/// Property names of a metadata definition, none of which it requires.
+fn fields(schema: &Value) -> BTreeSet<String> {
+    assert_eq!(schema.get("required"), None, "{schema}");
     let properties = schema["properties"].as_object().unwrap();
-    let field = |name: &String| (name.clone(), required.iter().any(|r| r == name));
-    properties.keys().map(field).collect()
+    properties.keys().cloned().collect()
 }
 
 #[test]
@@ -39,8 +38,7 @@ fn metadata_kinds_compose_one_dublin_core_definition() {
     for (generated, compact) in schemas() {
         let defs = &compact["$defs"];
         let dublin_core = fields(&defs["DublinCoreMetadata"]);
-        assert!(dublin_core.contains(&("creator".to_string(), true)));
-        assert!(dublin_core.contains(&("date_source".to_string(), false)));
+        assert!(dublin_core.contains("creator"));
         for kind in KINDS {
             assert_eq!(
                 defs[kind]["allOf"],

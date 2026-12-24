@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::metadata::Metadata;
+use crate::metadata::{serialize_emitted, Metadata};
 use crate::store::RetrievalStore;
 use crate::types::{SourceKind, StoreVisibility};
 use crate::{Error, VectorEncoding};
@@ -124,6 +124,7 @@ pub struct DocumentInfo {
     pub fetched_at: String,
     pub origin_store: String,
     pub policy_version: String,
+    #[serde(serialize_with = "serialize_emitted")]
     pub metadata: Metadata,
 
     /// The resource's own claimed date, exactly as the source expressed it

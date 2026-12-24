@@ -284,8 +284,9 @@ floating-point rounding step; do not compare scores digit by digit. There is no 
 rendering; formatting results for a person is up to the client.
 
 Each tool advertises an `outputSchema` in `tools/list` that describes this object. Fields listed as
-`required` are always present, though some may be `null`; ignore properties you do not recognize, as
-later versions may add some.
+`required` are always present, though some may be `null`; the fields of a `metadata` object, other
+than `kind`, appear only when they have a value. Ignore properties you do not recognize, as later
+versions may add some.
 
 Arguments a tool does not define are ignored. This includes `content_length`, which earlier versions
 of `search` accepted: snippets are always returned in full.
@@ -343,7 +344,7 @@ A complete compact vector-match response (synthetic identifiers and scores):
     "content": [
       {
         "type": "text",
-        "text": "{\"citations\":[{\"chunk_id\":\"chunk-0\",\"resource_id\":\"resource-0\",\"store\":{\"id\":\"store-a\",\"name\":\"notes\"},\"uri\":\"file:///notes/copy-0.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":15}},\"snippet\":\"Shared passage.\",\"score\":{\"fused\":0.03,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-0\"},\"metadata\":{\"title\":null,\"description\":null,\"publisher\":null,\"date\":null,\"type\":null,\"format\":null,\"identifier\":null,\"source\":null,\"language\":null,\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null,\"creator\":[],\"subject\":[],\"contributor\":[],\"relation\":[],\"kind\":\"document\"},\"duplicates\":[{\"reasons\":[\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-1\",\"resource_id\":\"resource-1\",\"store\":{\"id\":\"store-a\",\"name\":\"notes\"},\"uri\":\"file:///notes/copy-1.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":1,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":16}},\"snippet\":\"Variant passage.\",\"score\":{\"fused\":0.028999999999999998,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-1\"}}},{\"reasons\":[\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-2\",\"resource_id\":\"resource-2\",\"store\":{\"id\":\"store-b\",\"name\":\"archive\"},\"uri\":\"file:///notes/copy-2.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":2,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":16}},\"score\":{\"fused\":0.027999999999999997,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-2\"},\"snippet_ref\":{\"store_id\":\"store-a\",\"chunk_id\":\"chunk-1\"}}},{\"reasons\":[\"exact_text\",\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-3\",\"resource_id\":\"resource-3\",\"store\":{\"id\":\"store-b\",\"name\":\"archive\"},\"uri\":\"file:///notes/copy-3.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":3,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":15}},\"score\":{\"fused\":0.027,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-3\"}}}]}],\"total_candidates\":4,\"total_results\":1}"
+        "text": "{\"citations\":[{\"chunk_id\":\"chunk-0\",\"resource_id\":\"resource-0\",\"store\":{\"id\":\"store-a\",\"name\":\"notes\"},\"uri\":\"file:///notes/copy-0.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":15}},\"snippet\":\"Shared passage.\",\"score\":{\"fused\":0.03,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-0\"},\"metadata\":{\"kind\":\"document\"},\"duplicates\":[{\"reasons\":[\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-1\",\"resource_id\":\"resource-1\",\"store\":{\"id\":\"store-a\",\"name\":\"notes\"},\"uri\":\"file:///notes/copy-1.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":1,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":16}},\"snippet\":\"Variant passage.\",\"score\":{\"fused\":0.028999999999999998,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-1\"}}},{\"reasons\":[\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-2\",\"resource_id\":\"resource-2\",\"store\":{\"id\":\"store-b\",\"name\":\"archive\"},\"uri\":\"file:///notes/copy-2.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":2,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":16}},\"score\":{\"fused\":0.027999999999999997,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-2\"},\"snippet_ref\":{\"store_id\":\"store-a\",\"chunk_id\":\"chunk-1\"}}},{\"reasons\":[\"exact_text\",\"exact_vector\"],\"citation\":{\"chunk_id\":\"chunk-3\",\"resource_id\":\"resource-3\",\"store\":{\"id\":\"store-b\",\"name\":\"archive\"},\"uri\":\"file:///notes/copy-3.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":3,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":15}},\"score\":{\"fused\":0.027,\"dense\":0.8,\"bm25\":null},\"provenance\":{\"fetched_at\":\"2026-09-17T00:00:00Z\",\"content_hash\":\"document-hash-3\"}}}]}],\"total_candidates\":4,\"total_results\":1}"
       }
     ],
     "structuredContent": {
@@ -382,23 +383,6 @@ A complete compact vector-match response (synthetic identifiers and scores):
             "content_hash": "document-hash-0"
           },
           "metadata": {
-            "title": null,
-            "description": null,
-            "publisher": null,
-            "date": null,
-            "type": null,
-            "format": null,
-            "identifier": null,
-            "source": null,
-            "language": null,
-            "coverage": null,
-            "rights": null,
-            "page_count": null,
-            "word_count": null,
-            "creator": [],
-            "subject": [],
-            "contributor": [],
-            "relation": [],
             "kind": "document"
           },
           "duplicates": [
@@ -684,7 +668,7 @@ and feed entries all can, plain text cannot.
     "content": [
       {
         "type": "text",
-        "text": "{\"citations\":[{\"chunk_id\":\"401e44ab6de5918fc4236922bd7966a39086e63fb11c506d31d0bfabe3538748\",\"resource_id\":\"9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42\",\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"uri\":\"file:///home/user/notes/meeting-copy.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":165}},\"snippet\":\"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\",\"score\":{\"fused\":0.03278688524590164,\"dense\":0.9156893491744995,\"bm25\":2.6893110275268555},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\"},\"metadata\":{\"kind\":\"document\",\"title\":null,\"creator\":[],\"subject\":[],\"description\":null,\"publisher\":null,\"contributor\":[],\"date\":null,\"type\":null,\"format\":\"text/plain\",\"identifier\":null,\"source\":null,\"language\":null,\"relation\":[],\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null},\"duplicates\":[{\"reasons\":[\"exact_text\",\"exact_vector\"],\"citation\":{\"chunk_id\":\"f4a7520e03dcd3420ad28664da7d8fb242b516b4f265f7cbd41e43f810fda8e0\",\"resource_id\":\"f0b5507288148c5ac2327ce998acb16f97da2b43b9a03fef9ac4b05859cc7b94\",\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"uri\":\"file:///home/user/notes/meeting.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":165}},\"score\":{\"fused\":0.03225806451612903,\"dense\":0.9156893491744995,\"bm25\":2.6893110275268555},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\"}}}]}],\"total_candidates\":23,\"total_results\":22}"
+        "text": "{\"citations\":[{\"chunk_id\":\"401e44ab6de5918fc4236922bd7966a39086e63fb11c506d31d0bfabe3538748\",\"resource_id\":\"9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42\",\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"uri\":\"file:///home/user/notes/meeting-copy.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":165}},\"snippet\":\"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\",\"score\":{\"fused\":0.03278688524590164,\"dense\":0.9156893491744995,\"bm25\":2.6893110275268555},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\"},\"metadata\":{\"kind\":\"document\",\"format\":\"text/plain\"},\"duplicates\":[{\"reasons\":[\"exact_text\",\"exact_vector\"],\"citation\":{\"chunk_id\":\"f4a7520e03dcd3420ad28664da7d8fb242b516b4f265f7cbd41e43f810fda8e0\",\"resource_id\":\"f0b5507288148c5ac2327ce998acb16f97da2b43b9a03fef9ac4b05859cc7b94\",\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"uri\":\"file:///home/user/notes/meeting.txt\",\"title\":null,\"heading_path\":[],\"block\":{\"seq\":0,\"kind\":\"text\"},\"chunk_position\":{\"seq_in_block\":0},\"location\":{\"span\":{\"start\":0,\"end\":165}},\"score\":{\"fused\":0.03225806451612903,\"dense\":0.9156893491744995,\"bm25\":2.6893110275268555},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\"}}}]}],\"total_candidates\":23,\"total_results\":22}"
       }
     ],
     "structuredContent": {
@@ -724,23 +708,7 @@ and feed entries all can, plain text cannot.
           },
           "metadata": {
             "kind": "document",
-            "title": null,
-            "creator": [],
-            "subject": [],
-            "description": null,
-            "publisher": null,
-            "contributor": [],
-            "date": null,
-            "type": null,
-            "format": "text/plain",
-            "identifier": null,
-            "source": null,
-            "language": null,
-            "relation": [],
-            "coverage": null,
-            "rights": null,
-            "page_count": null,
-            "word_count": null
+            "format": "text/plain"
           },
           "duplicates": [
             {
@@ -790,10 +758,11 @@ and feed entries all can, plain text cannot.
 }
 ```
 
-(`metadata` here is mostly null/empty because a plain `.txt` file carries no Dublin Core metadata —
-only `format` is set, from the sniffed MIME type. Every Dublin Core field is always present in the
-JSON; absent values serialize as `null` (or `[]` for the repeated fields), never omitted. How much
-gets populated depends entirely on the parser:
+(`metadata` is this short because a plain `.txt` file carries no Dublin Core metadata — only
+`format` is set, from the sniffed MIME type. `metadata` lists only the fields that have a value: a
+missing field means the document has none, and a missing `creator`, `subject`, `contributor`,
+`relation` or `speakers` means an empty list. `kind` is always there. Outside `metadata`, fields
+without a value stay in the JSON as `null`. How much gets populated depends entirely on the parser:
 
 | Parser                   | Populates                                                                                                                                                                          |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -883,7 +852,7 @@ Fetch the normalized text and metadata for a document by its ID.
     "content": [
       {
         "type": "text",
-        "text": "{\"resource_id\":\"9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42\",\"uri\":\"file:///home/user/notes/meeting-copy.txt\",\"title\":null,\"date_original\":null,\"date_parsed\":null,\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\",\"index_updated_at\":\"2026-12-24T07:09:00Z\"},\"metadata\":{\"kind\":\"document\",\"title\":null,\"creator\":[],\"subject\":[],\"description\":null,\"publisher\":null,\"contributor\":[],\"date\":null,\"type\":null,\"format\":\"text/plain\",\"identifier\":null,\"source\":null,\"language\":null,\"relation\":[],\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null},\"chunk_count\":1,\"text\":\"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\"}"
+        "text": "{\"resource_id\":\"9eff654ab9205cfebb64aac92b46226c62a69d6c0fdc4f00f96165151672fa42\",\"uri\":\"file:///home/user/notes/meeting-copy.txt\",\"title\":null,\"date_original\":null,\"date_parsed\":null,\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"provenance\":{\"fetched_at\":\"2026-12-24T07:09:00Z\",\"content_hash\":\"226aa53267d613baa9aaf444cf661ef20a2e9d8e1e9d140819ee2f7044320e4b\",\"index_updated_at\":\"2026-12-24T07:09:00Z\"},\"metadata\":{\"kind\":\"document\",\"format\":\"text/plain\"},\"chunk_count\":1,\"text\":\"Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone.\"}"
       }
     ],
     "structuredContent": {
@@ -903,23 +872,7 @@ Fetch the normalized text and metadata for a document by its ID.
       },
       "metadata": {
         "kind": "document",
-        "title": null,
-        "creator": [],
-        "subject": [],
-        "description": null,
-        "publisher": null,
-        "contributor": [],
-        "date": null,
-        "type": null,
-        "format": "text/plain",
-        "identifier": null,
-        "source": null,
-        "language": null,
-        "relation": [],
-        "coverage": null,
-        "rights": null,
-        "page_count": null,
-        "word_count": null
+        "format": "text/plain"
       },
       "chunk_count": 1,
       "text": "Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results. Aardvark connectors are deferred to the next milestone."
@@ -1379,7 +1332,7 @@ offset/limit. Use this to enumerate what's indexed without going through `search
     "content": [
       {
         "type": "text",
-        "text": "{\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"total\":4,\"offset\":0,\"limit\":1,\"returned\":1,\"documents\":[{\"store_id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"id\":\"3828f5034da3b79d37a187da0db2bed2db1812c1e8ecca096829179262c9970e\",\"source_id\":\"01MAKE3CDJANPPNN04RPCCVDDP\",\"ingestor_kind\":\"file\",\"uri\":\"file:///home/user/notes/groceries.txt\",\"title\":null,\"mime\":\"text/plain\",\"content_hash\":\"d7edcfc59a45ee7d06057fd531b5f657329ff7b0960ebc4903a5aee8669ee081\",\"fetched_at\":\"2026-12-24T07:09:00Z\",\"origin_store\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"policy_version\":\"a739e16768e0b8872b7220d37c37b9c9729d8eee52aa47575401035593411a69\",\"metadata\":{\"kind\":\"document\",\"title\":null,\"creator\":[],\"subject\":[],\"description\":null,\"publisher\":null,\"contributor\":[],\"date\":null,\"type\":null,\"format\":\"text/plain\",\"identifier\":null,\"source\":null,\"language\":null,\"relation\":[],\"coverage\":null,\"rights\":null,\"page_count\":null,\"word_count\":null},\"date_original\":null,\"date_parsed\":null,\"index_updated_at\":\"2026-12-24T07:09:00Z\"}]}"
+        "text": "{\"store\":{\"id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"name\":\"notes\"},\"total\":4,\"offset\":0,\"limit\":1,\"returned\":1,\"documents\":[{\"store_id\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"id\":\"3828f5034da3b79d37a187da0db2bed2db1812c1e8ecca096829179262c9970e\",\"source_id\":\"01MAKE3CDJANPPNN04RPCCVDDP\",\"ingestor_kind\":\"file\",\"uri\":\"file:///home/user/notes/groceries.txt\",\"title\":null,\"mime\":\"text/plain\",\"content_hash\":\"d7edcfc59a45ee7d06057fd531b5f657329ff7b0960ebc4903a5aee8669ee081\",\"fetched_at\":\"2026-12-24T07:09:00Z\",\"origin_store\":\"01MAKE3CBJQ4GT6J4FCZPCE7C9\",\"policy_version\":\"a739e16768e0b8872b7220d37c37b9c9729d8eee52aa47575401035593411a69\",\"metadata\":{\"kind\":\"document\",\"format\":\"text/plain\"},\"date_original\":null,\"date_parsed\":null,\"index_updated_at\":\"2026-12-24T07:09:00Z\"}]}"
       }
     ],
     "structuredContent": {
@@ -1406,23 +1359,7 @@ offset/limit. Use this to enumerate what's indexed without going through `search
           "policy_version": "a739e16768e0b8872b7220d37c37b9c9729d8eee52aa47575401035593411a69",
           "metadata": {
             "kind": "document",
-            "title": null,
-            "creator": [],
-            "subject": [],
-            "description": null,
-            "publisher": null,
-            "contributor": [],
-            "date": null,
-            "type": null,
-            "format": "text/plain",
-            "identifier": null,
-            "source": null,
-            "language": null,
-            "relation": [],
-            "coverage": null,
-            "rights": null,
-            "page_count": null,
-            "word_count": null
+            "format": "text/plain"
           },
           "date_original": null,
           "date_parsed": null,

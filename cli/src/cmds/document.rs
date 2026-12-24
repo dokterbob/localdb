@@ -8,9 +8,10 @@
 //! `get_document_detail_scoped`'s contract instead.
 
 use localdb_core::{
-    config::loader::ConfigLoader, get_document_detail_scoped, resolve_named_stores, DocumentInfo,
-    Error, Metadata,
+    config::loader::ConfigLoader, get_document_detail_scoped, metadata::serialize_emitted,
+    resolve_named_stores, DocumentInfo, Error, Metadata,
 };
+use serde::Serialize;
 use serde_json::json;
 
 use crate::{
@@ -245,7 +246,7 @@ pub(crate) async fn run_document_list_async(ctx: &CliContext, source: Option<&st
 /// passes `include_text: true` to `get_document_detail_scoped`); whether it
 /// is actually *shown* is a rendering decision (`--text` for human output,
 /// always for `--json`), not a fetch decision — see `render_document_get`.
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 struct DocumentGetResult {
     id: String,
     uri: String,
@@ -254,6 +255,7 @@ struct DocumentGetResult {
     source_id: String,
     content_hash: String,
     fetched_at: String,
+    #[serde(serialize_with = "serialize_emitted")]
     metadata: Metadata,
     text: String,
     date_original: Option<String>,
@@ -460,20 +462,7 @@ fn document_get_human_lines(doc: &DocumentGetResult, include_text: bool) -> Vec<
 /// `DocumentGetResult`'s doc comment) — `--text` governs only the
 /// human-readable renderer, `document_get_human_lines`, not this shape.
 fn document_get_result_json(doc: &DocumentGetResult) -> serde_json::Value {
-    json!({
-        "id": doc.id,
-        "uri": doc.uri,
-        "title": doc.title,
-        "store_id": doc.store_id,
-        "source_id": doc.source_id,
-        "content_hash": doc.content_hash,
-        "fetched_at": doc.fetched_at,
-        "metadata": doc.metadata,
-        "text": doc.text,
-        "date_original": doc.date_original,
-        "date_parsed": doc.date_parsed,
-        "index_updated_at": doc.index_updated_at,
-    })
+    json!(doc)
 }
 
 fn render_document_get(doc: &DocumentGetResult, include_text: bool, json_mode: bool) {

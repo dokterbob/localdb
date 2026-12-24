@@ -35,23 +35,6 @@
           "content_hash": "document-hash-0"
         },
         "metadata": {
-          "title": null,
-          "description": null,
-          "publisher": null,
-          "date": null,
-          "type": null,
-          "format": null,
-          "identifier": null,
-          "source": null,
-          "language": null,
-          "coverage": null,
-          "rights": null,
-          "page_count": null,
-          "word_count": null,
-          "creator": [],
-          "subject": [],
-          "contributor": [],
-          "relation": [],
           "kind": "document"
         },
         "duplicates": [
@@ -133,23 +116,6 @@
           "content_hash": "document-hash-0"
         },
         "metadata": {
-          "title": null,
-          "description": null,
-          "publisher": null,
-          "date": null,
-          "type": null,
-          "format": null,
-          "identifier": null,
-          "source": null,
-          "language": null,
-          "coverage": null,
-          "rights": null,
-          "page_count": null,
-          "word_count": null,
-          "creator": [],
-          "subject": [],
-          "contributor": [],
-          "relation": [],
           "kind": "document"
         },
         "duplicates": [

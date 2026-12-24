@@ -348,6 +348,11 @@ exit 2, HTTP 400 `invalid_request`, MCP tool-level deserialization error; proxy 
 `invalid_request`). Metadata filters, authorization, and selected-store scope apply to every
 alternate before grouping.
 
+Every `metadata` object in a result, on every surface, omits the fields that have no value
+([02-domain-model.md](02-domain-model.md) §7 "Emitted form"): CLI `search --json` and
+`document get --json`, HTTP `POST /v1/search`, `GET /v1/documents/{id}` and
+`GET /v1/stores/{name}/documents`, and MCP `search`, `get_document` and `list_documents`.
+
 CLI JSON keeps its `{"citations": [...]}` wrapper. Human output shows the representative snippet,
 the number of additional matching occurrences **among retrieved candidates**, and each alternate's
 store, URI, title when present, location, and reasons. It does not append alternate passage text.
@@ -418,15 +423,16 @@ later if a consumer demands it).
   `store_filter`, `limit`, `cursor`, `dedup`, and `core::SearchFilters` flattened in — `path`,
   `mime`, and `{added,updated,modified,document}_{after,before}`, see §4 of
   [04-search-pipeline.md](04-search-pipeline.md); a malformed filter value is `invalid_request` /
-  400; citations carry full `Metadata`), `GET /documents/{id}?store=` (repeatable; response includes
-  `metadata: Metadata`), `GET/POST /jobs` (the former lists every job regardless of state or store;
-  the latter submits an index request), `GET/DELETE /jobs/{id}` (the latter cancels, issue #218),
-  `GET /jobs/{id}/events` (SSE, below), `GET /status`, `GET /config` (resolved config). **Jobs are
-  ephemeral operational records with bounded retention, not history**: the registry keeps every
-  `pending`/`running` job, but caps how many terminal (`done`/`failed`) jobs it retains at
-  `MAX_TERMINAL_JOBS` (200, `server::job_queue`) — once a terminal write pushes the terminal count
-  over the cap, the oldest terminal jobs by `completed_at` are evicted first, so `GET /jobs` never
-  grows unbounded in a long-running daemon. Jobs terminal for less than a retention grace
+  400; citations carry `Metadata` in its emitted form, [02-domain-model.md](02-domain-model.md) §7),
+  `GET /documents/{id}?store=` (repeatable; response includes `metadata: Metadata`),
+  `GET/POST /jobs` (the former lists every job regardless of state or store; the latter submits an
+  index request), `GET/DELETE /jobs/{id}` (the latter cancels, issue #218), `GET /jobs/{id}/events`
+  (SSE, below), `GET /status`, `GET /config` (resolved config). **Jobs are ephemeral operational
+  records with bounded retention, not history**: the registry keeps every `pending`/`running` job,
+  but caps how many terminal (`done`/`failed`) jobs it retains at `MAX_TERMINAL_JOBS` (200,
+  `server::job_queue`) — once a terminal write pushes the terminal count over the cap, the oldest
+  terminal jobs by `completed_at` are evicted first, so `GET /jobs` never grows unbounded in a
+  long-running daemon. Jobs terminal for less than a retention grace
   (`TERMINAL_RETENTION_GRACE_SECS`, 60s) are never evicted, even over the cap — a client that just
   received its id from `POST /jobs` must always be able to resolve it on its first
   `GET /jobs/{id}`/`GET /jobs/{id}/events` request, even if the job completed (and a burst of other
@@ -1226,13 +1232,14 @@ polling preserve server error codes; only explicit successful `pending` response
 
 **Decision:** v1 MCP is **read-only**: tools `search` (args: query, optional store names, limit,
 optional dedup → `{citations: Citation[], total_candidates, total_results}`; each citation carries
-full `Metadata`), `get_document` (id or uri, optional store → block texts + `metadata: Metadata`),
-`get_chunks` (resource_id, optional store, optional offset/limit, or optional
-anchor_chunk_id/anchor_block_seq (§4.1) → the resource's chunks in order, paginated), `list_stores`
-(names, visibility, counts), `list_documents` (args: store required, optional source, optional
-offset/limit → `{store: {id, name}, total, offset, limit, returned, documents: DocumentInfo[]}`,
-paginated the same way as `get_chunks`). **Mutating tools** (`add_source`, `reindex`, …) are a
-follow-up behind an explicit opt-in flag (`localdb mcp --allow-write`), never on by default.
+`Metadata` in its emitted form, [02-domain-model.md](02-domain-model.md) §7), `get_document` (id or
+uri, optional store → block texts + `metadata: Metadata`), `get_chunks` (resource_id, optional
+store, optional offset/limit, or optional anchor_chunk_id/anchor_block_seq (§4.1) → the resource's
+chunks in order, paginated), `list_stores` (names, visibility, counts), `list_documents` (args:
+store required, optional source, optional offset/limit →
+`{store: {id, name}, total, offset, limit, returned, documents: DocumentInfo[]}`, paginated the same
+way as `get_chunks`). **Mutating tools** (`add_source`, `reindex`, …) are a follow-up behind an
+explicit opt-in flag (`localdb mcp --allow-write`), never on by default.
 
 Once auth is enforced (§3.1), tool results on any authenticated transport are filtered by the
 principal's store access — admins see every store, members only the `shared` stores they hold a
@@ -1281,10 +1288,12 @@ object at its root, generated from the typed struct the result is serialized fro
 describes the JSON the tool actually writes. Citations use the shape from
 [02-domain-model.md](02-domain-model.md) §6. A field that is always written is `required`, including
 one whose value may be `null`; a field that is omitted when absent (`block.page`, `duplicates`,
-`snippet_ref`, …) is not. Shared types appear once per tool under `$defs`, and the Dublin Core
-properties are defined once there and composed into each metadata kind with `allOf`. The schemas
-carry no `default` annotations, which describe input. The schemas are open: adding a field to a
-result is not a breaking change, so a client must ignore properties it does not know.
+`snippet_ref`, every metadata field except `kind`, …) is not. The metadata fields still accept
+`null` and empty lists, which a daemon that writes the full form sends through the proxy. Shared
+types appear once per tool under `$defs`, and the Dublin Core properties are defined once there and
+composed into each metadata kind with `allOf`. The schemas carry no `default` annotations, which
+describe input. The schemas are open: adding a field to a result is not a breaking change, so a
+client must ignore properties it does not know.
 
 Tool-level errors carry no `structuredContent` (§4.3): an error object cannot conform to the success
 schema.
