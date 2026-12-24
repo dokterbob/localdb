@@ -10,7 +10,6 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
-use std::collections::BTreeSet;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -482,209 +481,109 @@ fn smoke_script_is_executable() {
 }
 
 // ---------------------------------------------------------------------------
-// Workspace-wide serde_json number parsing
+// serde_json number parsing in the built binary
 // ---------------------------------------------------------------------------
 
 /// `serde_json` features that change how numbers are parsed.
 const NUMBER_PARSING_FEATURES: [&str; 2] = ["float_roundtrip", "arbitrary_precision"];
 
-/// The dependency tables of one manifest that feed the built binary: normal
-/// and build dependencies, plain or per target, and the workspace's shared
-/// ones. Dev-dependencies are left out.
-fn shipped_dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
-    let targets = manifest
-        .get("target")
-        .and_then(toml::Value::as_table)
-        .into_iter()
-        .flat_map(|targets| targets.values().filter_map(toml::Value::as_table));
-    let workspace = manifest.get("workspace").and_then(toml::Value::as_table);
-    std::iter::once(manifest)
-        .chain(targets)
-        .chain(workspace)
-        .flat_map(|scope| {
-            ["dependencies", "build-dependencies", "build_dependencies"]
-                .into_iter()
-                .filter_map(|key| scope.get(key)?.as_table())
-        })
-        .collect()
-}
-
-/// The package a dependency entry pulls in, which a rename makes differ from
-/// its key.
-fn package_of<'a>(key: &'a str, entry: &'a toml::Value) -> &'a str {
-    entry
-        .get("package")
-        .and_then(toml::Value::as_str)
-        .unwrap_or(key)
-}
-
-/// Every way `manifests`, taken as one workspace, would change how
-/// `serde_json` parses numbers in the built binary.
-fn number_parsing_violations(manifests: &[&str]) -> Vec<String> {
-    let manifests: Vec<toml::Table> = manifests
-        .iter()
-        .map(|manifest| manifest.parse().expect("a manifest must be valid TOML"))
-        .collect();
-    // A member can inherit a renamed entry from the workspace, so the names
-    // `serde_json` goes by are collected across all manifests first.
-    let aliases: BTreeSet<&str> = manifests
-        .iter()
-        .flat_map(shipped_dependency_tables)
-        .flatten()
-        .filter(|(key, entry)| package_of(key, entry) == "serde_json")
-        .map(|(key, _)| key.as_str())
-        .chain(["serde_json"])
-        .collect();
-
-    let mut violations = Vec::new();
-    for manifest in &manifests {
-        for (key, entry) in shipped_dependency_tables(manifest).into_iter().flatten() {
-            // `jsonschema` enables `float_roundtrip` on `serde_json` itself.
-            if package_of(key, entry) == "jsonschema" {
-                violations.push(format!("{key}: jsonschema outside dev-dependencies"));
-            }
-            if !aliases.contains(key.as_str()) {
-                continue;
-            }
-            let features = entry.get("features").and_then(toml::Value::as_array);
-            for feature in features.into_iter().flatten() {
-                if let Some(feature) = feature.as_str() {
-                    if NUMBER_PARSING_FEATURES.contains(&feature) {
-                        violations.push(format!("{key}: feature {feature}"));
-                    }
-                }
-            }
+/// The blocks of an inverted `cargo tree -e features -i serde_json` listing
+/// that show a number-parsing feature enabled: each feature line followed by
+/// the more deeply indented lines naming what enables it.
+fn number_parsing_blocks(tree: &str) -> Vec<String> {
+    // Each level of the tree is drawn by widening the prefix before the name.
+    let depth = |line: &str| line.chars().take_while(|c| !c.is_alphanumeric()).count();
+    let mut lines = tree.lines().peekable();
+    let mut blocks = Vec::new();
+    while let Some(line) = lines.next() {
+        let enables = NUMBER_PARSING_FEATURES
+            .iter()
+            .any(|f| line.contains(&format!("serde_json feature \"{f}\"")));
+        if !enables {
+            continue;
         }
-        // `[features]` can switch them on as `serde_json/<feature>`.
-        let forwarded = manifest.get("features").and_then(toml::Value::as_table);
-        for (name, values) in forwarded.into_iter().flatten() {
-            for value in values.as_array().into_iter().flatten() {
-                let Some((dependency, feature)) = value.as_str().and_then(|v| v.split_once('/'))
-                else {
-                    continue;
-                };
-                if aliases.contains(dependency.trim_end_matches('?'))
-                    && NUMBER_PARSING_FEATURES.contains(&feature)
-                {
-                    violations.push(format!("features.{name}: {dependency}/{feature}"));
-                }
-            }
+        let mut block = vec![line];
+        while let Some(dependent) = lines.next_if(|next| depth(next) > depth(line)) {
+            block.push(dependent);
         }
+        blocks.push(block.join("\n"));
     }
-    violations
+    blocks
 }
 
 /// Cargo unifies a dependency's features across everything linked into the
-/// binary, so one crate enabling either feature changes how every crate
-/// parses floats: identical provider responses would yield different
-/// embedding vectors than those already indexed, and relayed scores would
-/// print different digits.
+/// binary, so one crate, ours or third-party, enabling either feature changes
+/// how every crate parses floats: identical provider responses would yield
+/// different embedding vectors than those already indexed, and relayed scores
+/// would print different digits.
+///
+/// The test asks cargo because its resolved feature set is the only complete
+/// answer: features arrive through third-party manifests, inherited and renamed
+/// entries and members that are never listed. Only normal and build edges are
+/// followed, as dev-dependencies are not linked into the binary.
+///
+/// Dependency tables for targets other than the host are not covered:
+/// `--target all` needs every platform's crates downloaded, which a checkout
+/// that has only built for its host cannot satisfy offline.
 #[test]
-fn no_manifest_changes_how_serde_json_parses_numbers() {
-    let root = workspace_root();
-    let read = |path: std::path::PathBuf| {
-        std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
-    };
-    let workspace = read(root.join("Cargo.toml"));
-    let table: toml::Table = workspace.parse().expect("the root manifest is TOML");
-    let members = table["workspace"]["members"]
-        .as_array()
-        .expect("workspace.members");
-    assert!(members.iter().any(|m| m.as_str() == Some("embed")));
+fn the_binary_resolves_serde_json_without_number_parsing_features() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["tree", "--package", "localdb"])
+        .args(["--edges", "normal,build,features", "--invert", "serde_json"])
+        .args(["--locked", "--offline", "--color", "never"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("cargo must run");
+    assert!(
+        output.status.success(),
+        "cargo tree failed ({}):\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let tree = String::from_utf8(output.stdout).expect("cargo tree prints UTF-8");
+    // Guards against passing on a listing that shows no features at all.
+    assert!(tree.contains("serde_json feature \"std\""), "{tree}");
 
-    let mut manifests = vec![workspace];
-    for member in members {
-        let member = member.as_str().expect("a member path");
-        manifests.push(read(root.join(member).join("Cargo.toml")));
-    }
-    let manifests: Vec<&str> = manifests.iter().map(String::as_str).collect();
-    assert_eq!(number_parsing_violations(&manifests), Vec::<String>::new());
+    let blocks = number_parsing_blocks(&tree);
+    assert!(
+        blocks.is_empty(),
+        "the localdb binary enables a serde_json feature that changes how every \
+         crate in it parses numbers, altering embedding vectors and scores. \
+         Enabled through:\n{}",
+        blocks.join("\n"),
+    );
 }
 
 #[test]
-fn number_parsing_features_are_found_wherever_they_can_be_enabled() {
-    for enabled in [
-        r#"
-            [dependencies]
-            serde_json = { version = "1", features = ["float_roundtrip"] }
-        "#,
-        r#"
-            [build-dependencies.serde_json]
-            features = ["arbitrary_precision"]
-        "#,
-        r#"
-            [target.'cfg(unix)'.dependencies]
-            serde_json = { features = ["float_roundtrip"] }
-        "#,
-        r#"
-            [target.'cfg(unix)'.build-dependencies]
-            serde_json = { features = ["float_roundtrip"] }
-        "#,
-        r#"
-            [workspace.dependencies]
-            serde_json = { features = [
-                "arbitrary_precision",
-            ] }
-        "#,
-        r#"
-            dependencies.serde_json = { features = ["float_roundtrip"] }
-        "#,
-        r#"
-            [dependencies]
-            json = { package = "serde_json", features = ["float_roundtrip"] }
-        "#,
-        r#"
-            [dependencies]
-            serde_json = { features = ["float\u005froundtrip"] }
-        "#,
-        r#"
-            [features]
-            exact = ["serde_json?/float_roundtrip"]
-        "#,
-        r#"
-            [dependencies]
-            jsonschema = "0.49"
-        "#,
-    ] {
-        assert_eq!(number_parsing_violations(&[enabled]).len(), 1, "{enabled}");
-    }
+fn number_parsing_features_are_read_from_cargo_tree_output() {
+    // Excerpt of the listing the test above inspects.
+    let clean = r#"
+├── serde_json feature "indexmap"
+│   └── serde_json feature "preserve_order" (*)
+├── serde_json feature "preserve_order" (*)
+├── serde_json feature "raw_value"
+│   └── axum v0.8.9 (*)
+└── serde_json feature "std"
+"#;
+    assert_eq!(number_parsing_blocks(clean), Vec::<String>::new());
 
-    let renaming_workspace = r#"
-        [workspace.dependencies]
-        json = { package = "serde_json", version = "1" }
-    "#;
-    let inheriting_member = r#"
-        [dependencies]
-        json = { workspace = true, features = ["float_roundtrip"] }
-    "#;
+    // Excerpt from `cargo tree --workspace -e features -i serde_json`, which
+    // follows dev edges too and so reaches `jsonschema`.
+    let with_dev_edges = r#"
+│   └── safetensors feature "std" (*)
+├── serde_json feature "float_roundtrip"
+│   ├── jsonschema v0.49.9 (*)
+│   └── jsonschema-value v0.49.9 (*)
+├── serde_json feature "indexmap"
+"#;
+    let block = r#"├── serde_json feature "float_roundtrip"
+│   ├── jsonschema v0.49.9 (*)
+│   └── jsonschema-value v0.49.9 (*)"#;
+    assert_eq!(number_parsing_blocks(with_dev_edges), [block]);
     assert_eq!(
-        number_parsing_violations(&[renaming_workspace, inheriting_member]).len(),
-        1
+        number_parsing_blocks(&with_dev_edges.replace("float_roundtrip", "arbitrary_precision")),
+        [block.replace("float_roundtrip", "arbitrary_precision")]
     );
-
-    for allowed in [
-        r#"
-            [dependencies]
-            # not `float_roundtrip`
-            serde_json = { version = "1", features = ["preserve_order"] }
-        "#,
-        r#"
-            [dev-dependencies]
-            serde_json = { features = ["float_roundtrip"] }
-            jsonschema = "0.49"
-        "#,
-        r#"
-            [target.'cfg(unix)'.dev-dependencies.serde_json]
-            features = ["arbitrary_precision"]
-        "#,
-    ] {
-        assert_eq!(
-            number_parsing_violations(&[allowed]),
-            Vec::<String>::new(),
-            "{allowed}"
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
