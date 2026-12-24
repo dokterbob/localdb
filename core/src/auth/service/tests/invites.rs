@@ -35,7 +35,7 @@ async fn create_invite_rejects_private_store_grant() {
     assert!(matches!(
         err,
         Error::Forbidden { message } if message == "store 'secret-store' is private; make it \
-            shared first: localdb store set-visibility secret-store shared"
+            shared first: localdb store set-visibility <store> shared"
     ));
 }
 

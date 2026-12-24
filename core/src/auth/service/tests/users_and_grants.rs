@@ -68,8 +68,37 @@ async fn grant_store_rejects_private_visibility() {
     assert!(matches!(
         err,
         Error::Forbidden { message } if message == "store 'secret-store' is private; make it \
-            shared first: localdb store set-visibility secret-store shared"
+            shared first: localdb store set-visibility <store> shared"
     ));
+}
+
+/// Store names may hold spaces, quotes and shell metacharacters, so the
+/// command offered for pasting never carries one: the name appears only in
+/// the quoted first clause.
+#[tokio::test]
+async fn private_store_refusal_keeps_the_name_out_of_the_suggested_command() {
+    let svc = service();
+    for name in ["my docs", "$(touch pwned)"] {
+        let store = store_row(name, StoreVisibility::Private);
+        let grant = svc
+            .grant_store(&store, "user-1", "admin-1")
+            .await
+            .unwrap_err();
+        let invite = svc
+            .create_invite(InviteMode::Open, &[store], 1, None, "admin-1")
+            .await
+            .unwrap_err();
+        let expected = format!(
+            "store '{name}' is private; make it shared first: \
+             localdb store set-visibility <store> shared"
+        );
+        for err in [grant, invite] {
+            assert!(
+                matches!(&err, Error::Forbidden { message } if *message == expected),
+                "{err:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

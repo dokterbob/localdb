@@ -712,15 +712,19 @@ impl<S: AuthStore> AuthService<S> {
 
 /// Refuse to hand out access to a `private` store, naming the command that
 /// shares it. Sharing is always its own explicit step.
+///
+/// The suggested command takes a `<store>` placeholder: it is meant to be
+/// pasted into a shell, and a store name may hold spaces, quotes or
+/// metacharacters.
 fn require_shared(store: &StoreRow) -> Result<(), Error> {
     if store.visibility == StoreVisibility::Shared {
         return Ok(());
     }
     Err(Error::Forbidden {
         message: format!(
-            "store '{name}' is private; make it shared first: \
-             localdb store set-visibility {name} shared",
-            name = store.name
+            "store '{}' is private; make it shared first: \
+             localdb store set-visibility <store> shared",
+            store.name
         ),
     })
 }

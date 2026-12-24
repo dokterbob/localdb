@@ -217,7 +217,7 @@ fn grant_and_invite_on_a_private_store_name_the_command_that_shares_it() {
         assert!(
             stderr.contains(
                 "store 'notes' is private; make it shared first: \
-                 localdb store set-visibility notes shared"
+                 localdb store set-visibility <store> shared"
             ),
             "{stderr}"
         );

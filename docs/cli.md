@@ -493,7 +493,7 @@ $ localdb store grant shared-docs alice
 Granted 'alice' access to store 'shared-docs'
 
 $ localdb store grant notes alice
-error: forbidden: store 'notes' is private; make it shared first: localdb store set-visibility notes shared
+error: forbidden: store 'notes' is private; make it shared first: localdb store set-visibility <store> shared
 exit: 6
 ```
 

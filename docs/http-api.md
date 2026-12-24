@@ -1019,7 +1019,8 @@ Granting the same user the same store again updates the existing row (`granted_b
 refreshed) rather than erroring or duplicating it. `store_not_found`, 404, for an unknown store
 name. `forbidden`, 403, if the named store is `private` — only `shared` stores are grantable (this
 is a different 403 than the one a non-admin bearer gets). Its message names the command that shares
-the store: `store 'docs' is private; make it shared first: localdb store set-visibility docs shared`
+the store:
+`store 'docs' is private; make it shared first: localdb store set-visibility <store> shared`
 ([`PATCH /v1/stores/{name}`](#patch-v1storesname) does the same). `invalid_request`, 400, if `user`
 names neither an existing user name nor id. Same malformed-body caveat as
 [`POST /v1/users`](#post-v1users).
