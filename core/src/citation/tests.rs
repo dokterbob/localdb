@@ -418,11 +418,17 @@ fn duplicate_metadata_equal_to_representative_is_omitted_and_differing_is_kept()
     assert!(json["duplicates"][0]["citation"].get("metadata").is_none());
     assert_eq!(
         json["duplicates"][1]["citation"]["metadata"],
-        serde_json::to_value(&differing.metadata).unwrap()
+        serde_json::json!({ "kind": "document" }),
+        "metadata fields without a value are omitted"
     );
     assert_eq!(
         json["metadata"],
-        serde_json::to_value(&representative.metadata).unwrap()
+        serde_json::json!({
+            "kind": "document",
+            "title": "API Documentation",
+            "creator": ["Alice Example"],
+            "date": "2026-01-15",
+        })
     );
 }
 

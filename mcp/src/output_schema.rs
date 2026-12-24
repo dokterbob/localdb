@@ -61,28 +61,21 @@ fn share_dublin_core(defs: &mut JsonObject) {
     }
 }
 
-/// Whether `schema` declares and requires everything `part` does, identically.
+/// Whether `schema` declares every property `part` does, identically. No
+/// metadata definition requires any (`core::metadata`), so `required` plays no
+/// part here.
 fn includes(schema: &JsonObject, part: &JsonObject) -> bool {
-    let (Some(properties), Some(required)) = (
-        schema.get("properties").and_then(Value::as_object),
-        schema.get("required").and_then(Value::as_array),
-    ) else {
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
         return false;
     };
     let mut part_properties = part["properties"].as_object().into_iter().flatten();
-    let mut part_required = part["required"].as_array().into_iter().flatten();
     part_properties.all(|(name, property)| properties.get(name) == Some(property))
-        && part_required.all(|name| required.contains(name))
 }
 
 /// Remove the properties of `part` from `schema`.
 fn exclude(schema: &mut JsonObject, part: &JsonObject) {
-    let is_shared = |name: &str| part["properties"].get(name).is_some();
     if let Some(Value::Object(properties)) = schema.get_mut("properties") {
-        properties.retain(|name, _| !is_shared(name));
-    }
-    if let Some(Value::Array(required)) = schema.get_mut("required") {
-        required.retain(|name| !name.as_str().is_some_and(is_shared));
+        properties.retain(|name, _| part["properties"].get(name).is_none());
     }
 }
 

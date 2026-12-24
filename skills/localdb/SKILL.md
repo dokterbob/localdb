@@ -64,7 +64,7 @@ localdb search --store notes --json "your query" \
 | `provenance.content_hash` | string         | Blake3 hash of the source content, plus `provenance.fetched_at`                                                             |
 | `heading_path`            | array          | Heading breadcrumbs above the snippet (may be empty)                                                                        |
 | `store`                   | object         | `{ id, name }` of the store the hit came from                                                                               |
-| `metadata`                | object         | Dublin Core document metadata (`title`, `creator`, `date`, `format`, …); fields are `null`/empty when not present           |
+| `metadata`                | object         | Dublin Core document metadata (`title`, `creator`, `date`, `format`, …); only fields with a value are present               |
 
 There is no top-level `document_id` or `span` field — use `resource_id` and `location.span`.
 

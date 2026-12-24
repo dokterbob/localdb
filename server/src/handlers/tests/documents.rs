@@ -60,6 +60,7 @@ async fn get_document_returns_record_when_indexed() {
         vec![],
     );
     let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri("/v1/documents/doc-abc123")
@@ -74,13 +75,31 @@ async fn get_document_returns_record_when_indexed() {
     assert_eq!(body["uri"], "file:///test.md");
     assert_eq!(body["title"], "Test Doc");
     assert_eq!(body["normalized_text"], "hello world");
-    assert!(body.get("metadata").is_some());
+    let emitted = json!({
+        "kind": "document",
+        "title": "Test Doc",
+        "creator": ["Test Author"],
+        "date": "2026-06-10",
+    });
+    assert_eq!(body["metadata"], emitted);
     assert_eq!(
-        body["metadata"]["creator"].as_array().unwrap()[0]
-            .as_str()
-            .unwrap(),
-        "Test Author"
+        body.get("date_original"),
+        Some(&serde_json::Value::Null),
+        "only metadata fields are omitted"
     );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/stores/store-A/documents")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let list = json_body(resp.into_body()).await;
+    assert_eq!(list["items"][0]["metadata"], emitted);
 }
 
 /// Regression test: `GET /v1/documents/{id}` must reconstruct a multi-chunk
