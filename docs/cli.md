@@ -1555,60 +1555,45 @@ $ localdb search -s notes --json hybrid search
 {
   "citations": [
     {
-      "block": {
-        "kind": "text",
-        "seq": 1
-      },
       "chunk_id": "82b4631e898166f7834a786b1e8e56125ce6bfc2193fc210f591179527abbdcb",
-      "chunk_position": {
-        "seq_in_block": 0
-      },
-      "heading_path": [
-        "LanceDB notes"
-      ],
-      "location": {
-        "span": {
-          "end": 157,
-          "start": 0
-        }
-      },
-      "metadata": {
-        "contributor": [],
-        "coverage": null,
-        "creator": [],
-        "date": null,
-        "description": null,
-        "format": "text/markdown",
-        "identifier": null,
-        "kind": "document",
-        "language": null,
-        "page_count": null,
-        "publisher": null,
-        "relation": [],
-        "rights": null,
-        "source": null,
-        "subject": [],
-        "title": "LanceDB notes",
-        "type": null,
-        "word_count": null
-      },
-      "provenance": {
-        "content_hash": "55567825f371ea048f61a59fa156068945a7ef0d9276b7813438820002ce72a2",
-        "fetched_at": "2026-06-11T14:17:30Z"
-      },
       "resource_id": "ee2cfd35725ead3b0fb7ebccdcc4cf9fa0ea6990ac2fa1276dc689e1abed6700",
-      "score": {
-        "bm25": 1.9203118085861206,
-        "dense": 0.640625,
-        "fused": 0.032266458495966696
-      },
-      "snippet": "LanceDB is an embedded vector database built on the Lance columnar format. It supports hybrid search combining vector similarity with BM25 full-text scoring.",
       "store": {
         "id": "01KTVGQ62TQN8X6XN9E5FDZN67",
         "name": "notes"
       },
+      "uri": "file:///home/user/notes/lancedb-notes.md",
       "title": "LanceDB notes",
-      "uri": "file:///home/user/notes/lancedb-notes.md"
+      "heading_path": [
+        "LanceDB notes"
+      ],
+      "block": {
+        "seq": 1,
+        "kind": "text"
+      },
+      "chunk_position": {
+        "seq_in_block": 0
+      },
+      "location": {
+        "span": {
+          "start": 0,
+          "end": 157
+        }
+      },
+      "snippet": "LanceDB is an embedded vector database built on the Lance columnar format. It supports hybrid search combining vector similarity with BM25 full-text scoring.",
+      "score": {
+        "fused": 0.032266458495966696,
+        "dense": 0.640625,
+        "bm25": 1.9203118085861206
+      },
+      "provenance": {
+        "fetched_at": "2026-06-11T14:17:30Z",
+        "content_hash": "55567825f371ea048f61a59fa156068945a7ef0d9276b7813438820002ce72a2"
+      },
+      "metadata": {
+        "kind": "document",
+        "title": "LanceDB notes",
+        "format": "text/markdown"
+      }
     }
   ]
 }
@@ -1617,6 +1602,9 @@ $ localdb search -s notes --json hybrid search
 (The structural fields above — `block`, `chunk_position`, `heading_path`, `location.span`,
 `snippet`, `metadata`, `chunk_id`, `resource_id` and `provenance.content_hash` — are captured from a
 real indexing run. `score`, `store` and `provenance.fetched_at` are illustrative.)
+
+`metadata` lists only the fields that have a value; a missing field means the document has none, and
+`kind` is always present. `document get --json` writes it the same way.
 
 Grouped JSON keeps the same `{"citations": [...]}` wrapper. Each citation's optional `duplicates`
 array carries `reasons` and a nonrecursive `citation`. Reasons are `exact_text`, `normalized_text`
@@ -1668,23 +1656,6 @@ example, the exact-text group serializes as follows (synthetic identifiers and s
         "content_hash": "document-hash-0"
       },
       "metadata": {
-        "title": null,
-        "description": null,
-        "publisher": null,
-        "date": null,
-        "type": null,
-        "format": null,
-        "identifier": null,
-        "source": null,
-        "language": null,
-        "coverage": null,
-        "rights": null,
-        "page_count": null,
-        "word_count": null,
-        "creator": [],
-        "subject": [],
-        "contributor": [],
-        "relation": [],
         "kind": "document"
       },
       "duplicates": [

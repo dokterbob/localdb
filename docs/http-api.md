@@ -603,7 +603,10 @@ curl -s http://127.0.0.1:7700/v1/stores/notes/documents
       "fetched_at": "2026-08-17T20:25:09Z",
       "origin_store": "01KTVGQ62TQN8X6XN9E5FDZN67",
       "policy_version": "a739e16768e0b8872b7220d37c37b9c9729d8eee52aa47575401035593411a69",
-      "metadata": { "kind": "document", "format": "text/plain", "...": "..." }
+      "metadata": {
+        "kind": "document",
+        "format": "text/plain"
+      }
     }
   ],
   "next_cursor": null,
@@ -640,14 +643,18 @@ curl -s http://127.0.0.1:7700/v1/documents/a86bf252232bcec2a7da314d11e4c6005918f
   "content_hash": "e3732cc41f646a4bc94bc3611b8b6fd9d7f31f1c192748d586f55b8e7e171fd2",
   "fetched_at": "2026-08-17T20:25:09Z",
   "normalized_text": "Meeting 2026-06-02: decided to adopt reciprocal rank fusion for combining dense and sparse retrieval results.",
-  "metadata": { "kind": "document", "format": "text/plain", "...": "..." }
+  "metadata": {
+    "kind": "document",
+    "format": "text/plain"
+  }
 }
 ```
 
 `normalized_text` is the document's reconstructed full text — always present in the response; there
 is no query parameter that omits it (the CLI's `document get --text` is purely a rendering choice on
-top of the same always-fetched text, specs/05-surfaces.md §2). `metadata` is the full `Metadata`
-enum, same shape as a search citation's `metadata` field
+top of the same always-fetched text, specs/05-surfaces.md §2). `metadata` is the tagged `Metadata`
+object and lists only the fields that have a value: a missing field means the document has none, and
+`kind` is always present. It has the same shape as a search citation's `metadata` field
 ([specs/02-domain-model.md](https://github.com/dokterbob/localdb/blob/main/specs/02-domain-model.md)
 §7).
 
@@ -1472,23 +1479,6 @@ A complete exact-text response (synthetic identifiers and scores; `dedup: "text"
         "content_hash": "document-hash-0"
       },
       "metadata": {
-        "title": null,
-        "description": null,
-        "publisher": null,
-        "date": null,
-        "type": null,
-        "format": null,
-        "identifier": null,
-        "source": null,
-        "language": null,
-        "coverage": null,
-        "rights": null,
-        "page_count": null,
-        "word_count": null,
-        "creator": [],
-        "subject": [],
-        "contributor": [],
-        "relation": [],
         "kind": "document"
       },
       "duplicates": [

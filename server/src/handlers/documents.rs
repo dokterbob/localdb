@@ -7,7 +7,7 @@ use axum_extra::extract::Query;
 use localdb_core::auth::Principal;
 use serde::{Deserialize, Serialize};
 
-use localdb_core::metadata::Metadata;
+use localdb_core::metadata::{serialize_emitted, Metadata};
 use localdb_core::DocumentInfo;
 
 use super::{default_limit, parse_cursor, parse_limit, PaginatedList};
@@ -25,6 +25,7 @@ pub struct DocumentRecord {
     pub content_hash: String,
     pub fetched_at: String,
     pub normalized_text: String,
+    #[serde(serialize_with = "serialize_emitted")]
     pub metadata: Metadata,
     pub date_original: Option<String>,
     pub date_parsed: Option<String>,

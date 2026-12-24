@@ -227,22 +227,7 @@ localdb search -s notes --json hybrid search
       "metadata": {
         "kind": "document",
         "title": "LanceDB notes",
-        "creator": [],
-        "subject": [],
-        "description": null,
-        "publisher": null,
-        "contributor": [],
-        "date": null,
-        "type": null,
-        "format": "text/markdown",
-        "identifier": null,
-        "source": null,
-        "language": null,
-        "relation": [],
-        "coverage": null,
-        "rights": null,
-        "page_count": null,
-        "word_count": null
+        "format": "text/markdown"
       }
     }
   ]

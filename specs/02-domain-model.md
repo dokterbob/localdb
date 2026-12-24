@@ -821,11 +821,11 @@ Every search hit, on every surface, resolves to the same citation structure:
 That's the shape of the field list distinctive to the block model; the full `Citation` also carries
 `chunk_id`, `store: {id, name}`, `heading_path`, `snippet` (complete representative chunk text), the
 full `score: {fused, dense, bm25}` breakdown, `provenance: {fetched_at, content_hash}`, and
-`metadata` (the tagged `Metadata` enum — Dublin Core base + resource-kind-specific fields, §7).
-There is no top-level `document_id`, `block_seq`, `block_kind`, or `span` — those are superseded by
-`resource_id`, the nested `block {seq, kind, page}`, `chunk_position {seq_in_block}`, and
-`location {span, window_block_seqs}` respectively. `window_block_seqs` is present only for
-message-window chunks (§2); absent otherwise.
+`metadata` (the tagged `Metadata` enum — Dublin Core base + resource-kind-specific fields, §7, in
+its emitted form: fields without a value are left out). There is no top-level `document_id`,
+`block_seq`, `block_kind`, or `span` — those are superseded by `resource_id`, the nested
+`block {seq, kind, page}`, `chunk_position {seq_in_block}`, and `location {span, window_block_seqs}`
+respectively. `window_block_seqs` is present only for message-window chunks (§2); absent otherwise.
 
 `block.page` is the 1-indexed page number for paginated source formats (today: PDF), copied from the
 originating block's `location.page` (§2b); absent for non-paginated formats and for chunks indexed
@@ -1031,6 +1031,23 @@ metadata fields.
 each resource record in libsql. The discriminant is the `Metadata` enum variant tag (e.g.
 `{"kind":"document","dublin_core":{...},"page_count":...}`).
 
+**Emitted form:** every result localdb emits — CLI `--json`, HTTP `/v1`, and MCP — leaves out the
+metadata fields that carry no value. The rule is the same on all three surfaces:
+
+- a field whose value is `null`, an empty list, or an empty object is omitted, and an object nested
+  inside metadata is reduced the same way first, so one left with no fields is omitted too;
+- every other value is kept, including `0`, `false`, and `""`; a non-empty list is kept whole;
+- `kind` is always present, so metadata without any value is `{"kind":"document"}`.
+
+Reading an absent field as "no value" (`None`, or the empty list) restores the same `Metadata`, so
+the emitted form loses nothing. The rule applies to the `metadata` object only: other nullable
+result fields (`title`, `score.bm25`, …) keep an explicit `null`.
+
+The stored `metadata_json` and the input of `metadata_hash` (`core::ids::compute_metadata_hash`)
+keep the full form, with explicit `null`s and empty lists. The two are separate on purpose: the hash
+covers the serialized bytes, so omitting fields there would make every indexed document look
+changed.
+
 **Metadata unification (#130):** the flat, parser-level `DocumentMetadata` struct (a bare 15-element
 Dublin Core struct that lived in the parser boundary and was easily confused with the same-named
 `DocumentMetadata` variant payload above) is retired. `ParsedDocument.metadata` is
@@ -1039,10 +1056,10 @@ exactly one Dublin-Core-shaped struct in the codebase, not two. Resources, chunk
 carry the tagged `Metadata` enum; nothing downstream of parsing sees the untagged flat form.
 
 **Reads (`document get`/`document list`, specs/05-surfaces.md §2, §3, §4):** CLI, HTTP, and MCP each
-surface a document's registry row plus this tagged `Metadata` verbatim. Because the write path
-already stored the enum in its tagged shape from the start, adding these read surfaces needed no
-rewrite of stored data — they are exactly the Resource-based reads this section's shape was already
-built to answer.
+surface a document's registry row, and the tagged `Metadata` in its emitted form wherever they
+include it (CLI `document list` does not). Because the write path already stored the enum in its
+tagged shape from the start, adding these read surfaces needed no rewrite of stored data — they are
+exactly the Resource-based reads this section's shape was already built to answer.
 
 ## 8. Extraction & parsing
 

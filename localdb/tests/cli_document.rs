@@ -828,3 +828,56 @@ fn document_get_daemon_sends_multiple_store_params_percent_encoded() {
         reqs
     );
 }
+
+/// `--json` metadata lists only the fields that have a value, on `document
+/// get` and on `search`, where a duplicate's differing metadata follows the
+/// same rule.
+#[test]
+fn json_results_omit_absent_metadata_fields() {
+    let dir = TempDir::new().unwrap();
+    write_default_config(&dir);
+    let passage = "The shared passage about rust programming.\n";
+    write_fixture_file(&dir, "docs", "plain.txt", passage);
+    let fixture = write_fixture_file(
+        &dir,
+        "docs",
+        "dated.md",
+        &format!("---\ndate: 2026-01-02\n---\n\n{passage}"),
+    );
+    store_with_indexed_dir(&dir, "s1", &fixture);
+
+    let run = |args: &[&str]| -> serde_json::Value {
+        let output = cmd_with_dir(&dir).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let assert_emitted = |metadata: &serde_json::Value| {
+        let fields = metadata.as_object().expect("a metadata object");
+        assert_eq!(fields["kind"], "document");
+        for (name, value) in fields {
+            assert!(
+                !value.is_null() && value != &serde_json::json!([]),
+                "{name}"
+            );
+        }
+    };
+
+    let mut dates = Vec::new();
+    for listed in document_list_json(&dir, &["--store", "s1"])["documents"]
+        .as_array()
+        .unwrap()
+    {
+        assert!(listed.get("metadata").is_none());
+        let document = run(&["--json", "document", "get", listed["id"].as_str().unwrap()]);
+        assert_emitted(&document["metadata"]);
+        dates.push(document["metadata"].get("date").cloned());
+    }
+    assert_eq!(dates.len(), 2);
+    assert!(dates.contains(&None));
+    assert!(dates.contains(&Some("2026-01-02".into())));
+
+    let found = run(&["--json", "--store", "s1", "search", "rust programming"]);
+    let representative = &found["citations"][0];
+    assert_emitted(&representative["metadata"]);
+    assert_emitted(&representative["duplicates"][0]["citation"]["metadata"]);
+}
