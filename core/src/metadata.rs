@@ -1,11 +1,16 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod emitted;
+
+pub use emitted::serialize_emitted;
+
 /// Dublin Core Metadata Element Set 1.1 (DCMES), all 15 elements.
 ///
 /// Base metadata shared by all resource kinds.
 /// See specs/02-domain-model.md §7.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = emitted::require_no_field)]
 pub struct DublinCoreMetadata {
     pub title: Option<String>,
     #[serde(default)]
@@ -27,7 +32,7 @@ pub struct DublinCoreMetadata {
     /// whole corpus on the first post-upgrade index run. See
     /// specs/02-domain-model.md §7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Where `date` came from, e.g. `front-matter`. Omitted when unknown.")]
+    #[schemars(description = "Where `date` came from, e.g. `front-matter`.")]
     pub date_source: Option<String>,
     pub r#type: Option<String>,
     pub format: Option<String>,
@@ -42,6 +47,7 @@ pub struct DublinCoreMetadata {
 
 /// Document-specific metadata (extends Dublin Core).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = emitted::require_no_field)]
 pub struct DocumentMetadata {
     #[serde(flatten)]
     pub dublin_core: DublinCoreMetadata,
@@ -51,6 +57,7 @@ pub struct DocumentMetadata {
 
 /// Conversation-specific metadata (extends Dublin Core).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = emitted::require_no_field)]
 pub struct ConversationMetadata {
     #[serde(flatten)]
     pub dublin_core: DublinCoreMetadata,
@@ -61,6 +68,7 @@ pub struct ConversationMetadata {
 
 /// Transcription-specific metadata (extends Dublin Core).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = emitted::require_no_field)]
 pub struct TranscriptionMetadata {
     #[serde(flatten)]
     pub dublin_core: DublinCoreMetadata,
@@ -76,7 +84,9 @@ pub struct TranscriptionMetadata {
 /// See specs/02-domain-model.md §7.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[schemars(description = "Dublin Core metadata plus fields specific to the resource's `kind`.")]
+#[schemars(
+    description = "Dublin Core metadata plus fields specific to the resource's `kind`. Fields without a value are omitted."
+)]
 pub enum Metadata {
     Document(DocumentMetadata),
     Conversation(ConversationMetadata),

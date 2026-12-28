@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{ContentId, UlidId};
-use crate::metadata::Metadata;
+use crate::metadata::{serialize_emitted, Metadata};
 use crate::types::Span;
 
 /// A store reference embedded in a citation.
@@ -125,7 +125,7 @@ pub struct Citation {
 
     /// Resource metadata (Dublin Core plus kind-specific fields), tagged by
     /// resource kind (`"kind":"document"|"conversation"|"transcription"`).
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_emitted")]
     pub metadata: Metadata,
 
     /// Other matching occurrences in ranked order.
@@ -210,7 +210,11 @@ pub struct CitationOccurrence {
     /// Resource metadata (Dublin Core plus kind-specific fields), tagged by
     /// resource kind (`"kind":"document"|"conversation"|"transcription"`).
     /// Omitted when equal to the representative's metadata.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_emitted"
+    )]
     pub metadata: Option<Metadata>,
 }
 

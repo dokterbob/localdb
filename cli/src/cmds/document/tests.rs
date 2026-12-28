@@ -253,6 +253,23 @@ fn document_get_result_from_daemon_json_rejects_malformed_metadata() {
     assert!(matches!(err, Error::Internal { .. }));
 }
 
+/// A daemon omits the metadata fields that have no value.
+#[test]
+fn document_get_result_from_daemon_json_reads_omitted_metadata_fields_as_absent() {
+    let raw = json!({
+        "id": "doc-1",
+        "uri": "/tmp/notes.md",
+        "store_id": "store-1",
+        "source_id": "source-1",
+        "content_hash": "abc123",
+        "fetched_at": "2026-01-01T00:00:00Z",
+        "normalized_text": "text",
+        "metadata": { "kind": "document" },
+    });
+    let result = document_get_result_from_daemon_json(&raw).unwrap();
+    assert_eq!(result.metadata, Metadata::default());
+}
+
 // --- document get: rendering ---
 
 fn sample_get_result(text: &str) -> DocumentGetResult {
@@ -369,6 +386,26 @@ fn document_get_result_json_dates_are_null_when_absent() {
     assert!(v["date_original"].is_null());
     assert!(v["date_parsed"].is_null());
     assert!(v["index_updated_at"].is_null());
+}
+
+#[test]
+fn document_get_result_json_omits_absent_metadata_fields() {
+    let mut doc = sample_get_result("body");
+    let v = document_get_result_json(&doc);
+    assert_eq!(
+        v["metadata"],
+        json!({
+            "kind": "document",
+            "title": "Dublin Title",
+            "creator": ["Alice", "Bob"],
+            "language": "en",
+            "page_count": 3,
+            "word_count": 42,
+        })
+    );
+    doc.metadata = Metadata::default();
+    let v = document_get_result_json(&doc);
+    assert_eq!(v["metadata"], json!({ "kind": "document" }));
 }
 
 // --- document list rendering: empty-scope messaging ---

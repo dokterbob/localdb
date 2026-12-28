@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use localdb_core::{
     citation::{Citation, CitationStore},
-    metadata::Metadata,
+    metadata::{serialize_emitted, Metadata},
     types::Span,
     DocumentInfo,
 };
@@ -65,6 +65,7 @@ pub struct DocumentResult {
     pub date_parsed: Option<String>,
     pub store: CitationStore,
     pub provenance: DocumentProvenance,
+    #[serde(serialize_with = "serialize_emitted")]
     pub metadata: Metadata,
     pub chunk_count: usize,
     /// Normalized text of the whole document.

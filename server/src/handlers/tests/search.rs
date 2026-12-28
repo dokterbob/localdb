@@ -484,3 +484,40 @@ async fn invalid_dedup_is_http_400_with_invalid_request() {
         );
     }
 }
+
+/// Metadata is written without its absent fields, on a representative and on
+/// a duplicate whose metadata differs from it.
+#[tokio::test]
+async fn search_omits_absent_metadata_fields() {
+    let (_dir, state) = make_state_with_fake_config().await;
+    let mut titled = localdb_core::metadata::Metadata::default();
+    titled.dublin_core_mut().title = Some("Titled".to_string());
+    for (store, metadata) in [("a", Default::default()), ("b", titled)] {
+        super::common::seed_chunk_in_store(
+            &state,
+            store,
+            SeedChunkInput {
+                chunk_id: store,
+                doc_id: store,
+                text: "shared hello",
+                uri: "file:///same.md",
+                metadata,
+            },
+        )
+        .await;
+    }
+    let app = super::common::build_router(state);
+    let body = search_page(&app, "hello", 5, None).await;
+
+    let representative = &body["citations"][0];
+    let duplicate = &representative["duplicates"][0]["citation"];
+    let mut emitted = [representative, duplicate].map(|citation| citation["metadata"].clone());
+    emitted.sort_by_key(|metadata| metadata.to_string().len());
+    assert_eq!(
+        emitted,
+        [
+            json!({"kind": "document"}),
+            json!({"kind": "document", "title": "Titled"}),
+        ]
+    );
+}
