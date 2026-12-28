@@ -4,25 +4,59 @@ All notable changes to this project are documented in this file.
 
 The format follows [Common Changelog](https://common-changelog.org).
 
-## [0.2.2] - 2026-12-28
+## [0.3.0-rc.1] - 2026-12-28
 
-### Changed
+Shared stores get authentication: the daemon and the MCP server now know who is asking, and
+non-loopback binds require it. Search collapses repeated passages into one ranked result with
+every occurrence cited, and the MCP tools return structured content. Release candidate: the
+Homebrew tap keeps serving 0.2.1 until the final 0.3.0.
 
-- Extract the locked section of refresh_cached_bearer ([#421](https://github.com/dokterbob/localdb/pull/421)) ([`d556d53`](https://github.com/dokterbob/localdb/commit/d556d53eaf6ebb7c5063fe9d79afccc388c8ab27))
-- Fetch the embedded ONNX Runtime from Microsoft's NuGet package ([#378](https://github.com/dokterbob/localdb/pull/378)) ([`ce553e1`](https://github.com/dokterbob/localdb/commit/ce553e1868cdbd2666947c1bcbba697866f6ed24))
-- Build on Intel Macs without the local ONNX backend ([#414](https://github.com/dokterbob/localdb/pull/414)) ([`226cbf1`](https://github.com/dokterbob/localdb/commit/226cbf1a36459bcae238ca2443c94f74b868ff21))
-- Move inline tests into sibling tests.rs files ([#373](https://github.com/dokterbob/localdb/pull/373)) ([`74398c3`](https://github.com/dokterbob/localdb/commit/74398c39f999017ebf399c569969eabf223e5c6d))
-- Authentication for localdb: OAuth2, users, per-store grants, invites ([#98](https://github.com/dokterbob/localdb/pull/98)) ([#150](https://github.com/dokterbob/localdb/pull/150)) ([`2dfddf4`](https://github.com/dokterbob/localdb/commit/2dfddf459bc26a8f61742b34f2090f91f2d02ce7))
-- Group exact search matches with compact occurrence citations ([#356](https://github.com/dokterbob/localdb/pull/356)) ([`3449f01`](https://github.com/dokterbob/localdb/commit/3449f01b587b541343d777b0bd47814d308deee2))
-- Accept a prerelease suffix in the --version format test ([#413](https://github.com/dokterbob/localdb/pull/413)) ([`87af3d3`](https://github.com/dokterbob/localdb/commit/87af3d3d1fb52aeacb65795c38f17a7344e2ac86))
-- Report missing credentials as not authenticated in daemon-attached commands ([#416](https://github.com/dokterbob/localdb/pull/416)) ([`fe9d217`](https://github.com/dokterbob/localdb/commit/fe9d217375f023b333a7c7cc324ac1cfe2cf5b69))
-- Run the macOS jobs on macos-26 and pin the macOS deployment target to 14.0 ([#420](https://github.com/dokterbob/localdb/pull/420)) ([`73afa03`](https://github.com/dokterbob/localdb/commit/73afa0390a6655d059510b8d03b184a588f769fe))
-- Return structured content from the MCP tools ([#425](https://github.com/dokterbob/localdb/pull/425)) ([`f338cdf`](https://github.com/dokterbob/localdb/commit/f338cdf665298d4da8eb1345dddf31ae3ed7182c))
-- Omit absent metadata fields from emitted results ([#428](https://github.com/dokterbob/localdb/pull/428)) ([`db5bac9`](https://github.com/dokterbob/localdb/commit/db5bac9f3b5ae47c5eedf3baf4e350810939cf6a))
+**Upgrading:** this release adds one schema migration (v9: the auth tables plus the built-in CLI
+OAuth client). Run `localdb db migrate` once — localdb never migrates on open and refuses with a
+hint until you do. Result `metadata` objects no longer list fields without a value; consumers that
+expected every key to be present need adjusting. The macOS binary now declares a minimum of
+macOS 14.0.
 
 ### Added
 
-- Add store set-visibility and store add --visibility ([#424](https://github.com/dokterbob/localdb/pull/424)) ([`0f0722e`](https://github.com/dokterbob/localdb/commit/0f0722ec2a2c28add17407f5699207ebe7e40905))
+- Authentication across CLI, HTTP and MCP: bearer tokens, OAuth authorization-code login with
+  PKCE (`localdb login` / `logout`), users and roles (`localdb user`), API keys (`localdb key`),
+  per-store grants (`store grant` / `revoke`) and open or approval-based invites
+  (`localdb invite`). `server.auth` defaults to `auto`: loopback stays trusted, any other bind
+  enforces, and `off` on a non-loopback bind is a startup error
+  ([#98](https://github.com/dokterbob/localdb/pull/98),
+  [#150](https://github.com/dokterbob/localdb/pull/150))
+- Store visibility from the CLI: `store add --visibility <private|shared>` and
+  `store set-visibility`, with `store list` showing it; `store grant` and `invite create --store`
+  on a private store now say how to proceed
+  ([#424](https://github.com/dokterbob/localdb/pull/424))
+- Passage grouping in search: repeated passages (equal stored text after Unicode and whitespace
+  normalization, or identical stored vectors) return as one ranked result with compact occurrence
+  citations; `--dedup off|text|text_and_vector` on CLI, HTTP and MCP
+  ([#356](https://github.com/dokterbob/localdb/pull/356))
+- MCP tools return `structuredContent` with a matching compact-JSON text block and advertise an
+  `outputSchema`; `search` drops its trailing human-readable rendering and its `content_length`
+  argument ([#425](https://github.com/dokterbob/localdb/pull/425))
+
+### Changed
+
+- Result `metadata` omits `null`, empty lists and empty objects on every surface (CLI `--json`,
+  HTTP, MCP); stored metadata and its hash keep the full form
+  ([#428](https://github.com/dokterbob/localdb/pull/428))
+- The embedded ONNX Runtime is fetched at build time from Microsoft's signed NuGet package
+  instead of the GitHub release assets that went away; same version, same sha256 verification
+  ([#378](https://github.com/dokterbob/localdb/pull/378))
+- Intel Macs build from source without the local ONNX backend (the pinned runtime ships no macOS
+  x64 library); CoreML remains, and errors no longer suggest a rebuild that cannot work
+  ([#414](https://github.com/dokterbob/localdb/pull/414))
+- The macOS deployment target is pinned to 14.0 for Rust and the C/C++ dependencies alike, and
+  macOS CI runs on `macos-26` ([#420](https://github.com/dokterbob/localdb/pull/420))
+
+### Fixed
+
+- Daemon-attached commands distinguish "no credential sent" and "`LOCALDB_API_KEY` rejected" from
+  "cached login rejected" instead of always advising `localdb login`; exit code 6 throughout
+  ([#416](https://github.com/dokterbob/localdb/pull/416))
 
 
 ## [0.2.1] - 2026-11-09
