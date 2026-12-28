@@ -18,7 +18,7 @@ mod tests;
 /// text.
 ///
 /// Internal to the read model — deliberately NOT `Serialize`. Each surface
-/// (HTTP `DocumentRecord`, MCP's `document_json`, the CLI's own rendering)
+/// (HTTP `DocumentRecord`, MCP's `DocumentResult`, the CLI's own rendering)
 /// keeps its own wire shape built from this.
 #[derive(Debug)]
 pub struct DocumentDetail {

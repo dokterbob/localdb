@@ -32,10 +32,10 @@ use super::AvailableStore;
 /// being queried (a federated/mismatched-data guard). An unscoped lookup
 /// (`store_id: None`) that matches in more than one store returns the same
 /// cross-store ambiguity error the real `store-libsql` backend returns,
-/// mirroring the trait's documented contract. `list_documents` and every
-/// store/source-registry method are `unimplemented!()` — this double only
-/// backs `get_document_detail`'s two calls, `find_document` and
-/// `retrieval_store`.
+/// mirroring the trait's documented contract. `list_documents` and
+/// `count_documents` read the same rows through the store's own
+/// `list_indexed_documents`. Every store/source-registry method is
+/// `unimplemented!()`: no read-only tool calls one.
 pub struct StoresBackend {
     stores: Vec<AvailableStore>,
 }
@@ -46,6 +46,25 @@ impl StoresBackend {
         Self {
             stores: stores.to_vec(),
         }
+    }
+
+    /// Every document in `store_id`, ordered by `uri`, optionally filtered to
+    /// one source.
+    async fn documents(
+        &self,
+        store_id: &str,
+        source_id: Option<&str>,
+    ) -> Result<Vec<DocumentInfo>, Error> {
+        let mut documents = Vec::new();
+        for store in self.stores.iter().filter(|s| s.descriptor.id == store_id) {
+            for record in store.store.list_indexed_documents().await? {
+                if source_id.is_none_or(|id| id == record.source_id) {
+                    documents.extend(lookup_in_store(store, &record.resource_id).await?);
+                }
+            }
+        }
+        documents.sort_by(|a, b| a.uri.cmp(&b.uri));
+        Ok(documents)
     }
 }
 
@@ -59,38 +78,38 @@ impl StoreBackend for StoresBackend {
     }
 
     async fn upsert_store(&self, _store: &StoreRow) -> Result<(), Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn delete_store(&self, _id: &str) -> Result<bool, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn get_store(&self, _id: &str) -> Result<Option<StoreRow>, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn get_store_by_name(&self, _name: &str) -> Result<Option<StoreRow>, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn list_stores(&self) -> Result<Vec<StoreRow>, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn upsert_source(&self, _source: &SourceRow) -> Result<(), Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn delete_source(&self, _id: &str) -> Result<bool, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn get_source(&self, _id: &str) -> Result<Option<SourceRow>, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn list_sources(&self, _store_id: &str) -> Result<Vec<SourceRow>, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
     async fn find_source_by_root_or_url(
         &self,
         _value: &str,
         _store_id: &str,
     ) -> Result<Option<SourceRow>, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
 
     async fn update_source_feed_cache(
@@ -100,7 +119,7 @@ impl StoreBackend for StoresBackend {
         _feed_last_modified: Option<&str>,
         _feed_inputs_digest: Option<&str>,
     ) -> Result<bool, Error> {
-        unimplemented!("not exercised via get_document")
+        unimplemented!("not exercised by any tool")
     }
 
     async fn find_document(
@@ -145,24 +164,21 @@ impl StoreBackend for StoresBackend {
 
     async fn list_documents(
         &self,
-        _store_id: &str,
-        _source_id: Option<&str>,
-        _limit: Option<usize>,
-        _offset: usize,
+        store_id: &str,
+        source_id: Option<&str>,
+        limit: Option<usize>,
+        offset: usize,
     ) -> Result<Vec<DocumentInfo>, Error> {
-        unimplemented!(
-            "not exercised via get_document; see tools/tests/list_documents.rs's own backend"
-        )
+        let documents = self.documents(store_id, source_id).await?;
+        Ok(documents
+            .into_iter()
+            .skip(offset)
+            .take(limit.unwrap_or(usize::MAX))
+            .collect())
     }
 
-    async fn count_documents(
-        &self,
-        _store_id: &str,
-        _source_id: Option<&str>,
-    ) -> Result<u64, Error> {
-        unimplemented!(
-            "not exercised via get_document; see tools/tests/list_documents.rs's own backend"
-        )
+    async fn count_documents(&self, store_id: &str, source_id: Option<&str>) -> Result<u64, Error> {
+        Ok(self.documents(store_id, source_id).await?.len() as u64)
     }
 
     async fn retrieval_store(&self, store_id: &str) -> Result<Arc<dyn RetrievalStore>, Error> {

@@ -76,10 +76,11 @@ When localdb is registered as an MCP server (`localdb mcp` over stdio, or HTTP a
 running `localdb serve` daemon), five read-only tools are available:
 
 ```
-search(query: string, stores?: string[], limit?: int, content_length?: int, ...filters)
-  → citations array (same shape as CLI --json). Filters include mime, path (URI
-    prefix), and added/modified/document date bounds (RFC 3339, partial dates,
-    or relative durations like "7d").
+search(query: string, stores?: string[], limit?: int, dedup?: string, ...filters)
+  → { citations, total_candidates, total_results }; each citation has the
+    CLI --json shape. Filters include mime, path (URI prefix), and
+    added/modified/document date bounds (RFC 3339, partial dates, or relative
+    durations like "7d").
 
 get_document(id: string, store?: string)
   → { resource_id, uri, text, title, chunk_count, provenance, store, metadata }
@@ -101,10 +102,16 @@ list_documents(store: string, source?: string, offset?: int, limit?: int)
     unlike the optional store/stores everywhere else).
 ```
 
-Tool results are returned as a `text` content item whose `text` field contains pretty-printed JSON.
-All tools are read-only in v1 — `--allow-write` is accepted but registers no writing tools yet. If
-`localdb serve` is already running, `localdb mcp` proxies to its `/mcp` route automatically rather
-than conflicting with it.
+Successful results carry the JSON object as `structuredContent` (described by each tool's
+`outputSchema`) and the same object as compact JSON in a single `text` content item. Errors localdb
+raises itself (unknown store, not-found document, out-of-range `limit`, …) set `isError` and carry
+`{"error":{"code","message"}}` as text only. A missing required argument or one of the wrong type
+also sets `isError`, but its text is plain (`failed to deserialize parameters: …`), and an unknown
+tool name is a JSON-RPC error. A daemon running localdb 0.2.1 or earlier returns text only, and its
+`search` text continues after the JSON with a `---` line and a prose rendering. All tools are
+read-only in v1 — `--allow-write` is accepted but registers no writing tools yet. If `localdb serve`
+is already running, `localdb mcp` proxies to its `/mcp` route automatically rather than conflicting
+with it.
 
 ---
 

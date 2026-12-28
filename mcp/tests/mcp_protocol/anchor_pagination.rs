@@ -2,12 +2,13 @@
 //! `anchor_block_seq`, centered windows, edge clamping, and mutual
 //! exclusivity with `offset`.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::harness::{
     call_tool, client_for, make_handler_with_block_seq_gaps, make_handler_with_multichunk_doc,
-    make_handler_with_sequential_chunks, text_of,
+    make_handler_with_sequential_chunks,
 };
+use crate::support::json_of;
 
 /// Reproduces the spec's worked example verbatim (specs/05-surfaces.md
 /// §4.1): 20 chunks (one per block, `block_seq` 0-19), `anchor_chunk_id` at
@@ -29,8 +30,7 @@ async fn test_get_chunks_anchor_chunk_id_centered_window_spec_example() {
     .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["total_chunks"], 20);
     assert_eq!(parsed["offset"], 8);
     assert_eq!(parsed["limit"], 5);
@@ -62,8 +62,7 @@ async fn test_get_chunks_anchor_block_seq_centered_window_matches_chunk_id() {
     .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["offset"], 8);
     assert_eq!(parsed["anchor_index"], 2);
     assert_eq!(parsed["chunks"][2]["chunk_id"], ids[10]);
@@ -86,8 +85,7 @@ async fn test_get_chunks_anchor_limit_greater_than_total_clamps_to_whole_list() 
     .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["total_chunks"], 20);
     assert_eq!(parsed["offset"], 0);
     assert_eq!(parsed["returned"], 20);
@@ -112,8 +110,7 @@ async fn test_get_chunks_anchor_clamps_at_start() {
     .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["offset"], 0, "window must clamp at the start");
     assert_eq!(
         parsed["returned"], 5,
@@ -140,8 +137,7 @@ async fn test_get_chunks_anchor_clamps_at_end() {
     .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["offset"], 15, "window must clamp at the end");
     assert_eq!(
         parsed["returned"], 5,
@@ -165,8 +161,7 @@ async fn test_get_chunks_anchor_chunk_id_unknown_is_chunk_not_found() {
     .expect("call succeeds at the protocol level");
     assert_eq!(result.is_error, Some(true));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "chunk_not_found");
 }
 
@@ -185,8 +180,7 @@ async fn test_get_chunks_anchor_block_seq_past_end_is_chunk_not_found() {
     .expect("call succeeds at the protocol level");
     assert_eq!(result.is_error, Some(true));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "chunk_not_found");
 }
 
@@ -210,8 +204,7 @@ async fn test_get_chunks_anchor_block_seq_lower_bound_and_tie_break() {
     .await
     .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["total_chunks"], 5);
     let chunks = parsed["chunks"].as_array().unwrap();
     let anchor_idx = parsed["anchor_index"].as_u64().unwrap() as usize;
@@ -231,8 +224,7 @@ async fn test_get_chunks_anchor_block_seq_lower_bound_and_tie_break() {
     .await
     .expect("get_chunks succeeds");
     assert_eq!(result2.is_error, Some(false));
-    let text2 = text_of(&result2);
-    let parsed2: Value = serde_json::from_str(&text2).unwrap();
+    let parsed2 = json_of(&result2);
     let chunks2 = parsed2["chunks"].as_array().unwrap();
     let anchor_idx2 = parsed2["anchor_index"].as_u64().unwrap() as usize;
     assert_eq!(chunks2[anchor_idx2]["text"], "b5-0");
@@ -249,8 +241,7 @@ async fn test_get_chunks_anchor_index_null_in_offset_mode() {
         .expect("get_chunks succeeds");
     assert_eq!(result.is_error, Some(false));
 
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert!(
         parsed["anchor_index"].is_null(),
         "anchor_index must be null in plain-offset mode"
@@ -272,8 +263,7 @@ async fn test_get_chunks_offset_and_anchor_chunk_id_mutually_exclusive() {
     .await
     .expect("call succeeds at the protocol level");
     assert_eq!(result.is_error, Some(true));
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "invalid_request");
 }
 
@@ -292,8 +282,7 @@ async fn test_get_chunks_offset_and_anchor_block_seq_mutually_exclusive() {
     .await
     .expect("call succeeds at the protocol level");
     assert_eq!(result.is_error, Some(true));
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "invalid_request");
 }
 
@@ -312,7 +301,6 @@ async fn test_get_chunks_anchor_chunk_id_and_anchor_block_seq_mutually_exclusive
     .await
     .expect("call succeeds at the protocol level");
     assert_eq!(result.is_error, Some(true));
-    let text = text_of(&result);
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed = json_of(&result);
     assert_eq!(parsed["error"]["code"].as_str().unwrap(), "invalid_request");
 }

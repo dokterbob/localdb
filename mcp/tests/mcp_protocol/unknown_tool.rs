@@ -11,8 +11,8 @@ use crate::harness::{call_tool, client_for, make_handler_with_one_store};
 /// T18 (changed expectation): calling an unregistered tool name is now
 /// dispatched by rmcp's own macro-generated `call_tool`, which returns a
 /// protocol-level error rather than the old hand-written tool-level
-/// `CallToolResult::error("unknown tool '...'")`. Confirmed against rmcp
-/// 1.8.0 source (`handler/server/router/tool.rs`): unmatched names return
+/// `CallToolResult::error("unknown tool '...'")`. Confirmed against the
+/// rmcp source (`handler/server/router/tool.rs`): unmatched names return
 /// `ErrorData::invalid_params("tool not found", None)`.
 #[tokio::test]
 async fn test_unknown_tool_call() {

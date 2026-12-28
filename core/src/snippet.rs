@@ -1,12 +1,12 @@
 //! Boundary-aware snippet truncation.
 //!
-//! Search snippets are truncated for display (MCP text rendering, CLI
-//! `--content-length`) at a configurable soft cap. A naive `.chars().take(n)`
+//! Search snippets are truncated for display (the CLI's `--content-length`)
+//! at a configurable soft cap. A naive `.chars().take(n)`
 //! hard cut regularly lands mid-word or mid-sentence, which reads badly and
 //! can even split a multi-byte grapheme cluster awkwardly across the visual
 //! cut. [`truncate_snippet`] instead snaps the cut point to the nearest
 //! natural boundary — paragraph, sentence, then word — before falling back
-//! to a hard character-boundary cut, per specs/05-surfaces.md §4.
+//! to a hard character-boundary cut, per specs/05-surfaces.md §2.
 
 /// Returns the largest byte index ≤ `index` that is a valid UTF-8 char boundary.
 ///
