@@ -377,24 +377,9 @@ fn invite_create_with_a_repeated_store_reports_it_once_direct_db() {
     let dir = TempDir::new().unwrap();
     write_default_config(&dir);
     cmd_with_dir(&dir)
-        .args(["store", "add", "team"])
+        .args(["store", "add", "team", "--visibility", "shared"])
         .assert()
         .success();
-    let db_path = dir.path().join("data").join("localdb.db");
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let db = libsql::Builder::new_local(db_path.to_str().unwrap())
-            .build()
-            .await
-            .unwrap();
-        db.connect()
-            .unwrap()
-            .execute(
-                "UPDATE stores SET visibility = 'shared' WHERE name = 'team'",
-                (),
-            )
-            .await
-            .unwrap();
-    });
 
     let output = cmd_with_dir(&dir)
         .args([
@@ -429,8 +414,7 @@ fn invite_create_with_a_repeated_store_reports_it_once_direct_db() {
 /// /v1/invites/redeem` / `localdb login --invite`, covered end to end by
 /// `server/tests/invites.rs` and `cli/src/cmds/login.rs`'s
 /// `perform_invite_login_closed_mode_*` tests). This reaches around the CLI
-/// surface the same way `set_store_visibility` does in `auth_cli.rs`, to
-/// get a pending request in place for `invite approve|deny|requests`
+/// surface to get a pending request in place for `invite approve|deny|requests`
 /// (direct-DB path) to act on.
 fn insert_pending_access_request(dir: &TempDir, invite_id: &str, request_id: &str, name: &str) {
     let db_path = dir.path().join("data").join("localdb.db");

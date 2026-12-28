@@ -259,7 +259,7 @@ async fn tmp_app_db(dir: &TempDir) -> AppDb {
 }
 
 fn test_store_row(name: &str, db: &AppDb) -> StoreRow {
-    crate::app_db::default_store_row(name, db).unwrap()
+    crate::app_db::default_store_row(name, localdb_core::StoreVisibility::Private, db).unwrap()
 }
 
 fn test_source_row(store_id: &str) -> SourceRow {

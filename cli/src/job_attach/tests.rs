@@ -10,7 +10,7 @@ use axum::Router;
 use tempfile::TempDir;
 
 use localdb_core::config::schema::RawConfig;
-use localdb_core::{SourceKind, SourceRow};
+use localdb_core::{SourceKind, SourceRow, StoreVisibility};
 
 use crate::app_db::{load_config_scaffolded, open_app_db_or_exit};
 use crate::cmds::store::run_store_add_async;
@@ -104,7 +104,7 @@ async fn test_config_and_db() -> (TempDir, ConfigLoader, crate::app_db::AppDb, C
 #[tokio::test]
 async fn run_embedded_store_job_reports_an_unresolvable_scope_strict_and_warn() {
     let (_dir, config_loader, db, ctx) = test_config_and_db().await;
-    run_store_add_async(&ctx, "docs").await;
+    run_store_add_async(&ctx, "docs", StoreVisibility::Private).await;
     let store = db
         .backend()
         .get_store_by_name("docs")
@@ -194,7 +194,7 @@ async fn run_embedded_store_job_warns_and_continues_on_an_invalid_chunker_preset
         .await;
 
     let (_dir, config_loader, db, ctx) = test_config_and_db().await;
-    run_store_add_async(&ctx, "docs").await;
+    run_store_add_async(&ctx, "docs", StoreVisibility::Private).await;
     let store = db
         .backend()
         .get_store_by_name("docs")

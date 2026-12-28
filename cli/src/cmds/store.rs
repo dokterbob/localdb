@@ -1,5 +1,8 @@
 use crate::daemon_client::{probe_daemon, DaemonState};
-use localdb_core::{config::loader::ConfigLoader, Error};
+use localdb_core::{
+    config::loader::ConfigLoader, store_factory::set_store_visibility, Error, StoreRow,
+    StoreVisibility,
+};
 use serde_json::json;
 
 use crate::{
@@ -7,7 +10,7 @@ use crate::{
         apply_daemon_store_scope, default_store_row, load_config_lenient, load_config_scaffolded,
         open_app_db_lenient_or_exit, open_app_db_or_exit, reject_store_flag,
         resolve_store_scope_inner, AppDb, StoreScopePolicy, STORE_ADD_REJECT_MESSAGE,
-        STORE_REMOVE_REJECT_MESSAGE,
+        STORE_REMOVE_REJECT_MESSAGE, STORE_SET_VISIBILITY_REJECT_MESSAGE,
     },
     command_table::{dispatch, DaemonAwareCommand},
     daemon_client::{daemon_request_async, encode_path_segment, walk_daemon_pages, CliContext},
@@ -16,25 +19,68 @@ use crate::{
     },
 };
 
+/// The store `store add` created or `store set-visibility` changed — rendered
+/// identically regardless of transport: mode is not part of the result.
+pub(crate) struct StoreOutcome {
+    pub(crate) name: String,
+    pub(crate) id: String,
+    pub(crate) visibility: String,
+}
+
+impl StoreOutcome {
+    /// Read the store out of a daemon's response. The daemon is the
+    /// authority on what it stored; `name` and `visibility` are what was
+    /// asked for, reported when a successful response omits them.
+    fn from_daemon(
+        body: &serde_json::Value,
+        name: &str,
+        visibility: &StoreVisibility,
+    ) -> Result<Self, Error> {
+        let field = |key: &str| body.get(key).and_then(|v| v.as_str());
+        let id = field("id").ok_or_else(|| Error::Internal {
+            message: "the daemon's response for the store is missing 'id'".to_string(),
+            correlation_id: "daemon_store_shape".to_string(),
+        })?;
+        Ok(Self {
+            name: field("name").unwrap_or(name).to_string(),
+            id: id.to_string(),
+            visibility: field("visibility")
+                .unwrap_or(visibility_to_string(visibility))
+                .to_string(),
+        })
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        json!({
+            "status": "ok",
+            "name": self.name,
+            "id": self.id,
+            "visibility": self.visibility,
+        })
+    }
+}
+
+impl From<StoreRow> for StoreOutcome {
+    fn from(row: StoreRow) -> Self {
+        Self {
+            visibility: visibility_to_string(&row.visibility).to_string(),
+            name: row.name,
+            id: row.id,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // store add
 // ---------------------------------------------------------------------------
 
-/// The mode-agnostic result of `store add` — rendered identically regardless
-/// of transport (issue #187 stage 5). The daemon-only `(via daemon)` suffix
-/// the old hand-written branch printed is gone: mode is not part of the
-/// result.
-pub(crate) struct StoreAddOutcome {
-    pub(crate) name: String,
-    pub(crate) id: String,
-}
-
 pub(crate) struct StoreAddCmd<'a> {
     pub(crate) name: &'a str,
+    pub(crate) visibility: StoreVisibility,
 }
 
 impl DaemonAwareCommand for StoreAddCmd<'_> {
-    type Outcome = StoreAddOutcome;
+    type Outcome = StoreOutcome;
 
     // `store add` names its store as a positional argument; `--store` is
     // rejected outright before `dispatch` ever runs (see `run_store_add_async`
@@ -44,23 +90,14 @@ impl DaemonAwareCommand for StoreAddCmd<'_> {
 
     async fn run_daemon(&self, ctx: &CliContext, base_url: &str) -> Result<Self::Outcome, Error> {
         let url = format!("{base_url}/v1/stores");
-        let body = json!({ "name": self.name, "visibility": "private", "backend": "libsql" });
+        let body = json!({
+            "name": self.name,
+            "visibility": visibility_to_string(&self.visibility),
+            "backend": "libsql",
+        });
         let v =
             daemon_request_async(ctx, base_url, reqwest::Method::POST, &url, Some(body)).await?;
-        let name = v
-            .get("name")
-            .and_then(|n| n.as_str())
-            .unwrap_or(self.name)
-            .to_string();
-        let id = v
-            .get("id")
-            .and_then(|i| i.as_str())
-            .ok_or_else(|| Error::Internal {
-                message: "daemon store-add response missing 'id'".to_string(),
-                correlation_id: "daemon_store_add_shape".to_string(),
-            })?
-            .to_string();
-        Ok(StoreAddOutcome { name, id })
+        StoreOutcome::from_daemon(&v, self.name, &self.visibility)
     }
 
     async fn run_embedded(
@@ -75,30 +112,27 @@ impl DaemonAwareCommand for StoreAddCmd<'_> {
             });
         }
 
-        let store = default_store_row(self.name, db)?;
+        let store = default_store_row(self.name, self.visibility.clone(), db)?;
         db.backend().upsert_store(&store).await?;
-        Ok(StoreAddOutcome {
-            name: self.name.to_string(),
-            id: store.id,
-        })
+        Ok(store.into())
     }
 }
 
-fn render_store_add(outcome: StoreAddOutcome, json_mode: bool) {
+fn render_store_add(outcome: StoreOutcome, json_mode: bool) {
     if json_mode {
-        print_json(&json!({ "status": "ok", "name": outcome.name, "id": outcome.id }));
+        print_json(&outcome.to_json());
     } else {
         println!("Added store: {}", outcome.name);
     }
 }
 
-/// `localdb store add <name>`
-pub fn run_store_add(ctx: &CliContext, name: &str) {
+/// `localdb store add <name> [--visibility <private|shared>]`
+pub fn run_store_add(ctx: &CliContext, name: &str, visibility: StoreVisibility) {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    rt.block_on(run_store_add_async(ctx, name));
+    rt.block_on(run_store_add_async(ctx, name, visibility));
 }
 
-pub(crate) async fn run_store_add_async(ctx: &CliContext, name: &str) {
+pub(crate) async fn run_store_add_async(ctx: &CliContext, name: &str, visibility: StoreVisibility) {
     // specs/05-surfaces.md §2.2: the store this command acts on is its
     // positional argument, so `-s` has nothing to select. It used to be
     // silently ignored — `localdb -s books store add x` created `x`, not
@@ -111,9 +145,12 @@ pub(crate) async fn run_store_add_async(ctx: &CliContext, name: &str) {
     }
 
     let config_loader = load_config_scaffolded(ctx).await;
-    let outcome = dispatch(&StoreAddCmd { name }, ctx, &config_loader, || {
-        open_app_db_or_exit(ctx, &config_loader)
-    })
+    let outcome = dispatch(
+        &StoreAddCmd { name, visibility },
+        ctx,
+        &config_loader,
+        || open_app_db_or_exit(ctx, &config_loader),
+    )
     .await;
     render_store_add(outcome, ctx.json);
 }
@@ -206,9 +243,15 @@ fn render_store_list(outcome: Vec<StoreListEntry>, json_mode: bool) {
         println!("No stores.");
     } else {
         for s in &outcome {
-            println!("{} [{}]", s.name, s.backend);
+            println!("{}", store_list_line(s));
         }
     }
+}
+
+/// One `store list` line: the visibility decides whether a store can be
+/// granted, so it is shown without `--json`.
+fn store_list_line(entry: &StoreListEntry) -> String {
+    format!("{} [{}] {}", entry.name, entry.backend, entry.visibility)
 }
 
 /// `localdb store list`
@@ -327,6 +370,73 @@ pub(crate) async fn run_store_remove_async(ctx: &CliContext, name: &str) {
     })
     .await;
     render_store_remove(outcome, ctx.json);
+}
+
+// ---------------------------------------------------------------------------
+// store set-visibility
+// ---------------------------------------------------------------------------
+
+pub(crate) struct StoreSetVisibilityCmd<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) visibility: StoreVisibility,
+}
+
+impl DaemonAwareCommand for StoreSetVisibilityCmd<'_> {
+    type Outcome = StoreOutcome;
+
+    // The store is a positional argument; `--store` is rejected before
+    // `dispatch` runs (see `run_store_set_visibility_async`), so no variant
+    // here is ever consulted.
+    const SCOPE_POLICY: StoreScopePolicy = StoreScopePolicy::AllStores;
+
+    async fn run_daemon(&self, ctx: &CliContext, base_url: &str) -> Result<Self::Outcome, Error> {
+        let url = format!("{base_url}/v1/stores/{}", encode_path_segment(self.name));
+        let body = json!({ "visibility": visibility_to_string(&self.visibility) });
+        let v =
+            daemon_request_async(ctx, base_url, reqwest::Method::PATCH, &url, Some(body)).await?;
+        StoreOutcome::from_daemon(&v, self.name, &self.visibility)
+    }
+
+    async fn run_embedded(
+        &self,
+        _ctx: &CliContext,
+        _config_loader: &ConfigLoader,
+        db: &AppDb,
+    ) -> Result<Self::Outcome, Error> {
+        let row = set_store_visibility(db.backend(), self.name, self.visibility.clone()).await?;
+        Ok(row.into())
+    }
+}
+
+fn set_visibility_line(outcome: &StoreOutcome) -> String {
+    format!("Store '{}' is now {}", outcome.name, outcome.visibility)
+}
+
+/// `localdb store set-visibility <store> <private|shared>`
+pub fn run_store_set_visibility(ctx: &CliContext, name: &str, visibility: StoreVisibility) {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(run_store_set_visibility_async(ctx, name, visibility));
+}
+
+async fn run_store_set_visibility_async(ctx: &CliContext, name: &str, visibility: StoreVisibility) {
+    // Both checks run before any config is scaffolded or daemon contacted, so
+    // a misused flag or an impossible name never has a side effect.
+    reject_store_flag(ctx, STORE_SET_VISIBILITY_REJECT_MESSAGE);
+    if let Err(e) = validate_store_name(name) {
+        exit_err(&e, ctx.json);
+    }
+
+    let config_loader = load_config_scaffolded(ctx).await;
+    let command = StoreSetVisibilityCmd { name, visibility };
+    let outcome = dispatch(&command, ctx, &config_loader, || {
+        open_app_db_or_exit(ctx, &config_loader)
+    })
+    .await;
+    if ctx.json {
+        print_json(&outcome.to_json());
+    } else {
+        println!("{}", set_visibility_line(&outcome));
+    }
 }
 
 /// `localdb store grant <store> <user>`
@@ -508,3 +618,6 @@ async fn resolve_user_direct_db(
         Err(e) => exit_err(&e, ctx.json),
     }
 }
+
+#[cfg(test)]
+mod tests;

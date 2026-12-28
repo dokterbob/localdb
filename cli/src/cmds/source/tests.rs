@@ -338,6 +338,7 @@ fn source_to_json_value_path_has_no_refresh_field() {
 async fn source_add_across_two_stores_builds_embedder_once() {
     use crate::cmds::index::{EMBEDDER_BUILD_COUNT, EMBEDDER_BUILD_COUNT_TEST_LOCK};
     use crate::cmds::store::run_store_add_async;
+    use localdb_core::StoreVisibility;
     use std::sync::atomic::Ordering;
     use tempfile::TempDir;
 
@@ -377,8 +378,8 @@ async fn source_add_across_two_stores_builds_embedder_once() {
     };
     // Pre-create both stores: `source add`'s explicit `--store` scope
     // requires them to already exist (`resolve_store_scope_inner`).
-    run_store_add_async(&base_ctx, "a").await;
-    run_store_add_async(&base_ctx, "b").await;
+    run_store_add_async(&base_ctx, "a", StoreVisibility::Private).await;
+    run_store_add_async(&base_ctx, "b", StoreVisibility::Private).await;
 
     // Reset just before the call under test: safe against `cargo
     // test`'s parallel test threads only because `_embedder_count_guard`

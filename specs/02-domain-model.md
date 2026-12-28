@@ -27,13 +27,13 @@ chunks span multiple `Message`/`Segment` blocks.
 
 A named knowledge base. Unit of sharing, access control, indexing policy, and federation.
 
-| Field        | Notes                                                                                                                           |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `id`         | Stable ULID, minted at creation; never reused.                                                                                  |
-| `name`       | Human-readable, unique per instance.                                                                                            |
-| `visibility` | `private` \| `shared`. MVP: only `private` functional; field exists from day one ([01-architecture.md](01-architecture.md) §5). |
-| `backend`    | Backend kind + connection info; default `libsql`.                                                                               |
-| `indexing`   | Indexing policy: `{chunking, embedding, parsers}` as one unit ([03-config.md](03-config.md) §2).                                |
+| Field        | Notes                                                                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | Stable ULID, minted at creation; never reused.                                                                                                                                  |
+| `name`       | Human-readable, unique per instance.                                                                                                                                            |
+| `visibility` | `private` \| `shared`. `private` (the default) is readable by admins only; `shared` is also readable by members holding a `StoreGrant` ([05-surfaces.md](05-surfaces.md) §3.1). |
+| `backend`    | Backend kind + connection info; default `libsql`.                                                                                                                               |
+| `indexing`   | Indexing policy: `{chunking, embedding, parsers}` as one unit ([03-config.md](03-config.md) §2).                                                                                |
 
 Access control is expressed by `StoreGrant` rows, not a field on `Store` (D7, see `StoreGrant` below
 and [05-surfaces.md](05-surfaces.md) §3.1).
@@ -706,7 +706,9 @@ well as browser login.
 ### StoreGrant
 
 A normalized row granting one user read access to one `shared`-visibility store (D7). Grants on
-`private` stores are rejected — `private` stores are admin-only and ungrantable.
+`private` stores are rejected — `private` stores are admin-only and ungrantable. A grant made while
+the store was `shared` survives the store going `private`: it gives no access until the store is
+`shared` again.
 
 Grants reference the store by its id (`stores(id)`, `ON DELETE CASCADE`), never its name. A store's
 id is minted once and never reused, so deleting a store deletes its grants, and a store later

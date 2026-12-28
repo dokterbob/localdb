@@ -867,29 +867,15 @@ impl AppState {
     ///
     /// Returns `Error::StoreNotFound` if the store doesn't exist.
     pub async fn update_store(&self, name: &str, visibility: Option<&str>) -> Result<(), Error> {
-        let row = self
-            .inner
-            .backend
-            .get_store_by_name(name)
-            .await?
-            .ok_or_else(|| Error::StoreNotFound {
-                id: name.to_string(),
+        self.store_row(name).await?;
+        let Some(requested) = visibility else {
+            return Ok(());
+        };
+        let visibility =
+            StoreVisibility::parse(requested).ok_or_else(|| Error::InvalidRequest {
+                message: format!("unknown visibility '{requested}'"),
             })?;
-        let vis_new = match (visibility, &row.visibility) {
-            (Some("shared"), _) => StoreVisibility::Shared,
-            (Some("private"), _) => StoreVisibility::Private,
-            (Some(other), _) => {
-                return Err(Error::InvalidRequest {
-                    message: format!("unknown visibility '{other}'"),
-                })
-            }
-            (None, v) => v.clone(),
-        };
-        let updated = StoreRow {
-            visibility: vis_new,
-            ..row
-        };
-        self.inner.backend.upsert_store(&updated).await?;
+        store_factory::set_store_visibility(self.backend(), name, visibility).await?;
         Ok(())
     }
 }

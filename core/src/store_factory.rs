@@ -1,4 +1,4 @@
-use crate::backend::StoreRow;
+use crate::backend::{StoreBackend, StoreRow};
 use crate::config::schema::IndexingPolicyConfig;
 use crate::error::Error;
 use crate::ids::new_ulid;
@@ -23,6 +23,29 @@ pub fn default_store_row(
         policy_version: policy_version.to_string(),
         created_at: now_rfc3339(),
     })
+}
+
+/// Set the visibility of the store named `name`, leaving every other field
+/// as it is, and return the resulting row. Setting the value the store
+/// already has succeeds; an unknown name is `Error::StoreNotFound`.
+///
+/// Grants and invites are not touched: access is evaluated against the
+/// store's visibility on every request, so those of a store made private are
+/// inert until it is shared again.
+pub async fn set_store_visibility(
+    backend: &dyn StoreBackend,
+    name: &str,
+    visibility: StoreVisibility,
+) -> Result<StoreRow, Error> {
+    let row = backend
+        .get_store_by_name(name)
+        .await?
+        .ok_or_else(|| Error::StoreNotFound {
+            id: name.to_string(),
+        })?;
+    let updated = StoreRow { visibility, ..row };
+    backend.upsert_store(&updated).await?;
+    Ok(updated)
 }
 
 #[cfg(test)]

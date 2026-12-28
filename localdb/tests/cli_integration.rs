@@ -141,7 +141,7 @@ fn version_flag() {
         .stdout(predicate::str::contains("localdb"));
 }
 
-/// `localdb store --help` must list add/list/remove.
+/// `localdb store --help` must list add/list/remove/set-visibility.
 #[test]
 fn store_subcommand_help() {
     cmd()
@@ -150,7 +150,8 @@ fn store_subcommand_help() {
         .success()
         .stdout(predicate::str::contains("add"))
         .stdout(predicate::str::contains("list"))
-        .stdout(predicate::str::contains("remove"));
+        .stdout(predicate::str::contains("remove"))
+        .stdout(predicate::str::contains("set-visibility"));
 }
 
 /// `localdb source --help` must list add/list/remove.

@@ -30,7 +30,7 @@ async fn tmp_app_db(dir: &TempDir) -> AppDb {
 }
 
 fn test_store_row(name: &str, db: &AppDb) -> StoreRow {
-    default_store_row(name, db).unwrap()
+    default_store_row(name, StoreVisibility::Private, db).unwrap()
 }
 
 fn test_source_row(store_id: &str, root: &str) -> SourceRow {
@@ -79,7 +79,7 @@ async fn app_db_store_provider_reflects_stores_added_after_construction() {
     let before = provider.available_stores().await.unwrap();
     assert!(before.is_empty(), "no stores yet");
 
-    let store = default_store_row("late-store", &db).unwrap();
+    let store = test_store_row("late-store", &db);
     db.backend().upsert_store(&store).await.unwrap();
 
     let after = provider.available_stores().await.unwrap();
@@ -92,7 +92,7 @@ async fn app_db_store_provider_narrows_by_store_names() {
     let dir = TempDir::new().unwrap();
     let db = Arc::new(tmp_app_db(&dir).await);
     for name in ["alpha", "beta"] {
-        let store = default_store_row(name, &db).unwrap();
+        let store = test_store_row(name, &db);
         db.backend().upsert_store(&store).await.unwrap();
     }
 

@@ -516,28 +516,6 @@ fn logout_refuses_an_unsupported_cache_version_before_discovery() {
 // (direct-DB, daemon-absent mode).
 // ---------------------------------------------------------------------------
 
-/// Flip a store's visibility directly in the unified sqlite database — the
-/// CLI itself has no `--visibility` flag on `store add` (every CLI-created
-/// store is `private`), so tests that need a `shared` store to exercise
-/// `store grant` reach around the CLI surface the same way a human with a
-/// SQLite client would.
-fn set_store_visibility(dir: &TempDir, name: &str, visibility: &str) {
-    let db_path = dir.path().join("data").join("localdb.db");
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let db = libsql::Builder::new_local(db_path.to_str().unwrap())
-            .build()
-            .await
-            .unwrap();
-        let conn = db.connect().unwrap();
-        conn.execute(
-            "UPDATE stores SET visibility = ? WHERE name = ?",
-            libsql::params![visibility, name],
-        )
-        .await
-        .unwrap();
-    });
-}
-
 #[test]
 fn user_list_shows_created_users() {
     let dir = TempDir::new().unwrap();
@@ -778,7 +756,10 @@ fn store_grant_revoke_direct_db_roundtrip() {
         .args(["store", "add", "shared-notes"])
         .assert()
         .success();
-    set_store_visibility(&dir, "shared-notes", "shared");
+    cmd_with_dir(&dir)
+        .args(["store", "set-visibility", "shared-notes", "shared"])
+        .assert()
+        .success();
 
     cmd_with_dir(&dir)
         .args(["user", "add", "frank"])
@@ -818,7 +799,10 @@ fn store_grant_unknown_user_exits_2() {
         .args(["store", "add", "shared-notes2"])
         .assert()
         .success();
-    set_store_visibility(&dir, "shared-notes2", "shared");
+    cmd_with_dir(&dir)
+        .args(["store", "set-visibility", "shared-notes2", "shared"])
+        .assert()
+        .success();
 
     let output = cmd_with_dir(&dir)
         .args(["store", "grant", "shared-notes2", "nobody"])
@@ -849,7 +833,7 @@ fn store_grant_on_private_store_exits_6() {
     let dir = TempDir::new().unwrap();
     write_default_config(&dir);
 
-    // CLI-created stores default to private; no visibility flip here.
+    // CLI-created stores default to private.
     cmd_with_dir(&dir)
         .args(["store", "add", "private-notes"])
         .assert()

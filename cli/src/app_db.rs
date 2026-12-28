@@ -143,10 +143,14 @@ impl StoreProvider for AppDbStoreProvider {
     }
 }
 
-pub(crate) fn default_store_row(name: &str, db: &AppDb) -> Result<StoreRow, Error> {
+pub(crate) fn default_store_row(
+    name: &str,
+    visibility: StoreVisibility,
+    db: &AppDb,
+) -> Result<StoreRow, Error> {
     store_factory::default_store_row(
         name,
-        StoreVisibility::Private,
+        visibility,
         db.default_indexing_policy(),
         db.default_policy_version(),
     )
@@ -467,8 +471,8 @@ pub(crate) enum StoreScopePolicy {
 
 /// Reject `--store` on commands that are not store-scoped at all, per
 /// specs/05-surfaces.md §2.2: `db status`/`migrate`/`downgrade`/`vacuum` (they operate
-/// on the whole database file), `store add`/`store remove` (the store is
-/// named by the command's own argument), `init` (there is no store concept
+/// on the whole database file), `store add`/`store remove`/
+/// `store set-visibility` (the store is named by the command's own argument), `init` (there is no store concept
 /// yet) and `serve` (the daemon serves every store regardless).
 ///
 /// `message` is the caller's own explanation of why the flag doesn't apply —
@@ -492,7 +496,7 @@ pub(crate) fn reject_store_flag(ctx: &CliContext, message: &str) {
 ///
 /// Kept together rather than inline at the call sites so the whole family is
 /// auditable in one place against specs/05-surfaces.md §2.2's table — these
-/// five are the complete set, and each says *why* the flag doesn't apply
+/// six are the complete set, and each says *why* the flag doesn't apply
 /// rather than only that it doesn't.
 ///
 /// `DB_REJECT_MESSAGE` is load-bearing beyond its wording: it is asserted on
@@ -504,6 +508,8 @@ pub(crate) const STORE_ADD_REJECT_MESSAGE: &str =
     "`store add` names its store as an argument; --store is not applicable";
 pub(crate) const STORE_REMOVE_REJECT_MESSAGE: &str =
     "`store remove` names its store as an argument; --store is not applicable";
+pub(crate) const STORE_SET_VISIBILITY_REJECT_MESSAGE: &str =
+    "`store set-visibility` names its store as an argument; --store is not applicable";
 pub(crate) const INIT_REJECT_MESSAGE: &str =
     "`init` creates the config and data directory before any store exists; --store is not applicable";
 pub(crate) const SERVE_REJECT_MESSAGE: &str =

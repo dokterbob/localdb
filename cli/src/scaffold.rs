@@ -21,6 +21,7 @@ use localdb_core::{
         render_default_config_template, PlatformPaths,
     },
     ids::new_ulid,
+    types::StoreVisibility,
     Error,
 };
 
@@ -262,7 +263,7 @@ pub(crate) async fn ensure_default_store(db: &AppDb) -> Result<(), Error> {
         return Ok(());
     }
 
-    let default_store = default_store_row(DEFAULT_STORE_NAME, db)?;
+    let default_store = default_store_row(DEFAULT_STORE_NAME, StoreVisibility::Private, db)?;
     if let Err(upsert_err) = db.backend().upsert_store(&default_store).await {
         return match db.backend().get_store_by_name(DEFAULT_STORE_NAME).await {
             Ok(Some(_)) => Ok(()),
