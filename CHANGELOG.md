@@ -4,6 +4,61 @@ All notable changes to this project are documented in this file.
 
 The format follows [Common Changelog](https://common-changelog.org).
 
+## [0.3.0-rc.1] - 2026-12-28
+
+Shared stores get authentication: the daemon and the MCP server now know who is asking, and
+non-loopback binds require it. Search collapses repeated passages into one ranked result with
+every occurrence cited, and the MCP tools return structured content. Release candidate: the
+Homebrew tap keeps serving 0.2.1 until the final 0.3.0.
+
+**Upgrading:** this release adds one schema migration (v9: the auth tables plus the built-in CLI
+OAuth client). Run `localdb db migrate` once — localdb never migrates on open and refuses with a
+hint until you do. Result `metadata` objects no longer list fields without a value; consumers that
+expected every key to be present need adjusting. The macOS binary now declares a minimum of
+macOS 14.0.
+
+### Added
+
+- Authentication across CLI, HTTP and MCP: bearer tokens, OAuth authorization-code login with
+  PKCE (`localdb login` / `logout`), users and roles (`localdb user`), API keys (`localdb key`),
+  per-store grants (`store grant` / `revoke`) and open or approval-based invites
+  (`localdb invite`). `server.auth` defaults to `auto`: loopback stays trusted, any other bind
+  enforces, and `off` on a non-loopback bind is a startup error
+  ([#98](https://github.com/dokterbob/localdb/pull/98),
+  [#150](https://github.com/dokterbob/localdb/pull/150))
+- Store visibility from the CLI: `store add --visibility <private|shared>` and
+  `store set-visibility`, with `store list` showing it; `store grant` and `invite create --store`
+  on a private store now say how to proceed
+  ([#424](https://github.com/dokterbob/localdb/pull/424))
+- Passage grouping in search: repeated passages (equal stored text after Unicode and whitespace
+  normalization, or identical stored vectors) return as one ranked result with compact occurrence
+  citations; `--dedup off|text|text_and_vector` on CLI, HTTP and MCP
+  ([#356](https://github.com/dokterbob/localdb/pull/356))
+- MCP tools return `structuredContent` with a matching compact-JSON text block and advertise an
+  `outputSchema`; `search` drops its trailing human-readable rendering and its `content_length`
+  argument ([#425](https://github.com/dokterbob/localdb/pull/425))
+
+### Changed
+
+- Result `metadata` omits `null`, empty lists and empty objects on every surface (CLI `--json`,
+  HTTP, MCP); stored metadata and its hash keep the full form
+  ([#428](https://github.com/dokterbob/localdb/pull/428))
+- The embedded ONNX Runtime is fetched at build time from Microsoft's signed NuGet package
+  instead of the GitHub release assets that went away; same version, same sha256 verification
+  ([#378](https://github.com/dokterbob/localdb/pull/378))
+- Intel Macs build from source without the local ONNX backend (the pinned runtime ships no macOS
+  x64 library); CoreML remains, and errors no longer suggest a rebuild that cannot work
+  ([#414](https://github.com/dokterbob/localdb/pull/414))
+- The macOS deployment target is pinned to 14.0 for Rust and the C/C++ dependencies alike, and
+  macOS CI runs on `macos-26` ([#420](https://github.com/dokterbob/localdb/pull/420))
+
+### Fixed
+
+- Daemon-attached commands distinguish "no credential sent" and "`LOCALDB_API_KEY` rejected" from
+  "cached login rejected" instead of always advising `localdb login`; exit code 6 throughout
+  ([#416](https://github.com/dokterbob/localdb/pull/416))
+
+
 ## [0.2.1] - 2026-11-09
 
 ### Changed
