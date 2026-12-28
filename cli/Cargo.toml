@@ -14,15 +14,15 @@ description = "CLI command implementations, thin layer on core / daemon client"
 name = "cli"
 
 [dependencies]
-localdb-core = { path = "../core", version = "0.2.1" }
-localdb-store-libsql = { path = "../store-libsql", version = "0.2.1" }
-localdb-extract = { path = "../extract", version = "0.2.1" }
-localdb-ingest = { path = "../ingest", version = "0.2.1" }
+localdb-core = { path = "../core", version = "0.2.2" }
+localdb-store-libsql = { path = "../store-libsql", version = "0.2.2" }
+localdb-extract = { path = "../extract", version = "0.2.2" }
+localdb-ingest = { path = "../ingest", version = "0.2.2" }
 # The local inference backends are enabled per target in the `[target.…]` tables below.
-localdb-embed = { path = "../embed", version = "0.2.1" }
-localdb-fetch = { path = "../fetch", version = "0.2.1" }
-localdb-mcp = { path = "../mcp", version = "0.2.1" }
-localdb-server = { path = "../server", version = "0.2.1" }
+localdb-embed = { path = "../embed", version = "0.2.2" }
+localdb-fetch = { path = "../fetch", version = "0.2.2" }
+localdb-mcp = { path = "../mcp", version = "0.2.2" }
+localdb-server = { path = "../server", version = "0.2.2" }
 tokio = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
@@ -58,14 +58,14 @@ libc = "0.2"
 [target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
 # Local ONNX inference everywhere except Intel Macs: the ONNX Runtime package pinned in
 # `embed/build.rs` ships no x86_64 macOS library, so enabling the feature there fails the build.
-localdb-embed = { path = "../embed", version = "0.2.1", features = ["local-onnx"] }
+localdb-embed = { path = "../embed", version = "0.2.2", features = ["local-onnx"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # On macOS, auto-enable CoreML so any localdb build (release tarball or cargo install)
 # picks up ANE/GPU acceleration without needing --features. On Apple Silicon Cargo unions
 # this with the local-onnx feature above; on Intel Macs it is the only local backend.
 # Linux never pulls objc2/block2/etc.
-localdb-embed = { path = "../embed", version = "0.2.1", features = ["local-coreml"] }
+localdb-embed = { path = "../embed", version = "0.2.2", features = ["local-coreml"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

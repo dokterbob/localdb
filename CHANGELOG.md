@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 
 The format follows [Common Changelog](https://common-changelog.org).
 
+## [0.2.2] - 2026-12-28
+
+### Changed
+
+- Extract the locked section of refresh_cached_bearer ([#421](https://github.com/dokterbob/localdb/pull/421)) ([`d556d53`](https://github.com/dokterbob/localdb/commit/d556d53eaf6ebb7c5063fe9d79afccc388c8ab27))
+- Fetch the embedded ONNX Runtime from Microsoft's NuGet package ([#378](https://github.com/dokterbob/localdb/pull/378)) ([`ce553e1`](https://github.com/dokterbob/localdb/commit/ce553e1868cdbd2666947c1bcbba697866f6ed24))
+- Build on Intel Macs without the local ONNX backend ([#414](https://github.com/dokterbob/localdb/pull/414)) ([`226cbf1`](https://github.com/dokterbob/localdb/commit/226cbf1a36459bcae238ca2443c94f74b868ff21))
+- Move inline tests into sibling tests.rs files ([#373](https://github.com/dokterbob/localdb/pull/373)) ([`74398c3`](https://github.com/dokterbob/localdb/commit/74398c39f999017ebf399c569969eabf223e5c6d))
+- Authentication for localdb: OAuth2, users, per-store grants, invites ([#98](https://github.com/dokterbob/localdb/pull/98)) ([#150](https://github.com/dokterbob/localdb/pull/150)) ([`2dfddf4`](https://github.com/dokterbob/localdb/commit/2dfddf459bc26a8f61742b34f2090f91f2d02ce7))
+- Group exact search matches with compact occurrence citations ([#356](https://github.com/dokterbob/localdb/pull/356)) ([`3449f01`](https://github.com/dokterbob/localdb/commit/3449f01b587b541343d777b0bd47814d308deee2))
+- Accept a prerelease suffix in the --version format test ([#413](https://github.com/dokterbob/localdb/pull/413)) ([`87af3d3`](https://github.com/dokterbob/localdb/commit/87af3d3d1fb52aeacb65795c38f17a7344e2ac86))
+- Report missing credentials as not authenticated in daemon-attached commands ([#416](https://github.com/dokterbob/localdb/pull/416)) ([`fe9d217`](https://github.com/dokterbob/localdb/commit/fe9d217375f023b333a7c7cc324ac1cfe2cf5b69))
+- Run the macOS jobs on macos-26 and pin the macOS deployment target to 14.0 ([#420](https://github.com/dokterbob/localdb/pull/420)) ([`73afa03`](https://github.com/dokterbob/localdb/commit/73afa0390a6655d059510b8d03b184a588f769fe))
+- Return structured content from the MCP tools ([#425](https://github.com/dokterbob/localdb/pull/425)) ([`f338cdf`](https://github.com/dokterbob/localdb/commit/f338cdf665298d4da8eb1345dddf31ae3ed7182c))
+- Omit absent metadata fields from emitted results ([#428](https://github.com/dokterbob/localdb/pull/428)) ([`db5bac9`](https://github.com/dokterbob/localdb/commit/db5bac9f3b5ae47c5eedf3baf4e350810939cf6a))
+
+### Added
+
+- Add store set-visibility and store add --visibility ([#424](https://github.com/dokterbob/localdb/pull/424)) ([`0f0722e`](https://github.com/dokterbob/localdb/commit/0f0722ec2a2c28add17407f5699207ebe7e40905))
+
+
 ## [0.2.1] - 2026-11-09
 
 ### Changed
