@@ -64,10 +64,12 @@ pub(super) fn prune_and_create_oauth_client(
         .filter(|c| c.id != builtin_client_id)
         .count() as u64;
     if dynamic_count >= max_dynamic_clients {
-        // Exactly how many of the oldest unused dynamic clients (ties
-        // broken by id, matching the libsql store's `ORDER BY
-        // created_at ASC, id ASC`) must go for the table to land at
-        // the cap once the insert below adds one back. If fewer
+        // Exactly how many of the oldest unused dynamic clients must go
+        // for the table to land at the cap once the insert below adds one
+        // back. Ties on the whole-second `created_at` break by id,
+        // matching the libsql store's `ORDER BY created_at ASC, id ASC`;
+        // ids are ULIDs strictly increasing within the process, so
+        // same-second order is insertion order. If fewer
         // unused clients exist than that, every remaining slot is held
         // by a client with a completed authorization (or the built-in
         // client, excluded above) — refuse instead, evicting nothing.

@@ -738,6 +738,12 @@ deleted between reading the invite and committing the redemption simply drops ou
 **Decision:** entities that exist by fiat (Store, Source, IndexJob) get **ULIDs**; entities derived
 from content (Resource, Chunk) get **content-addressed blake3 IDs** as defined above.
 
+ULIDs minted by one process are strictly increasing in mint order: two ids minted in the same
+millisecond increment the random bits instead of redrawing them, so any `(coarse timestamp, id)`
+ordering — a whole-second `created_at` with `id` as tie-break — is insertion order within a
+timestamp tie. Across processes only the millisecond prefix orders them; two processes minting in
+the same millisecond are not ordered relative to each other.
+
 **Rationale:** content-addressed IDs are the federation prerequisite — two nodes indexing the same
 content at the same URI and position derive the same chunk identity, enabling provenance comparison
 and integrity checks without coordination ([06-roadmap.md](06-roadmap.md) §3). They also make
