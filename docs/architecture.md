@@ -24,11 +24,13 @@ imports.
 
 ### `extract`
 
-Format detection and extraction. Accepts raw bytes and returns a normalized Markdown string plus
-`DocumentMetadata` extracted from frontmatter (Dublin Core fields). Supported in v1: Markdown
-(pulldown-cmark), plain text, HTML (readability-style), and text-layer PDF. Binary files and
-non-UTF-8 content are declined gracefully. Unsupported or unreadable files are counted as
-skipped/errored in `IndexJob` stats, never fatal. See
+Format detection and extraction. Accepts raw bytes and returns a normalized Markdown string plus a
+`DocumentMetadata` populated per format: a title, a date with its provenance (`date_source`), and
+for EPUB the full Dublin Core set from the OPF — the per-format rules are in
+[specs/02-domain-model.md §7](https://github.com/dokterbob/localdb/blob/main/specs/02-domain-model.md#population-by-source-format).
+Supported: Markdown (pulldown-cmark), plain text, HTML (readability-style), text-layer PDF, EPUB,
+and docx/pptx/CSV. Binary files and non-UTF-8 content are declined gracefully. Unsupported or
+unreadable files are counted as skipped/errored in `IndexJob` stats, never fatal. See
 [specs/04-search-pipeline.md](https://github.com/dokterbob/localdb/blob/main/specs/04-search-pipeline.md)
 §2.
 
