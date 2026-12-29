@@ -19,6 +19,10 @@
 //! `src/ort_runtime.rs` embeds that file via `include_bytes!(env!("LOCALDB_ORT_LIB_PATH"))`,
 //! writes it out to the user's cache dir on first use, and calls `ort::init_from`.
 //!
+//! The package is downloaded into `OUT_DIR` and deleted once extracted. Set
+//! `LOCALDB_ORT_DOWNLOAD_DIR` to keep it in a directory of your choice instead, where later
+//! builds find it again (after the same checksum check) rather than downloading it.
+//!
 //! Verified floors of the pinned 1.24.4 builds (via `objdump -T`): max `GLIBC_2.27`,
 //! `GLIBCXX_3.4.22`, `CXXABI_1.3.11` — well under Ubuntu 22.04's baseline (`GLIBC_2.35`).
 //! Their only dlopen-time dependencies are baseline system libraries plus `libstdc++.so.6`.
@@ -86,8 +90,8 @@ fn main() {
         return;
     }
 
-    // Never use the host OS/arch here — Linux aarch64 release builds are cross-compiled
-    // from an x86_64 host, so only the *target* cfg vars are meaningful.
+    // Never use the host OS/arch here: a build script runs on the host, but the library must
+    // match the platform being built for, so only the *target* cfg vars are meaningful.
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     // The output file name carries the version even though the in-archive name does not:
     // `ort_runtime.rs` names the runtime-extracted cache file after it, so a version bump
@@ -123,11 +127,18 @@ fn main() {
     let lib_dest = out_dir.join(&output_filename);
 
     if !lib_dest.is_file() {
-        let package_path = ensure_nuget_package(&out_dir);
+        // No rerun-if-env-changed for this one: it decides where the download is kept, not
+        // what gets embedded.
+        let download_dir = env::var_os("LOCALDB_ORT_DOWNLOAD_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
+        let package_path = ensure_nuget_package(download_dir.as_deref().unwrap_or(&out_dir));
         extract_payload(&package_path, asset.payload_in_zip, &lib_dest);
-        // The package bundles every platform's libraries (~125 MB); only the extracted
-        // library is needed from here on, and its presence skips this branch on reruns.
-        let _ = fs::remove_file(&package_path);
+        if download_dir.is_none() {
+            // The package bundles every platform's libraries (~125 MB); only the extracted
+            // library is needed from here on, and its presence skips this branch on reruns.
+            let _ = fs::remove_file(&package_path);
+        }
     }
 
     let sha256 = sha256_file(&lib_dest);
@@ -157,21 +168,30 @@ fn nuget_package_url(filename: &str) -> String {
     format!("https://api.nuget.org/v3-flatcontainer/{NUGET_PACKAGE_ID}/{ORT_VERSION}/{filename}")
 }
 
-/// Download the pinned NuGet package into `out_dir` (skipping the download if it's already
-/// present with a matching sha256), verify its checksum, and return its path. Fails the
-/// build (`panic!`) on checksum mismatch — never silently ship an unverified binary.
-fn ensure_nuget_package(out_dir: &Path) -> PathBuf {
+/// Download the pinned NuGet package into `dir`, creating it if needed (skipping the download
+/// if the package is already present with a matching sha256), verify its checksum, and return
+/// its path. Fails the build (`panic!`) on checksum mismatch — never silently ship an
+/// unverified binary.
+fn ensure_nuget_package(dir: &Path) -> PathBuf {
     let filename = nuget_package_filename();
-    let package_path = out_dir.join(&filename);
+    let package_path = dir.join(&filename);
 
     if package_path.is_file() && sha256_file(&package_path) == NUGET_PACKAGE_SHA256 {
         return package_path;
     }
 
+    fs::create_dir_all(dir).unwrap_or_else(|e| panic!("failed to create {}: {e}", dir.display()));
+
     let url = nuget_package_url(&filename);
     eprintln!("embed/build.rs: downloading {url}");
-    let tmp_path = out_dir.join(format!("{filename}.tmp"));
-    let actual = download_to_file(&url, &tmp_path);
+    // Concurrent build scripts may share `dir`; the process id keeps them from writing to the
+    // same temporary file.
+    let tmp_path = dir.join(format!("{filename}.{}.tmp", std::process::id()));
+    let actual = download_to_file(&url, &tmp_path).unwrap_or_else(|e| {
+        // The next attempt uses another name, so a partial file would never be overwritten.
+        let _ = fs::remove_file(&tmp_path);
+        panic!("{e}")
+    });
 
     if actual != NUGET_PACKAGE_SHA256 {
         let _ = fs::remove_file(&tmp_path);
@@ -196,7 +216,8 @@ fn ensure_nuget_package(out_dir: &Path) -> PathBuf {
 
 /// Stream `url`'s response body to `dest`, computing its sha256 as it goes rather than
 /// buffering the ~125 MB body in memory, and return the hex-encoded digest.
-fn download_to_file(url: &str, dest: &Path) -> String {
+/// On error, `dest` may be left partially written.
+fn download_to_file(url: &str, dest: &Path) -> Result<String, String> {
     // ureq follows redirects by default (NuGet's flatcontainer API redirects to a CDN),
     // honors HTTPS_PROXY/ALL_PROXY from the environment, and uses rustls for TLS (see
     // Cargo.toml). Certificates are checked against the OS trust store through
@@ -214,26 +235,26 @@ fn download_to_file(url: &str, dest: &Path) -> String {
     let response = agent
         .get(url)
         .call()
-        .unwrap_or_else(|e| panic!("failed to download {url}: {e}"));
+        .map_err(|e| format!("failed to download {url}: {e}"))?;
 
     let mut reader = response.into_body().into_reader();
-    let mut file = fs::File::create(dest)
-        .unwrap_or_else(|e| panic!("failed to create {}: {e}", dest.display()));
+    let mut file =
+        fs::File::create(dest).map_err(|e| format!("failed to create {}: {e}", dest.display()))?;
 
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 1 << 16];
     loop {
         let n = reader
             .read(&mut buf)
-            .unwrap_or_else(|e| panic!("failed to read response body from {url}: {e}"));
+            .map_err(|e| format!("failed to read response body from {url}: {e}"))?;
         if n == 0 {
             break;
         }
         file.write_all(&buf[..n])
-            .unwrap_or_else(|e| panic!("failed to write {}: {e}", dest.display()));
+            .map_err(|e| format!("failed to write {}: {e}", dest.display()))?;
         hasher.update(&buf[..n]);
     }
-    hex::encode(hasher.finalize())
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Extract a single `payload_path` entry from the NuGet package's zip archive at
