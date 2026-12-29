@@ -24,7 +24,8 @@ tag vX.Y.Z ─→ release.yml (dist):
     plan ─→ build-local-artifacts (3 runners) ─→ build-global-artifacts
          ─→ custom-release-checks   (release-checks.yml — artifact gate)
          ─→ host                    (uploads artifacts, creates GitHub Release)
-         ─→ custom-homebrew-tap-publish  (needs host + checks — pushes tap formula)
+         ─→ custom-homebrew-tap-publish  (needs host + checks — stable: pushes tap formula;
+                                          rc: strips dist's formula asset + Homebrew section)
          ─→ announce ─→ custom-smoke-test (smoke-test.yml — post-announce, informational)
 ```
 
@@ -37,12 +38,20 @@ hand-maintained `workflow_call` workflows:
   (extracted at runtime by a real tiny index run), and a `--version` smoke. Gates the tap publish.
   (dist 0.32 offers no pre-`host` hook, so the GitHub Release itself is created regardless — a
   failed check means: fix, delete the release/tag, re-tag.)
-- `homebrew-tap-publish.yml` — renders `homebrew/localdb.rb.erb` via `homebrew/render.rb` from
-  dist's final `dist-manifest.json` (URLs/sha256s verbatim) and pushes `Formula/localdb.rb` to
+- `homebrew-tap-publish.yml` — runs for every release and branches on the plan's
+  `announcement_is_prerelease`. Stable: renders `homebrew/localdb.rb.erb` via `homebrew/render.rb`
+  from dist's final `dist-manifest.json` (URLs/sha256s verbatim) and pushes `Formula/localdb.rb` to
   `dokterbob/homebrew-localdb`. Single writer of the tap. Needs the `HOMEBREW_TAP_TOKEN` secret
-  (fine-grained PAT, `contents: write` on the tap).
+  (fine-grained PAT, `contents: write` on the tap). Prerelease: touches nothing in the tap; instead
+  deletes the `localdb.rb` asset dist attached to the GitHub Release and replaces the "Install
+  prebuilt binaries via Homebrew" subsection of the release body with a note
+  (`homebrew/prerelease_notes.rb`), both with `GITHUB_TOKEN` — which is why the job is granted
+  `contents: write` in `dist-workspace.toml` (`[dist.github-custom-job-permissions.…]`; a called
+  workflow cannot exceed its caller's grant).
 - `smoke-test.yml` — `smoke_test.sh` (install → init → index → search) on ubuntu-22.04 (the
-  glibc-2.35 floor, ≈ Mint 21.x), ubuntu-latest and macos-26. Post-announce, informational.
+  glibc-2.35 floor, ≈ Mint 21.x), ubuntu-latest and macos-26. Post-announce, informational. Runs for
+  prereleases too — see the prerelease footgun below for why that depends on the tap-publish job not
+  skipping itself.
 
 ## Version and changelog policy
 
@@ -209,14 +218,22 @@ does work — dist only needs the tag — but the changelog and version pins won
   inside the extracted standalone package, where path deps are stripped and our unpublished crates
   fail to resolve against crates.io. Reported upstream:
   [release-plz/release-plz#2995](https://github.com/release-plz/release-plz/issues/2995).
-- **Prereleases never touch the Homebrew tap** (`publish-prereleases = false` in
-  `dist-workspace.toml`). To cut one: edit the release PR's version to `X.Y.Z-rc.N` (workspace
-  version + the internal dep requirements, same mechanics as a minor/major bump above) — the
-  resulting `vX.Y.Z-rc.N` tag makes dist mark the GitHub Release as a prerelease automatically, with
-  the full set of build artifacts, but `custom-homebrew-tap-publish` skips itself for it. That keeps
-  `brew install dokterbob/localdb/localdb` resolving to the latest stable release regardless of how
-  many rc tags have shipped since. After an rc, the next release PR proposes a bump computed from
-  the rc — edit it to the intended final version.
+- **Prereleases never reach the Homebrew tap — enforced inside the tap-publish job, not by skipping
+  it.** To cut one: edit the release PR's version to `X.Y.Z-rc.N` (workspace version + the internal
+  dep requirements, same mechanics as a minor/major bump above) — the resulting `vX.Y.Z-rc.N` tag
+  makes dist mark the GitHub Release as a prerelease automatically, with the full set of build
+  artifacts. `custom-homebrew-tap-publish` still runs (`publish-prereleases = true` in
+  `dist-workspace.toml`) and takes its prerelease branch: no tap push, dist's generated `localdb.rb`
+  asset deleted from the release, Homebrew subsection of the release body replaced with a note. That
+  keeps `brew install dokterbob/localdb/localdb` resolving to the latest stable release regardless
+  of how many rc tags have shipped since, without the release page advertising a `brew install` that
+  resolves to the old stable. The job must _run_ rather than skip itself because a skipped job makes
+  GitHub skip every job downstream of it in the `needs` chain: dist's `announce` job tolerates a
+  skipped publisher explicitly (`always() && …`), but the post-announce `custom-smoke-test` has no
+  such clause and was silently skipped on every rc. The flag has no other effect here (dist uses it
+  only to gate publish jobs, and this workspace has no builtin publisher); adding a builtin
+  publisher later would publish prereleases through it. After an rc, the next release PR proposes a
+  bump computed from the rc — edit it to the intended final version.
 
 ## Known gaps / future work
 
