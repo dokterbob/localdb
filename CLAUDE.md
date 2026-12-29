@@ -161,7 +161,9 @@ first if it is wrong.
   `vX.Y.Z`, which triggers the dist release pipeline. All crates inherit the workspace version and
   bump in lockstep under one bare `vX.Y.Z` tag (created only for the `localdb` package); internal
   path deps carry a `version = "X.Y.Z"` requirement that release-plz keeps in sync on each bump
-  (`cargo package` requires one — see `docs/release-engineering.md`).
+  (`cargo package` requires one — see `docs/release-engineering.md`). The one exception is the final
+  after an rc: release-plz cannot see `vX.Y.Z-rc.N` tags and opens no release PR until the final is
+  cut by hand — see `docs/release-engineering.md` §Cutting the final after an rc.
 
 - **`.github/workflows/release.yml` is generated — never hand-edit it**: edit `dist-workspace.toml`
   and rerun `dist generate`; `dist generate --check` and the workflow-shape tests in
