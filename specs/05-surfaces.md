@@ -942,16 +942,15 @@ inserting a newly validated registration, `AuthService::register_client` (via
    `idx_auth_codes_client` (schema v9) rather than scanning the whole table per client.
 2. If the table is still at or past the cap, evict exactly as many of the oldest dynamically
    registered clients that have never completed an authorization as it takes for the table to land
-   at the cap once the new registration is inserted — `dynamic_count - (max_dynamic_clients - 1)`
-   of them — regardless of their age. Ties on the whole-second `created_at` are broken by `id`, a
-   ULID that is strictly increasing within a daemon process
-   ([02-domain-model.md](02-domain-model.md) §3), so same-second registrations are evicted in
-   registration order as long as the wall clock has not stepped backwards between them (the ids
-   stay ordered; `created_at` does not). An unauthenticated caller that fills every slot with fresh
-   registrations must not be able to lock out every other registration attempt until those rows age
-   past `unused_client_ttl_secs` on their own — eviction closes that gap. **Trade-off:** under a
-   registration flood, a client that itself registered but has not yet started authorization can be
-   evicted this way and must register again.
+   at the cap once the new registration is inserted — `dynamic_count - (max_dynamic_clients - 1)` of
+   them — regardless of their age. Ties on the whole-second `created_at` are broken by `id`, a ULID
+   that is strictly increasing within a daemon process ([02-domain-model.md](02-domain-model.md)
+   §3), so same-second registrations are evicted in registration order as long as the wall clock has
+   not stepped backwards between them (the ids stay ordered; `created_at` does not). An
+   unauthenticated caller that fills every slot with fresh registrations must not be able to lock
+   out every other registration attempt until those rows age past `unused_client_ttl_secs` on their
+   own — eviction closes that gap. **Trade-off:** under a registration flood, a client that itself
+   registered but has not yet started authorization can be evicted this way and must register again.
 3. If fewer unused dynamically registered clients exist than the number needed, every remaining slot
    is held by a client with a completed authorization (or the built-in client, excluded above).
    Refusing after destroying some of those registrations would be worse than refusing outright, so
