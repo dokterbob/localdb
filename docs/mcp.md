@@ -764,17 +764,24 @@ missing field means the document has none, and a missing `creator`, `subject`, `
 `relation` or `speakers` means an empty list. `kind` is always there. Outside `metadata`, fields
 without a value stay in the JSON as `null`. How much gets populated depends entirely on the parser:
 
-| Parser                   | Populates                                                                                                                                                                          |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| EPUB                     | `title`, `creator`, `subject`, `description`, `publisher`, `contributor`, `date`, `format`, `identifier`, `language`, `rights` — read from the OPF package's own Dublin Core block |
-| Markdown / HTML / Office | `title` (first H1) + `format`                                                                                                                                                      |
-| PDF                      | `format` only — the info dictionary is not read                                                                                                                                    |
-| Plain text               | `format` only                                                                                                                                                                      |
+| Parser               | Populates                                                                                                                                                                                                                 | `date_source`                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| EPUB                 | The full Dublin Core set — `title`, `creator`, `subject`, `description`, `publisher`, `contributor`, `date`, `identifier`, `language`, `rights` — read from the OPF package's own metadata block                          | `epub-opf`                       |
+| PDF                  | `title`, `creator`, `subject`, `description`, `date`, `language`, `rights` from the Info dictionary, with XMP as a per-field fallback; `publisher` is deliberately left unset (`/Producer` names the generating software) | `pdf-info`, else `xmp`           |
+| HTML                 | `title` (`<title>`, else the first H1) and `date` (JSON-LD `datePublished`/`dateModified` first, then `dcterms.date`, `article:published_time` or `date` meta tags)                                                       | `html-json-ld`, else `html-meta` |
+| Markdown             | `title` (first H1) and `date` (a top-level `date:` key in YAML front matter)                                                                                                                                              | `front-matter`                   |
+| Office (docx / pptx) | `title` (`dc:title` from `docProps/core.xml`, else the H1-derived title) and `date` (`dcterms:created`)                                                                                                                   | `office-core-properties`         |
+| Plain text, CSV      | —                                                                                                                                                                                                                         | —                                |
 
-EPUB is currently the only parser that populates the rich Dublin Core set. YAML front matter is
-preserved as a `Frontmatter` content block but is **not** parsed into metadata — see
-[#195](https://github.com/dokterbob/localdb/issues/195). The top-level `title` field is a
-convenience copy of `metadata`'s title.)
+Every parser sets `format` from the sniffed MIME type, whatever the document says about itself. A
+document that arrived as a feed entry gets its `date` overwritten from the entry's own
+`published`/`updated` timestamp, with `date_source: "feed-entry"`. Markdown front matter is parsed
+for that one top-level `date:` key only; the rest of it is preserved as a `Frontmatter` content
+block, not as metadata — nested keys, multi-document front matter and folded scalars are out of
+scope ([#195](https://github.com/dokterbob/localdb/issues/195)). The per-format rules, precedence
+and deliberate omissions are specified in
+[specs/02-domain-model.md §7 "Population by source format"](https://github.com/dokterbob/localdb/blob/main/specs/02-domain-model.md#population-by-source-format).
+The top-level `title` field is a convenience copy of `metadata`'s title.)
 
 (The example results in this section are captured from a real run over a small `notes` store; only
 the directory in each `uri` is replaced.)
