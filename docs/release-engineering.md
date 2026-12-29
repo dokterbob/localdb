@@ -9,9 +9,10 @@ The pipeline has two halves:
 
 1. **release-plz** (`.github/workflows/release-plz.yml`, config `release-plz.toml`) maintains a
    rolling **release PR** on every push to `main`: it bumps `[workspace.package].version` (all
-   crates inherit it — never hand-bump), rewrites the internal `=X.Y.Z` dependency pins, and updates
-   `CHANGELOG.md` via `cliff.toml` (Common Changelog style). **Merging that PR cuts the release**:
-   the same workflow then pushes the bare `vX.Y.Z` tag.
+   crates inherit it — never hand-bump, with the one exception described under "Cutting the final
+   after an rc" below), rewrites the internal `version = "X.Y.Z"` dependency requirements, and
+   updates `CHANGELOG.md` via `cliff.toml` (Common Changelog style). **Merging that PR cuts the
+   release**: the same workflow then pushes the bare `vX.Y.Z` tag.
 2. **dist / cargo-dist** (`.github/workflows/release.yml`, config `dist-workspace.toml`) fires on
    that tag: builds the three target tarballs plus the shell installer, uploads checksums and GitHub
    build-provenance attestations, creates the GitHub Release (body from the version's `CHANGELOG.md`
@@ -70,8 +71,9 @@ hand-maintained `workflow_call` workflows:
   release-plz cannot infer minor/major). To cut a minor or major instead, push a commit to the
   release PR's branch that edits, in the same commit:
   1. `[workspace.package].version` in the root `Cargo.toml`.
-  2. Every internal path-dependency `version = "X.Y.Z"` requirement across the crate `Cargo.toml`s
-     (`cargo package` demands these stay in sync; release-plz normally owns them).
+  2. Every internal path-dependency `version = "X.Y.Z"` requirement — in the root `Cargo.toml`'s
+     `[workspace.dependencies]` table and across the crate `Cargo.toml`s (`cargo package` demands
+     these stay in sync; release-plz normally owns them).
   3. `Cargo.lock`, via `cargo update --workspace` (touches only workspace members, not third-party
      dependency versions).
   4. The new `CHANGELOG.md` section heading release-plz already generated (`## [X.Y.Z] - date`), to
@@ -177,6 +179,49 @@ use current stable.
 
 **Do not** hand-bump the version or hand-push `vX.Y.Z` tags outside this flow (a hand-pushed tag
 does work — dist only needs the tag — but the changelog and version pins won't have been updated).
+The one exception is the final release after a release candidate, below.
+
+### Cutting the final after an rc
+
+Once an `X.Y.Z-rc.N` has shipped, **release-plz opens no further release PR on its own.** Its
+`git_only` mode locates the last release through the `v{% raw %}{{ version }}{% endraw %}` tag
+template, which it matches as a bare `vMAJOR.MINOR.PATCH` tag, so `vX.Y.Z-rc.N` is invisible to it
+and it keeps reporting the previous stable tag as the latest release. Every run then logs, in this
+order:
+
+```
+Latest release of package localdb: tag `vA.B.C`
+local version (X.Y.Z-rc.N) > registry version (A.B.C). Only changelog will be updated
+the repository is already up-to-date
+```
+
+followed by `{"prs":[]}`: the manifest already exceeds what it considers released, so it proposes no
+bump, and `cliff.toml`'s `tag_pattern` excludes rc tags for the same reason — the changelog range it
+would render is already covered by the `## [X.Y.Z-rc.N]` section the rc PR added, so the changelog
+update is a no-op too. Post-rc merges to `main` accumulate silently until someone cuts the final by
+hand. This is the one case where the version is hand-bumped:
+
+1. Enumerate what landed since the rc: `git log vX.Y.Z-rc.N..main --no-merges`.
+2. On a branch off `main`, set the version to `X.Y.Z` everywhere `cargo package` needs it:
+   `[workspace.package].version` in the root `Cargo.toml`, the internal requirements in the root
+   `[workspace.dependencies]` table, and every crate manifest's path-dependency requirements.
+   `grep -rl 'version = "X.Y.Z-rc.N"' --include=Cargo.toml .` lists the files; the root manifest
+   plus the nine crate manifests carry 36 occurrences between them. Then `cargo update --workspace`
+   so `Cargo.lock` follows.
+3. Fold the changelog: rename the `## [X.Y.Z-rc.N] - date` heading to `## [X.Y.Z] - date` (Common
+   Changelog has one section per shipped version, and the final supersedes the rc), add entries for
+   the post-rc changes from step 1, drop the "Release candidate:" sentence from the summary, and
+   re-check anything the rc notes said about the current state of the install channels — the rc.1
+   notes named the version the Homebrew tap was serving, and got it wrong.
+4. Open the PR as `chore: release vX.Y.Z` and merge it. The push to `main` with an untagged manifest
+   version makes release-plz tag `vX.Y.Z` (the first footgun below, working for you), and the tag
+   fires dist. That is also why the changelog edit has to ride in the same PR: dist builds the
+   release body from the `CHANGELOG.md` section for the tagged version at the moment of tagging.
+   Afterwards the latest tag matches the manifest again and release-plz is back to normal.
+
+A second candidate is the same procedure with `X.Y.Z-rc.2` as the version and a new
+`## [X.Y.Z-rc.2]` section above the rc.1 one; the fold in step 3 then collapses every rc section
+into the final.
 
 ## Operational notes
 
@@ -215,8 +260,8 @@ does work — dist only needs the tag — but the changelog and version pins won
   resulting `vX.Y.Z-rc.N` tag makes dist mark the GitHub Release as a prerelease automatically, with
   the full set of build artifacts, but `custom-homebrew-tap-publish` skips itself for it. That keeps
   `brew install dokterbob/localdb/localdb` resolving to the latest stable release regardless of how
-  many rc tags have shipped since. After an rc, the next release PR proposes a bump computed from
-  the rc — edit it to the intended final version.
+  many rc tags have shipped since. Once the rc is tagged, release-plz stops opening release PRs
+  until the final is cut by hand — see "Cutting the final after an rc" above.
 
 ## Known gaps / future work
 
