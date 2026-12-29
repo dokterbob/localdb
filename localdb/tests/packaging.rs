@@ -228,6 +228,87 @@ fn custom_workflows_exist_and_are_wired() {
     }
 }
 
+/// The tap-publish job must run for prereleases rather than be skipped by
+/// dist's `if:` guard: a skipped job makes GitHub skip every downstream job
+/// in its `needs` chain, announce and the post-announce smoke test included.
+/// The job runs for every release and decides inside what a prerelease gets.
+#[test]
+fn dist_config_runs_the_publish_job_for_prereleases() {
+    let content = std::fs::read_to_string(workspace_root().join("dist-workspace.toml"))
+        .expect("dist-workspace.toml must exist");
+    assert!(
+        content.contains("publish-prereleases = true"),
+        "dist-workspace.toml must set `publish-prereleases = true` so the tap-publish job \
+         runs (and the jobs after it are not skipped) on a prerelease tag",
+    );
+}
+
+/// On a prerelease the tap-publish workflow must take the other branch: no
+/// formula push, but the stray `localdb.rb` asset is removed and the release
+/// body's Homebrew section is replaced with a note. The stable branch keeps
+/// rendering the formula.
+#[test]
+fn tap_publish_workflow_branches_on_prerelease() {
+    let content = std::fs::read_to_string(
+        workspace_root().join(".github/workflows/homebrew-tap-publish.yml"),
+    )
+    .expect("homebrew-tap-publish.yml must exist");
+
+    for (needle, why) in &[
+        (
+            "announcement_is_prerelease",
+            "read the prerelease flag from the dist plan",
+        ),
+        (
+            "gh release delete-asset",
+            "remove the formula asset dist uploaded to the prerelease",
+        ),
+        ("gh release edit", "rewrite the prerelease body"),
+        (
+            "homebrew/prerelease_notes.rb",
+            "run the prerelease body rewrite script",
+        ),
+        (
+            "homebrew/render.rb",
+            "still render the formula for stable releases",
+        ),
+    ] {
+        assert!(
+            content.contains(needle),
+            "homebrew-tap-publish.yml must {why} (expected to find `{needle}`)",
+        );
+    }
+}
+
+/// The prerelease branch deletes a release asset and edits the release body
+/// with `GITHUB_TOKEN`, which needs `contents: write`. A called workflow
+/// cannot exceed its caller's grant, so the grant must be on the job in
+/// release.yml — and that file is generated, so the grant has to come from
+/// `dist-workspace.toml` via `dist generate`.
+#[test]
+fn release_workflow_grants_tap_publish_contents_write() {
+    let release = std::fs::read_to_string(workspace_root().join(".github/workflows/release.yml"))
+        .expect("release.yml must exist");
+
+    let start = release.find("custom-homebrew-tap-publish:").expect(
+        "release.yml must define the custom-homebrew-tap-publish job \
+         (regenerate with `dist generate`)",
+    );
+    let job = &release[start..];
+    let end = job.find("\n  announce:").expect(
+        "release.yml must define the announce job after custom-homebrew-tap-publish \
+         (regenerate with `dist generate`)",
+    );
+    let job = &job[..end];
+
+    assert!(
+        job.contains("\"contents\": \"write\""),
+        "the custom-homebrew-tap-publish job in release.yml must have `contents: write` \
+         permissions; set [dist.github-custom-job-permissions.homebrew-tap-publish] in \
+         dist-workspace.toml and rerun `dist generate`. Job block:\n{job}",
+    );
+}
+
 /// Every macOS job runs on one explicitly named image, so the build machine
 /// only changes when this repo changes it. Covers runner labels wherever they
 /// appear (`runs-on`, matrix entries, cache keys, comments).
@@ -330,6 +411,141 @@ fn homebrew_template_has_service_and_completions() {
     assert!(
         root.join("homebrew/render.rb").exists(),
         "formula render script must exist",
+    );
+}
+
+/// Joins `lines` with the CRLF terminators GitHub stores release bodies with.
+fn crlf(lines: &[&str]) -> String {
+    lines.iter().map(|line| format!("{line}\r\n")).collect()
+}
+
+/// The shell-installer section dist writes into every release body; the
+/// prerelease rewrite must leave it untouched.
+const SHELL_INSTALL_SECTION: &[&str] = &[
+    "### Install prebuilt binaries via shell script",
+    "",
+    "```sh",
+    "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dokterbob/localdb/releases/download/v0.3.0-rc.1/localdb-installer.sh | sh",
+    "```",
+];
+
+/// The download table dist writes after the install sections; the prerelease
+/// rewrite must leave it untouched too.
+const DOWNLOAD_SECTION: &[&str] = &[
+    "## Download localdb 0.3.0-rc.1",
+    "",
+    "|  File  | Platform | Checksum |",
+    "|--------|----------|----------|",
+    "| [localdb-aarch64-apple-darwin.tar.xz](https://example.invalid/a) | Apple Silicon macOS | [checksum](https://example.invalid/a.sha256) |",
+];
+
+/// Pipes `body` through `homebrew/prerelease_notes.rb` and returns its stdout,
+/// panicking with the script's stderr when it exits non-zero.
+fn run_prerelease_notes(body: &str) -> String {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut child = std::process::Command::new("ruby")
+        .arg("homebrew/prerelease_notes.rb")
+        .current_dir(workspace_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("ruby must be installed to run homebrew/prerelease_notes.rb");
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(body.as_bytes())
+        .expect("release body must reach the script's stdin");
+    let output = child
+        .wait_with_output()
+        .expect("prerelease_notes.rb must run to completion");
+    assert!(
+        output.status.success(),
+        "prerelease_notes.rb failed ({}):\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    String::from_utf8(output.stdout).expect("prerelease_notes.rb prints UTF-8")
+}
+
+/// The prerelease body rewrite must swap only the Homebrew install section
+/// for the note: the shell installer above it and the download table below it
+/// come through verbatim, and the body keeps GitHub's CRLF line endings so
+/// `gh release edit` does not re-upload a body that differs on every line.
+#[test]
+fn prerelease_notes_script_replaces_only_the_homebrew_section() {
+    let shell_section = crlf(SHELL_INSTALL_SECTION);
+    let download_section = crlf(DOWNLOAD_SECTION);
+    let body = [
+        crlf(&["## Install localdb 0.3.0-rc.1", ""]),
+        shell_section.clone(),
+        crlf(&[
+            "",
+            "### Install prebuilt binaries via Homebrew",
+            "",
+            "```sh",
+            "brew install dokterbob/localdb/localdb",
+            "```",
+            "",
+        ]),
+        download_section.clone(),
+    ]
+    .concat();
+
+    let output = run_prerelease_notes(&body);
+
+    assert!(
+        !output.contains("Install prebuilt binaries via Homebrew"),
+        "the Homebrew heading must be gone; got:\n{output}",
+    );
+    assert!(
+        !output.contains("```sh\r\nbrew install"),
+        "the fenced `brew install` must be gone; got:\n{output}",
+    );
+    assert!(
+        output.contains("### Homebrew\r\n"),
+        "the note heading must be present with a CRLF terminator; got:\n{output}",
+    );
+    assert!(
+        output.contains("Prereleases are not published to the Homebrew tap"),
+        "the note body must be present; got:\n{output}",
+    );
+    assert!(
+        output.contains(&shell_section),
+        "the shell-installer section must come through verbatim; got:\n{output}",
+    );
+    assert!(
+        output.ends_with(&download_section),
+        "everything from the Download heading to the end must come through verbatim; \
+         got:\n{output}",
+    );
+    assert!(
+        !output.replace("\r\n", "").contains('\n'),
+        "every line must still end in CRLF; got:\n{output:?}",
+    );
+}
+
+/// A body without a Homebrew section (one the rewrite already ran on, or a
+/// release dist built without the Homebrew installer) must pass through byte
+/// for byte, so re-running the tap-publish job on a prerelease is a no-op.
+#[test]
+fn prerelease_notes_script_passes_through_a_body_without_the_section() {
+    let body = [
+        crlf(&["## Install localdb 0.3.0-rc.1", ""]),
+        crlf(SHELL_INSTALL_SECTION),
+        crlf(&[""]),
+        crlf(DOWNLOAD_SECTION),
+    ]
+    .concat();
+
+    let output = run_prerelease_notes(&body);
+
+    assert_eq!(
+        output, body,
+        "a body without a Homebrew section must pass through unchanged",
     );
 }
 

@@ -5,6 +5,12 @@
 # (dist-workspace.toml `post-announce-jobs`): runs after the GitHub Release
 # is announced, strictly informational — it can no longer block the release,
 # it exists to tell us immediately if a published artifact is broken.
+#
+# Runs for prereleases as well as stable releases. It sits downstream of the
+# publish job in the `needs` chain, and GitHub skips every job downstream of
+# a skipped one, so the publish job must run for a prerelease for this job
+# to run at all (`publish-prereleases = true` in dist-workspace.toml). An rc
+# is exactly the release whose artifacts most need this proof.
 
 name: smoke-test
 

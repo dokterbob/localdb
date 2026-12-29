@@ -1,14 +1,31 @@
-# Publish the Homebrew formula to the dokterbob/homebrew-localdb tap.
+# Decide what a release gets from Homebrew, and do it.
 #
 # Called by the dist-generated release.yml as `custom-homebrew-tap-publish`
-# (dist-workspace.toml `publish-jobs`), after `host` has uploaded the release
-# artifacts and `custom-release-checks` has passed. Single writer of the tap.
+# (dist-workspace.toml `publish-jobs`), after `host` has created the GitHub
+# Release and `custom-release-checks` has passed. It runs for every release,
+# prerelease or not (`publish-prereleases = true`): a publish job that skips
+# itself makes GitHub skip everything downstream of it in the `needs` chain,
+# post-announce smoke test included, so the prerelease decision is made in
+# here rather than by not running.
 #
-# Renders homebrew/localdb.rb.erb from dist's final dist-manifest.json
-# (URLs/sha256s verbatim — never re-derived) and pushes Formula/localdb.rb.
+# Stable release: render homebrew/localdb.rb.erb from dist's final
+# dist-manifest.json (URLs/sha256s verbatim — never re-derived) and push
+# Formula/localdb.rb to dokterbob/homebrew-localdb. Single writer of the tap.
+#
+# Prerelease: nothing reaches the tap, so `brew install dokterbob/localdb/localdb`
+# keeps resolving to the latest stable release. dist still attached its own
+# generated `localdb.rb` to the GitHub Release and wrote a Homebrew install
+# subsection into the release body; both advertise a `brew install` that
+# resolves to the old stable, so the asset is deleted and the subsection is
+# replaced with a note (homebrew/prerelease_notes.rb). Re-running is safe:
+# the asset deletion is skipped when the asset is gone, and the body rewrite
+# passes an already-rewritten body through unchanged.
 #
 # Secrets: HOMEBREW_TAP_TOKEN — fine-grained PAT with contents:write on
-# dokterbob/homebrew-localdb.
+# dokterbob/homebrew-localdb, used only on the stable path. The prerelease
+# path uses GITHUB_TOKEN against this repo's release, which needs the
+# contents:write grant in dist-workspace.toml
+# (`[dist.github-custom-job-permissions.homebrew-tap-publish]`).
 
 name: homebrew-tap-publish
 
@@ -29,13 +46,21 @@ jobs:
     concurrency:
       group: homebrew-tap-publish
       cancel-in-progress: false
+    env:
+      IS_PRERELEASE: ${{ fromJson(inputs.plan).announcement_is_prerelease }}
+      # A reusable workflow shares the caller's `github` context, so this is
+      # the same ref the `host` job passed to `gh release create`.
+      TAG: ${{ github.ref_name }}
     steps:
       - name: Checkout localdb (template + render script)
         uses: actions/checkout@v6
         with:
           persist-credentials: false
 
+      # --- Stable release: publish the formula to the tap -------------------
+
       - name: Fetch built artifacts
+        if: ${{ env.IS_PRERELEASE != 'true' }}
         # Brings both the final dist-manifest.json (from the host job) and the
         # per-tarball .sha256 checksum files render.rb reads.
         uses: actions/download-artifact@v8
@@ -45,6 +70,7 @@ jobs:
           merge-multiple: true
 
       - name: Render formula
+        if: ${{ env.IS_PRERELEASE != 'true' }}
         run: |
           set -euo pipefail
           ruby homebrew/render.rb artifacts/dist-manifest.json artifacts homebrew/localdb.rb.erb > localdb.rb
@@ -52,6 +78,7 @@ jobs:
           cat localdb.rb
 
       - name: Checkout tap
+        if: ${{ env.IS_PRERELEASE != 'true' }}
         uses: actions/checkout@v6
         with:
           repository: dokterbob/homebrew-localdb
@@ -59,6 +86,7 @@ jobs:
           path: tap
 
       - name: Commit and push formula
+        if: ${{ env.IS_PRERELEASE != 'true' }}
         run: |
           set -euo pipefail
           VERSION=$(ruby -rjson -e '
@@ -78,3 +106,33 @@ jobs:
           fi
           git commit -m "localdb ${VERSION}"
           git push
+
+      # --- Prerelease: strip the Homebrew install story from the release ----
+
+      - name: Remove dist's generated formula from the prerelease
+        if: ${{ env.IS_PRERELEASE == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx localdb.rb; then
+            gh release delete-asset "$TAG" localdb.rb -y
+            echo "Deleted localdb.rb from $TAG."
+          else
+            echo "localdb.rb already removed from $TAG."
+          fi
+
+      - name: Replace the Homebrew install section in the prerelease notes
+        if: ${{ env.IS_PRERELEASE == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json body -q .body > "$RUNNER_TEMP/body.md"
+          ruby homebrew/prerelease_notes.rb < "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/notes.md"
+          if cmp -s "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/notes.md"; then
+            echo "Release notes for $TAG already carry the prerelease Homebrew note."
+            exit 0
+          fi
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "Rewrote the Homebrew section of the $TAG release notes."
