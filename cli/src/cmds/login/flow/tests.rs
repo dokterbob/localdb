@@ -138,12 +138,20 @@ async fn finish(handle: WaitHandle) -> Result<String, Error> {
         .expect("task must not panic")
 }
 
-/// Whether connecting to `addr` is refused, the whole probe bounded by a
-/// few seconds of the (unpaused) clock. On macOS the probe retries until
-/// refused: a subprocess another test spawns can inherit a copy of a
-/// socket created at that moment — close-on-exec is set there by a second
-/// call after `socket()` — and the port stays open until that child exits.
-/// Elsewhere close-on-exec is set atomically, so one probe must be refused.
+/// Whether connecting to `addr` becomes refused within a few seconds of
+/// the (unpaused) clock, probing every 20 ms until it does.
+///
+/// A single probe is not enough on any Unix. Other tests in this binary
+/// fork and exec child processes, and between `fork` and `exec` the child
+/// holds duplicates of every parent fd, `O_CLOEXEC` ones included —
+/// close-on-exec only acts at `exec`. A fork that lands while this test's
+/// listener is open keeps the kernel socket listening after the parent
+/// drops its fd, until the child execs or exits, and one `connect()` in
+/// that window lands in the backlog instead of being refused. So the
+/// property under test is "closed within a few seconds", not "closed at
+/// the first probe". Retrying cannot hide a real leak: a listener that is
+/// still owned keeps accepting for the full deadline and the probe reports
+/// false.
 async fn listener_closed(addr: &str) -> bool {
     async fn refused(addr: &str) -> bool {
         matches!(
@@ -151,15 +159,12 @@ async fn listener_closed(addr: &str) -> bool {
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
         )
     }
-    #[cfg(target_os = "macos")]
     let probe = async {
         while !refused(addr).await {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         true
     };
-    #[cfg(not(target_os = "macos"))]
-    let probe = refused(addr);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     tokio::time::timeout_at(deadline, probe)
         .await
