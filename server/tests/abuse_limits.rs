@@ -65,8 +65,11 @@ fn register_body(redirect: &str) -> serde_json::Value {
 /// With the cap configured to 3, registering past it does not refuse —
 /// each new registration evicts the oldest dynamically registered client
 /// that has never completed an authorization, so a registration flood
-/// can't lock out every other registration attempt. The oldest client
-/// (never authorized) ends up evicted; the most recent survives.
+/// can't lock out every other registration attempt. After five
+/// registrations the two oldest (never authorized) are evicted and the
+/// three newest survive. This is deterministic even though all five share
+/// one whole-second `created_at`: the tie breaks by `id`, a ULID strictly
+/// increasing within the process, so eviction follows registration order.
 #[tokio::test]
 async fn registrations_past_the_cap_evict_the_oldest_unused_client() {
     // Generous rate limit so only the registration cap is under test —
@@ -98,18 +101,18 @@ async fn registrations_past_the_cap_evict_the_oldest_unused_client() {
         );
     }
 
-    assert!(
-        !state.auth().is_known_client(&client_ids[0]).await.unwrap(),
-        "the first (oldest, never-authorized) registered client must have been evicted"
-    );
-    assert!(
-        state
-            .auth()
-            .is_known_client(client_ids.last().unwrap())
-            .await
-            .unwrap(),
-        "the most recently registered client must still be known"
-    );
+    for (i, id) in client_ids.iter().enumerate().take(2) {
+        assert!(
+            !state.auth().is_known_client(id).await.unwrap(),
+            "registration {i} (among the two oldest, never authorized) must have been evicted"
+        );
+    }
+    for (i, id) in client_ids.iter().enumerate().skip(2) {
+        assert!(
+            state.auth().is_known_client(id).await.unwrap(),
+            "registration {i} (among the three newest) must still be known"
+        );
+    }
 }
 
 /// Once every dynamic-client slot is held by a client with a completed

@@ -8,15 +8,23 @@
 //! content derive the same chunk identity, enabling dedup, provenance comparison, and
 //! integrity checks without coordination.
 
-use ulid::Ulid;
+use std::sync::Mutex;
+
+use ulid::{Generator, MonotonicError, Ulid};
 
 use crate::metadata::Metadata;
 
 /// A ULID as a string, used for fiat-identity entities (Store, Source, IndexJob).
 ///
 /// The string representation is the canonical form; it is stable, sortable by time,
-/// and safe to use as a database key.
+/// and safe to use as a database key. Within one process, ids are also strictly
+/// increasing in generation order — see [`new_ulid`].
 pub type UlidId = String;
+
+/// Process-wide monotonic generator: two ULIDs minted in the same millisecond (or
+/// across a backwards clock step) differ by an increment of the random bits
+/// instead of a fresh random draw, so lexical order is generation order.
+static GENERATOR: Mutex<Generator> = Mutex::new(Generator::new());
 
 /// A blake3 content-addressed ID as a hex string.
 ///
@@ -24,8 +32,26 @@ pub type UlidId = String;
 pub type ContentId = String;
 
 /// Generate a new ULID for a fiat-identity entity.
+///
+/// Strictly increasing within one process: callers that order rows by
+/// `(coarse timestamp, id)` — such as the OAuth client eviction that picks the
+/// oldest unused client — get insertion order on timestamp ties instead of a
+/// random pick. Across processes only the millisecond prefix orders ids, so two
+/// processes minting in the same millisecond are not ordered relative to each
+/// other. After a backwards wall-clock step the generator keeps incrementing
+/// under the old millisecond prefix until the clock catches up, so the
+/// timestamp embedded in the id briefly lags the wall clock; nothing reads that
+/// timestamp, and callers must not parse it as a creation time. Only the
+/// astronomically rare random-bits overflow falls back to an unordered
+/// `Ulid::new()`.
 pub fn new_ulid() -> UlidId {
-    Ulid::new().to_string()
+    let mut generator = GENERATOR
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match generator.generate() {
+        Ok(ulid) => ulid.to_string(),
+        Err(MonotonicError::Overflow) => Ulid::new().to_string(),
+    }
 }
 
 /// Derive a content-addressed ID for a Document.
@@ -221,6 +247,21 @@ mod tests {
         let a = new_ulid();
         let b = new_ulid();
         assert_ne!(a, b, "two ULIDs must not collide");
+    }
+
+    #[test]
+    fn ulids_minted_back_to_back_are_strictly_increasing() {
+        // Thousands of ids in a tight loop share milliseconds; lexical order must
+        // still follow generation order, which is what same-timestamp eviction relies on.
+        let ids: Vec<UlidId> = (0..10_000).map(|_| new_ulid()).collect();
+        for pair in ids.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "{} should sort before {}",
+                pair[0],
+                pair[1]
+            );
+        }
     }
 
     #[test]

@@ -28,7 +28,9 @@ pub(super) const COUNT_UNUSED_SQL: &str = "SELECT COUNT(*) FROM oauth_clients \
          SELECT 1 FROM auth_codes WHERE auth_codes.client_id = oauth_clients.id\
        )";
 
-/// Oldest-unused eviction: binds `(builtin_client_id, needed)`.
+/// Oldest-unused eviction: binds `(builtin_client_id, needed)`. Ties on the
+/// whole-second `created_at` break by `id`, a ULID strictly increasing within
+/// the process, so same-second clients are evicted in insertion order.
 pub(super) const EVICT_OLDEST_UNUSED_SQL: &str = "DELETE FROM oauth_clients WHERE id IN (\
      SELECT id FROM oauth_clients \
      WHERE id != ? \

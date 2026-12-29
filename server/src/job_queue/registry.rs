@@ -115,11 +115,10 @@ pub(super) fn terminal_eviction_cutoff() -> String {
 /// (`localdb_core::ingestion::now_rfc3339`, fixed-width/zero-padded/UTC),
 /// which sorts correctly under plain string comparison — no need to parse
 /// it into a real timestamp type just to order by it. Ties (same second)
-/// break deterministically by job id — a ULID, so lexicographic order is
-/// creation order at millisecond granularity (within one millisecond a
-/// ULID's random component makes the order arbitrary, but still a fixed
-/// property of the ids, not of `HashMap` iteration order, which varies run
-/// to run).
+/// break deterministically by job id — a ULID strictly increasing within
+/// the process, so same-second order is creation order, a fixed property
+/// of the ids rather than of `HashMap` iteration order, which varies run
+/// to run.
 ///
 /// `cutoff` is the retention-grace boundary:
 /// only terminal jobs strictly older than it (`completed_at < cutoff`) are

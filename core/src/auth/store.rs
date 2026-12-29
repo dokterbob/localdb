@@ -500,9 +500,12 @@ pub trait AuthStore: Send + Sync + 'static {
     ///    `oauth_clients` row except `builtin_client_id`) is still at or
     ///    past `max_dynamic_clients`, evict exactly as many of the oldest
     ///    dynamically registered clients that have never completed an
-    ///    authorization (ties broken by `id`) as it takes for the table to
-    ///    land at `max_dynamic_clients` once the insert below adds one back
-    ///    — regardless of their age. An unauthenticated caller that fills
+    ///    authorization as it takes for the table to land at
+    ///    `max_dynamic_clients` once the insert below adds one back —
+    ///    regardless of their age. Ties on the whole-second `created_at`
+    ///    are broken by `id`, a ULID strictly increasing within the
+    ///    process, so same-second registrations are evicted in
+    ///    registration order. An unauthenticated caller that fills
     ///    every slot with fresh registrations must not be able to lock out
     ///    every other registration attempt until those rows age past
     ///    `unused_before` on their own. A client that registered but has
