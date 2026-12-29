@@ -104,8 +104,8 @@ repository's `.cargo/config.toml`, so such a build is only meant for the machine
 
 Not every dependency's build script reruns when the deployment target changes, so an existing
 `target/` can keep C objects built for another version. Release builds start from an empty `target/`
-and the CoreML CI job's cache key includes `.cargo/config.toml`; locally, `cargo clean -p <crate>`
-rebuilds a stale one.
+and the key of CI's build cache covers `.cargo/config.toml` and the runner image (`ImageOS`), which
+those objects also depend on; locally, `cargo clean -p <crate>` rebuilds a stale one.
 
 Artifacts are built with the `dist` cargo profile (`[profile.dist]`: release + `strip = true`).
 

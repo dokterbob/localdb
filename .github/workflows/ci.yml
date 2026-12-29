@@ -10,13 +10,17 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
-# The toolchain, its components, and its cross-compile targets all come from
-# `rust-toolchain.toml`. Runners ship with rustup, which reads that file and
-# provisions on demand, so no job installs a toolchain of its own — a job that
-# did would pin a *second*, different compiler and silently reintroduce the
-# drift the file exists to prevent. `rustup show active-toolchain` is a
-# named, cacheable step purely so provisioning failures and timings are legible
-# in the log rather than folded into the first cargo command.
+# A new push to a pull request cancels that request's older run. Push runs get
+# a group of their own, so they are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# The toolchain and its components come from `rust-toolchain.toml`. Runners ship
+# with rustup, which provisions them on demand, so no job installs a toolchain
+# of its own — a job that did would pin a *second*, different compiler and
+# silently reintroduce the drift the file exists to prevent. Jobs that compile
+# get the toolchain and their caches from `.github/actions/setup-rust`.
 
 jobs:
   # Detects whether a pull request touches anything besides docs/specs/markdown.
@@ -24,7 +28,7 @@ jobs:
   # gated cargo jobs below skip when it's false, and a skipped required job
   # reports "skipped" to branch protection, which counts as passing. This only
   # narrows `pull_request` runs: push events (main, ticket/**) always run
-  # every job, gated or not, since `github.event_name != 'pull_request'` short-
+  # every gated job, since `github.event_name != 'pull_request'` short-
   # circuits the `if:` on push before `needs.changes.outputs.code` is read.
   # The docs-ish path list below is conceptually the mirror image of
   # pages.yml's `paths:` trigger (docs/specs/markdown vs. docs-only) — no
@@ -81,29 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install the pinned toolchain
-        run: rustup show active-toolchain
-      - name: Install protoc
-        uses: arduino/setup-protoc@v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          # The toolchain hash sits in the restore-key *prefix*, ahead of the
-          # lockfile hash. A `target/` built by another compiler is unusable,
-          # so a channel bump has to miss the prefix too — putting both hashes
-          # in the exact key alone would still let the broad prefix restore the
-          # previous compiler's artifacts. A lockfile change still restores
-          # partially, within the same toolchain.
-          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-clippy-${{ hashFiles('rust-toolchain.toml') }}-
+      - uses: ./.github/actions/setup-rust
       - name: Run clippy (deny warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -114,30 +96,16 @@ jobs:
       github.event_name != 'pull_request' ||
       needs.changes.outputs.code == 'true' ||
       needs.changes.outputs.test_inputs == 'true'
-    runs-on: ubuntu-latest
+    # Also the x86_64 link check: the CLI tests run the real binary. 22.04 is
+    # the glibc 2.35 floor of our releases, so a dependency that needs a newer
+    # glibc fails to link here.
+    runs-on: ubuntu-22.04
     permissions:
       contents: read
       id-token: write  # OIDC for the Qlty coverage upload (no token secret)
     steps:
       - uses: actions/checkout@v4
-      - name: Install the pinned toolchain
-        run: rustup show active-toolchain
-      - name: Install protoc
-        uses: arduino/setup-protoc@v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          # Toolchain hash in the prefix — see the clippy job.
-          key: ${{ runner.os }}-cargo-coverage-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-coverage-${{ hashFiles('rust-toolchain.toml') }}-
+      - uses: ./.github/actions/setup-rust
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Run coverage (all tests)
@@ -149,34 +117,14 @@ jobs:
           oidc: true
           files: lcov.info
 
-  coreml:
-    name: CoreML backend (macOS)
+  macos:
+    name: macOS (CoreML + binary)
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.code == 'true'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Install the pinned toolchain
-        # `rust-toolchain.toml`'s channel also has to satisfy the local-coreml
-        # MSRV of Rust 1.85, which is above the workspace MSRV.
-        run: rustup show active-toolchain
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          # Toolchain hash in the prefix — see the clippy job. The runner image
-          # (keep it equal to `runs-on`) and the cargo config, which pins the
-          # deployment target, are in the prefix too: `target/` holds C/C++
-          # objects that depend on both, and not every build script reruns when
-          # they change.
-          # yamllint disable-line rule:line-length
-          key: ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-coreml-macos-26-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+      - uses: ./.github/actions/setup-rust
       - name: Build embed with local-coreml
         run: cargo build -p localdb-embed --features local-coreml
       - name: Run embed tests with local-coreml
@@ -186,6 +134,41 @@ jobs:
         run: cargo test -p localdb-embed --features local-coreml
       - name: Run clippy with local-coreml (deny warnings)
         run: cargo clippy -p localdb-embed --features local-coreml --all-targets -- -D warnings
+      - name: Build the binary
+        # No `--target`: that would build into another directory and recompile
+        # the dependencies the steps above left in `target/debug`.
+        run: cargo build -p localdb
+
+  linux-arm64:
+    name: Linux arm64 (binary)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      - name: Build the binary
+        # `cargo check` never links, so it would miss link-time failures.
+        run: cargo build -p localdb
+
+  # Pull requests build without optimization. The release profile, which adds
+  # ThinLTO, is slow enough to run only once a change lands.
+  release-build:
+    name: Release build (${{ matrix.runner }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The runners dist-workspace.toml builds releases on.
+        runner: [macos-26, ubuntu-22.04, ubuntu-22.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-build: "false"
+      - name: Build the release binary
+        run: cargo build --release -p localdb
 
   link-check:
     name: Check links (docs)
@@ -213,63 +196,3 @@ jobs:
             --exclude-path docs/_layouts
             README.md CLAUDE.md CONTRIBUTING.md
             'docs/**/*.md' 'specs/**/*.md'
-
-  # Demonstrate the coverage gate: this job has a dummy function with a test.
-  # The function and test live in the core crate (error.rs / tests).
-  # If tests are removed, coverage will drop and the coverage job will fail.
-  build-all-platforms:
-    name: Cross-compile check (${{ matrix.target }})
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26
-            target: aarch64-apple-darwin
-          # Pinned to ubuntu-22.04 (not ubuntu-latest): our own Rust code inherits the
-          # build machine's glibc floor, and this job now actually links (see the `cargo
-          # build` step below), so a stale ubuntu-latest pin here would let a #133-style
-          # glibc regression slip through CI again.
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04
-            target: aarch64-unknown-linux-gnu
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install the pinned toolchain
-        # Every target in this matrix is declared in `rust-toolchain.toml`, so
-        # rustup provisions them here; adding a target to the matrix without
-        # adding it there fails this step.
-        run: rustup show active-toolchain
-      - name: Install protoc
-        uses: arduino/setup-protoc@v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install cross-compilation tools (aarch64-linux only)
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          # No toolchain hash here, unlike the jobs above: this caches only
-          # downloaded sources, never `target/`, and those are the same bytes
-          # whichever compiler consumes them.
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-cargo-
-      - name: Build localdb for target
-        # `cargo check` never links, so it can't catch link-time/runtime issues like #133
-        # (the GLIBC_2.38 floor from ort-sys's static archive) — that regression escaped CI
-        # because this job used to only `cargo check`. Actually build+link the release
-        # binary for each target instead.
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --target ${{ matrix.target }} -p localdb

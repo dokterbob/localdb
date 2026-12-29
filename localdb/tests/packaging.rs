@@ -265,6 +265,53 @@ fn macos_jobs_all_use_the_pinned_runner_image() {
     );
 }
 
+/// CI's optimized build runs on every runner that builds a release, so a
+/// failure specific to one of them surfaces on `main` rather than at a tag.
+#[test]
+fn ci_release_build_covers_every_release_runner() {
+    let root = workspace_root();
+    let dist = std::fs::read_to_string(root.join("dist-workspace.toml"))
+        .expect("dist-workspace.toml must exist");
+    let release_runners: Vec<&str> = dist
+        .lines()
+        .skip_while(|line| *line != "[dist.github-custom-runners]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            line.split_once('=')
+                .and_then(|(_, runner)| runner.trim().strip_prefix('"')?.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("cannot read a runner from dist-workspace.toml: {line}"))
+        })
+        .collect();
+    assert!(
+        !release_runners.is_empty(),
+        "dist-workspace.toml must pin its runners in [dist.github-custom-runners]",
+    );
+
+    let ci =
+        std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml must exist");
+    // The job's body is every line indented deeper than its two-space key.
+    let ci_runners: Vec<&str> = ci
+        .lines()
+        .skip_while(|line| *line != "  release-build:")
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with("   "))
+        .find_map(|line| line.trim().strip_prefix("runner: [")?.strip_suffix(']'))
+        .expect("ci.yml must have a release-build job with a `runner: [...]` matrix")
+        .split(',')
+        .map(str::trim)
+        .collect();
+
+    for runner in release_runners {
+        assert!(
+            ci_runners.contains(&runner),
+            "ci.yml's release-build matrix {ci_runners:?} is missing release runner '{runner}'",
+        );
+    }
+}
+
 /// The macOS deployment target is pinned for every cargo build, and the
 /// release gate checks the built binary against the same version.
 #[test]
