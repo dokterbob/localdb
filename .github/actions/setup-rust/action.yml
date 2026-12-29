@@ -1,0 +1,43 @@
+name: Set up Rust
+description: Provision the pinned toolchain and restore the build caches.
+inputs:
+  cache-build:
+    description: Cache compiled dependencies. Off for builds too rare to earn the cache space.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned toolchain
+      # Rustup reads `rust-toolchain.toml`. A step of its own keeps provisioning
+      # failures and timings out of the first cargo command.
+      shell: bash
+      run: rustup show active-toolchain
+    - name: Cache cargo dependencies
+      if: inputs.cache-build == 'true'
+      uses: Swatinem/rust-cache@v2
+      with:
+        # `.cargo/config.toml` sets the deployment target, which C/C++ objects
+        # depend on. rust-cache hashes that file only into the exact key; this
+        # puts it in the fallback key too.
+        key: ${{ hashFiles('.cargo/config.toml') }}
+        # GitHub-hosted runners set this to their image. `target/` holds C/C++
+        # objects tied to the image, so it has to be part of the key.
+        env-vars: ImageOS
+        # No job runs `cargo install`, so there are no binaries to keep.
+        cache-bin: "false"
+        # A pull request's cache is invisible to `main` and to other pull
+        # requests, so Linux saves only from `main` to spare the quota. macOS
+        # saves from pull requests too, because `main` does not always get one
+        # of the scarce macOS runners.
+        save-if: ${{ github.ref == 'refs/heads/main' || runner.os == 'macOS' }}
+    - name: Cache the ONNX Runtime package
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/onnxruntime
+        # `build.rs` pins the version and checksum, so hashing it avoids a second
+        # copy of the version. The package covers every architecture, so Linux
+        # x64 and arm64 share an entry.
+        key: onnxruntime-${{ runner.os }}-${{ hashFiles('embed/build.rs') }}
+    - name: Point embed/build.rs at the cached package
+      shell: bash
+      run: echo "LOCALDB_ORT_DOWNLOAD_DIR=$RUNNER_TEMP/onnxruntime" >> "$GITHUB_ENV"

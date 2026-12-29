@@ -1,8 +1,8 @@
 # Qlty Cloud configuration — analyzed on PRs by the Qlty GitHub App and usable
 # locally via `qlty check`. Deliberately complementary to CI: rustfmt/clippy are
 # NOT enabled here because .github/workflows/ci.yml already enforces them as
-# hard gates (and clippy needs protoc + a full compile, which Qlty Cloud's
-# sandbox lacks). Every plugin below is pinned to a tool version, so linter
+# hard gates (and clippy needs a full compile, which Qlty Cloud's sandbox
+# lacks). Every plugin below is pinned to a tool version, so linter
 # upgrades only happen via an explicit commit bumping these pins.
 
 config_version = "0"

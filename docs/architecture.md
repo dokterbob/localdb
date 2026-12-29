@@ -461,6 +461,14 @@ despite `embed`'s own `ort` dependency line specifying no `api-*` feature, Cargo
 still enables `api-24` for the whole build. This is why the pinned embedded version is exactly
 1.24.4, not an older 1.17–1.23 release.
 
+Separately, `LOCALDB_ORT_DOWNLOAD_DIR` (build-time env var, read by `embed/build.rs`) names a
+directory in which to keep the downloaded NuGet package (~125 MB). It does not change which library
+is embedded. Builds that find the package there verify its sha256 and skip the download, so setting
+it spares you a new download after `cargo clean`; CI caches the same directory between runs. Use an
+absolute path: a relative one resolves against `embed/`. When unset, the package is downloaded into
+cargo's build output and deleted after extraction. `LOCALDB_ORT_LIB` takes precedence, since it
+needs no download at all.
+
 Why this exists: `ort`'s `download-binaries` feature (the previous approach) statically links
 pyke.io's prebuilt ONNX Runtime archive into `ort-sys`. That archive is built with GCC 14 on Ubuntu
 24.04 and references `__isoc23_strtol*` symbols, giving the _release binary itself_ a `GLIBC_2.38`
